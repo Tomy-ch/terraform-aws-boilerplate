@@ -1357,13 +1357,63 @@ func Test_job_presentPassed(t *testing.T) {
 		assert.False(t, (&job{o: awsOpts("residue"), decl: noDeleteDecl(t), d: h.d}).presentPassed())
 	})
 
-	t.Run("present の結果が 0 なら true", func(t *testing.T) {
+	proven := func(h *harness) {
+		h.fs.Files[presentResult] = []byte("0\n")
+		h.fs.Files[provenPath] = fingerprintOf(noDeleteDecl(t), region)
+	}
+
+	t.Run("present の結果が 0 で、指紋がいまの宣言と run の region のものなら true", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, passed(t, noDeleteDecl(t), func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") }))
+		assert.True(t, passed(t, noDeleteDecl(t), proven))
 	})
 
+	t.Run("読み取りが、指紋の中身と一緒に失敗を返しても false", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readFile = func(path string) ([]byte, error) {
+			if path == provenPath {
+				return fingerprintOf(noDeleteDecl(t), region), os.ErrPermission
+			}
+
+			return []byte("0\n"), nil
+		}
+
+		assert.False(t, (&job{o: awsOpts("residue"), decl: noDeleteDecl(t), d: h.d}).presentPassed())
+	})
+
+	// 記録の名前の形は要素の region を含まないので、正の対照の後に宣言の region だけを変えても、記録は読める。
+	changed := func(t *testing.T) declaration {
+		t.Helper()
+
+		d := noDeleteDecl(t)
+		kd := d.Kinds["log-group"]
+		kd.Names = append([]replica.Name{}, kd.Names...)
+		kd.Names[0].Output += "_x"
+		d.Kinds["log-group"] = kd
+
+		return d
+	}
+
 	for name, edit := range map[string]func(h *harness){
+		"結果は 0 だが、指紋の file が無い": func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") },
+		"結果は 0 だが、指紋を読めない": func(h *harness) {
+			proven(h)
+			h.fs.FailRead[provenPath] = true
+		},
+		"結果は 0 だが、指紋が空": func(h *harness) {
+			proven(h)
+			h.fs.Files[provenPath] = []byte("\n")
+		},
+		"結果は 0 だが、指紋が別の宣言のもの": func(h *harness) {
+			proven(h)
+			h.fs.Files[provenPath] = fingerprintOf(changed(t), region)
+		},
+		"結果は 0 だが、指紋が別の run の region のもの": func(h *harness) {
+			proven(h)
+			h.fs.Files[provenPath] = fingerprintOf(noDeleteDecl(t), "us-east-1")
+		},
 		"結果の file が無い": func(*harness) {},
 		"結果を読めない": func(h *harness) {
 			h.fs.Files[presentResult] = []byte("0\n")
@@ -1423,14 +1473,18 @@ func Test_job_residue_addedKinds(t *testing.T) {
 	t.Run("present が 0 で、どの種類も空なら通る", func(t *testing.T) {
 		t.Parallel()
 
-		out, err, res := run(t, func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") })
+		out, err, res := run(t, func(h *harness) {
+			h.fs.Files[presentResult] = []byte("0\n")
+			h.fs.Files[provenPath] = fingerprintOf(noDeleteDecl(t), region)
+		})
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Contains(t, out, "✅ 複製の接頭辞の Bucket・Log Group・配送元・配送先・alarm・trail は残っていない\n")
 	})
 
 	for name, edit := range map[string]func(h *harness){
-		"present の結果が無い":   func(*harness) {},
+		"present の結果が無い": func(*harness) {},
+		"present の結果は 0 だが、正の対照が見た宣言の指紋が無い": func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") },
 		"present の結果が 1":   func(h *harness) { h.fs.Files[presentResult] = []byte("1\n") },
 		"present の結果を読めない": func(h *harness) { h.fs.FailRead[presentResult] = true },
 		"present の結果は 0 だが、この run の記録が無い（別の run の結果かもしれない）": func(h *harness) {

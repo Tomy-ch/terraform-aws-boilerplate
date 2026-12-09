@@ -576,17 +576,6 @@ func TestRecord_At(t *testing.T) {
 		assert.Equal(t, map[string][]string{"chatbot-slack-channel": {p + "chat"}}, rec.At(d, oregon).Resources)
 	})
 
-	t.Run("どの識別子も、ちょうど1つの置き場の記録に在る", func(t *testing.T) {
-		t.Parallel()
-
-		sum := 0
-		for _, at := range d.Places(tokyo) {
-			sum += rec.At(d, at).Count()
-		}
-
-		assert.Equal(t, rec.Count(), sum)
-	})
-
 	t.Run("記録の ID で見分ける種類は、run の region の記録に、そのまま在る", func(t *testing.T) {
 		t.Parallel()
 
@@ -654,4 +643,136 @@ func TestKinds_places(t *testing.T) {
 
 		assert.Equal(t, []string{"sns-subscription"}, byParent)
 	})
+}
+
+func TestDeclaration_Places_keysOnly(t *testing.T) {
+	t.Parallel()
+
+	// 鍵だけが落ちる region も、置き場に数える（名前を持つ種類が同じ region に無くても）。
+	d := Declaration{Kinds: map[string]KindDecl{
+		"iam-role": {Names: []Name{{Name: "a"}}}, "kms-key": {Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id", Region: ExtraRegion}}},
+	}}
+
+	assert.Equal(t, []string{tokyo, ExtraRegion}, d.Places(tokyo))
+	assert.Equal(t, []string{"kms-key"}, d.At(ExtraRegion, tokyo).DeclaredKinds())
+	assert.Equal(t, []string{"iam-role"}, d.At(tokyo, tokyo).DeclaredKinds())
+}
+
+func TestReadDeclaration_regionSpelling(t *testing.T) {
+	t.Parallel()
+
+	const eastTopic = `"output":"east_topic_name","region":"us-east-1"`
+
+	t.Run("JSON の escape で書いた us-east-1 も、同じ値として読む", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, spreadWith(t, eastTopic, `"output":"east_topic_name","region":"us-east-1"`))
+		require.NoError(t, err)
+		assert.Equal(t, ExtraRegion, d.Kinds["sns-topic"].Names[1].Region)
+	})
+
+	t.Run("親の1つあたりの数は 99 まで受ける", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, spreadWith(t, `"sns-subscription":{"count":1,`, `"sns-subscription":{"count":99,`))
+		require.NoError(t, err)
+		assert.Equal(t, 198, d.Count("sns-subscription"))
+	})
+
+	t.Run("空文字の names_output は、欄を省いた種類と同じに読まず、読めない宣言にする", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, spreadWith(t, `"sns-topic":{"names":[`, `"sns-topic":{"names_output":"","names":[`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.ErrorContains(t, err, "kinds の sns-topic の names_output が空です")
+
+		_, err = read(t, networkWith(t, `"sns-topic":{"names":[`, `"sns-topic":{"names_output":"","names":[`))
+		require.ErrorIs(t, err, ErrDeclaration)
+	})
+}
+
+func TestRecord_At_runInExtraRegion(t *testing.T) {
+	t.Parallel()
+
+	d := spreadDecl(t)
+	p := spreadRun + "-sandbox-ops-"
+
+	// run の region が us-east-1 の記録。region を書いた要素と書かない要素の鍵は、どちらも us-east-1 の ARN。
+	rec := spreadRecord()
+	rec.Region = ExtraRegion
+	homeARN := "arn:aws:kms:" + ExtraRegion + ":111111111111:key/" + spreadKey
+	rec.Resources["kms-key"][0], rec.Outputs["key_arn"] = homeARN, homeARN
+	require.Empty(t, rec.invalid(spreadRun, d))
+
+	v := rec.At(d, ExtraRegion)
+	assert.Equal(t, []string{p + "notification", p + "notification-us-east-1"}, v.Resources["sns-topic"])
+	assert.Equal(t, []string{spreadKey, eastKey}, v.KeyIDs())
+	assert.Equal(t, []string{p + "heartbeat", p + "chat"}, v.Resources["iam-role"])
+	assert.NotContains(t, v.Resources, "chatbot-slack-channel")
+	assert.Equal(t, rec.Outputs, v.Outputs, "置き場ごとの記録は、元の Outputs を全部持つ")
+
+	assert.Equal(t, map[string][]string{"chatbot-slack-channel": {p + "chat"}}, rec.At(d, oregon).Resources)
+}
+
+func TestRecord_At_partition(t *testing.T) {
+	t.Parallel()
+
+	d, rec := spreadDecl(t), spreadRecord()
+
+	// 置き場ごとの記録の識別子を、数える関数を通さずに集め、元の記録の固定の一覧と突き合わせる。
+	var got []string
+
+	for _, at := range []string{tokyo, ExtraRegion, oregon} {
+		v := rec.At(d, at)
+		assert.Equal(t, rec.Outputs, v.Outputs, at)
+
+		for kind, ids := range v.Resources {
+			for _, id := range ids {
+				got = append(got, kind+" "+id)
+			}
+		}
+	}
+
+	p := spreadRun + "-sandbox-ops-"
+	assert.ElementsMatch(t, []string{
+		"sns-topic " + p + "notification", "sns-topic " + p + "notification-us-east-1",
+		"kms-key " + rec.Outputs["key_arn"], "kms-key " + rec.Outputs["east_key_arn"],
+		"kms-alias alias/" + p + "notification", "kms-alias alias/" + p + "notification-us-east-1",
+		"iam-role " + p + "heartbeat", "iam-role " + p + "chat", "iam-policy " + p + "chat-read",
+		"scheduler-schedule-group " + p + "heartbeat", "scheduler-schedule-group " + p + "us-east-1",
+		"scheduler-schedule " + p + "heartbeat", "scheduler-schedule " + p + "us-east-1",
+		"chatbot-slack-channel " + p + "chat",
+	}, got)
+}
+
+// 名前に `/` を持てるかは、種類ごとに固定する（表の欄から対象を選ぶと、欄を誤った種類が検査から外れる）。
+func TestKinds_nameGrammar(t *testing.T) {
+	t.Parallel()
+
+	slash := map[string]bool{
+		"s3-bucket": true, "kms-alias": true, "iam-role": true, "log-group": true, "log-delivery-source": true, "log-delivery-destination": true,
+		"metric-alarm": true, "cloudtrail-trail": true,
+		"sns-topic": false, "iam-policy": false, "scheduler-schedule-group": false, "scheduler-schedule": false, "chatbot-slack-channel": false,
+	}
+
+	var named []string
+
+	for _, k := range Kinds() {
+		if k.Identity != ByName {
+			continue
+		}
+
+		named = append(named, k.Name)
+
+		allowed, ok := slash[k.Name]
+		require.True(t, ok, k.Name)
+
+		_, reason := KindDecl{Names: []Name{{Name: "sandbox/a", Output: "a_name"}}, Delete: DeleteNone}.invalid(k)
+		assert.Equal(t, allowed, reason == "", k.Name)
+
+		_, reason = KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, Delete: DeleteNone}.invalid(k)
+		assert.Empty(t, reason, k.Name)
+	}
+
+	assert.Len(t, named, len(slash))
 }

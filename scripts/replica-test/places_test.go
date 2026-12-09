@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -148,6 +150,8 @@ func spreadApplied(t *testing.T) map[string]replicatest.Result {
 		schedulesKeyIn(homeGroup, region): names(t, "Schedules", "Name", homeGroup),
 		schedulesKeyIn(eastGroup, east):   names(t, "Schedules", "Name", eastGroup),
 		chatKey:                           names(t, "SlackChannelConfigurations", "ConfigurationName", "tabp-sandbox-ops-chat", sp+"chat"),
+		// schedule は、region の全部の group の中を読む。ここに無い group の中は、常駐の schedule だけを持つ。
+		"scheduler list-schedules": names(t, "Schedules", "Name", "tabp-sandbox-ops-heartbeat"),
 	}
 
 	key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, spreadTags(spreadRun))
@@ -175,6 +179,7 @@ func spreadDestroyed(t *testing.T) map[string]replicatest.Result {
 		groupsKeyIn(region):        names(t, "ScheduleGroups", "Name", "default", "tabp-sandbox-ops-heartbeat"),
 		groupsKeyIn(east):          names(t, "ScheduleGroups", "Name", "default"),
 		chatKey:                    names(t, "SlackChannelConfigurations", "ConfigurationName", "tabp-sandbox-ops-chat"),
+		"scheduler list-schedules": names(t, "Schedules", "Name", "tabp-sandbox-ops-heartbeat"),
 	}
 
 	key(t, r, ownKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), spreadTags(spreadRun))
@@ -200,6 +205,7 @@ func (h *harness) spreadProven(t *testing.T) *harness {
 
 	h.fs.Files[filepath.Join(work, replica.RecordFile)] = []byte(toJSON(t, spreadRecord()))
 	h.fs.Files[filepath.Join(work, replica.ResultsDir, replica.StepPresent)] = []byte("0\n")
+	h.fs.Files[provenPath] = fingerprintOf(spreadDecl(t), region)
 
 	return h
 }
@@ -340,16 +346,27 @@ func Test_listSubscriptions(t *testing.T) {
 		return listSubscriptions(f.Run, "iton", east)
 	}
 
-	sub := func(topic string) string {
-		return `{"SubscriptionArn":"` + topicARN(east, topic) + `:x","TopicArn":"` + topicARN(east, topic) + `"}`
+	subID := func(topic, id string) string {
+		return `{"SubscriptionArn":"` + topicARN(east, topic) + `:` + id + `","TopicArn":"` + topicARN(east, topic) + `"}`
 	}
+	sub := func(topic string) string { return subID(topic, "x") }
 
 	t.Run("接頭辞で始まる名前の topic への購読を、1件ごとの topic の名前で返す（同じ topic に2件なら2つ）", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := list(t, `{"Subscriptions":[`+sub("tabp-x")+`,`+sub(eastTopic)+`,`+sub(eastTopic)+`,`+sub(spreadPast+"-y")+`,`+sub("x-"+eastTopic)+`]}`)
+		got, err := list(t, `{"Subscriptions":[`+sub("tabp-x")+`,`+subID(eastTopic, "a")+`,`+subID(eastTopic, "b")+`,`+sub(spreadPast+"-y")+`,`+sub("x-"+eastTopic)+`]}`)
 		require.NoError(t, err)
 		assert.Equal(t, []string{eastTopic, eastTopic, spreadPast + "-y"}, got)
+	})
+
+	t.Run("確認待ちの購読は、同じ語が重なっても、1件ずつ数える", func(t *testing.T) {
+		t.Parallel()
+
+		pending := `{"SubscriptionArn":"PendingConfirmation","TopicArn":"` + topicARN(east, eastTopic) + `"}`
+
+		got, err := list(t, `{"Subscriptions":[`+pending+`,`+pending+`]}`)
+		require.NoError(t, err)
+		assert.Equal(t, []string{eastTopic, eastTopic}, got)
 	})
 
 	t.Run("確認待ちの購読（SubscriptionArn が ARN でない）も数える", func(t *testing.T) {
@@ -381,7 +398,9 @@ func Test_listSubscriptions(t *testing.T) {
 		"別の region の TopicArn":    `{"Subscriptions":[{"SubscriptionArn":"x","TopicArn":"` + topicARN(region, homeTopic) + `"}]}`,
 		"接頭辞の外の名前の、形の外の TopicArn": `{"Subscriptions":[{"SubscriptionArn":"x","TopicArn":"arn:aws:sns:` + east + `:111111111111:tabp+x"}]}`,
 		"同じ key が2回":              `{"Subscriptions":[],"Subscriptions":[` + sub(eastTopic) + `]}`,
-		"要素の中の TopicArn が2回":      `{"Subscriptions":[{"SubscriptionArn":"x","TopicArn":"` + topicARN(east, "tabp-x") + `","TopicArn":"` + topicARN(east, eastTopic) + `"}]}`,
+		"同じ SubscriptionArn の要素が2つ（1件を2件に数えない）":    `{"Subscriptions":[` + sub(eastTopic) + `,` + sub(eastTopic) + `]}`,
+		"接頭辞の外の topic の、同じ SubscriptionArn の要素が2つ": `{"Subscriptions":[` + sub("tabp-x") + `,` + sub("tabp-x") + `]}`,
+		"要素の中の TopicArn が2回":                       `{"Subscriptions":[{"SubscriptionArn":"x","TopicArn":"` + topicARN(east, "tabp-x") + `","TopicArn":"` + topicARN(east, eastTopic) + `"}]}`,
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -439,43 +458,65 @@ func Test_listers_spread(t *testing.T) {
 		return k
 	}
 
-	t.Run("schedule は、接頭辞の group の1つずつの中を読み、接頭辞の外の group の中は読まない", func(t *testing.T) {
+	t.Run("schedule は、region の全部の group の中を読み、名前が接頭辞で始まるものを返す（group の名前では絞らない）", func(t *testing.T) {
 		t.Parallel()
 
 		other := spreadPast + "-sandbox-ops-us-east-1"
 		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
 			groupsKeyIn(east):               names(t, "ScheduleGroups", "Name", "default", eastGroup, other),
-			schedulesKeyIn(eastGroup, east): names(t, "Schedules", "Name", eastGroup, "tabp-in-replica-group"),
-			schedulesKeyIn(other, east):     names(t, "Schedules", "Name", other),
+			schedulesKeyIn("default", east): names(t, "Schedules", "Name", "tabp-heartbeat", sp+"stray"),
+			schedulesKeyIn(eastGroup, east): names(t, "Schedules", "Name", sp+"first", sp+"second", "tabp-in-replica-group"),
+			schedulesKeyIn(other, east):     names(t, "Schedules", "Name"),
 		})
 
 		got, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
 		require.NoError(t, err)
-		assert.Equal(t, []string{eastGroup, other}, got)
-		assert.Equal(t, []string{groupsKeyIn(east), schedulesKeyIn(eastGroup, east), schedulesKeyIn(other, east)}, f.Calls)
+		assert.Equal(t, []string{sp + "stray", sp + "first", sp + "second"}, got, "group の名前でなく、schedule の名前を返す")
+		assert.Equal(t, []string{groupsKeyIn(east), schedulesKeyIn("default", east), schedulesKeyIn(eastGroup, east), schedulesKeyIn(other, east)}, f.Calls)
 	})
 
-	t.Run("schedule は、接頭辞の group が無ければ、空で返す", func(t *testing.T) {
+	t.Run("schedule は、group が1つも無ければ、空で返す", func(t *testing.T) {
 		t.Parallel()
 
-		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{groupsKeyIn(east): names(t, "ScheduleGroups", "Name", "default")})
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{groupsKeyIn(east): names(t, "ScheduleGroups", "Name")})
 
 		got, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
 		require.NoError(t, err)
 		assert.Empty(t, got)
+		assert.Equal(t, []string{groupsKeyIn(east)}, f.Calls)
 	})
 
-	t.Run("schedule は、group の列挙か、group の中の列挙が失敗すれば、error で返す", func(t *testing.T) {
+	t.Run("schedule は、group の列挙が拒まれれば、その失敗を返す", func(t *testing.T) {
 		t.Parallel()
 
 		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{groupsKeyIn(east): rejected("AccessDeniedException", "ListScheduleGroups")})
 		_, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
-		require.Error(t, err)
 
-		f = replicatest.NewFakeAWS(t, map[string]replicatest.Result{
-			groupsKeyIn(east): names(t, "ScheduleGroups", "Name", eastGroup), schedulesKeyIn(eastGroup, east): {Out: `{"Schedules":[],"NextToken":"t"}`},
+		var ae *replica.AWSError
+		require.ErrorAs(t, err, &ae)
+		assert.Equal(t, "scheduler list-schedule-groups", ae.Call)
+	})
+
+	t.Run("schedule は、先の group が読めても、次の group の中に続きの頁が在れば replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+			groupsKeyIn(east):               names(t, "ScheduleGroups", "Name", "default", eastGroup),
+			schedulesKeyIn("default", east): names(t, "Schedules", "Name", sp+"stray"),
+			schedulesKeyIn(eastGroup, east): {Out: `{"Schedules":[],"NextToken":"t"}`},
 		})
-		_, err = listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
+
+		got, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Nil(t, got)
+	})
+
+	t.Run("同じ key が2回在る応答は、後の値で空と読まずに replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"iam list-policies": {Out: `{"Policies":[{"PolicyName":"` + sp + `chat-read"}],"Policies":[]}`}})
+
+		_, err := listers["iam-policy"](f.Run, d, kind("iam-policy"), region, &inventory{})
 		require.ErrorIs(t, err, replica.ErrResponse)
 	})
 
@@ -557,14 +598,15 @@ func Test_job_survey(t *testing.T) {
 		t.Parallel()
 
 		r := map[string]replicatest.Result{
-			topicsKeyIn(east):        topicsIn(t, east, homeTopic, eastTopic),
-			subscriptionsKeyIn(east): subscriptionsIn(t, east, homeTopic, eastTopic),
-			aliasesKeyIn(east):       names(t, "Aliases", "AliasName", "alias/aws/sns", "alias/"+homeTopic, "alias/"+eastTopic),
-			keysKeyIn(east):          listKeys(t, ownKey, eastKey),
-			"iam list-roles":         names(t, "Roles", "RoleName", "tabp-x"),
-			"iam list-policies":      names(t, "Policies", "PolicyName", "tabp-x"),
-			groupsKeyIn(east):        names(t, "ScheduleGroups", "Name", "default"),
-			chatKey:                  names(t, "SlackChannelConfigurations", "ConfigurationName"),
+			topicsKeyIn(east):          topicsIn(t, east, homeTopic, eastTopic),
+			subscriptionsKeyIn(east):   subscriptionsIn(t, east, homeTopic, eastTopic),
+			aliasesKeyIn(east):         names(t, "Aliases", "AliasName", "alias/aws/sns", "alias/"+homeTopic, "alias/"+eastTopic),
+			keysKeyIn(east):            listKeys(t, ownKey, eastKey),
+			"iam list-roles":           names(t, "Roles", "RoleName", "tabp-x"),
+			"iam list-policies":        names(t, "Policies", "PolicyName", "tabp-x"),
+			groupsKeyIn(east):          names(t, "ScheduleGroups", "Name", "default"),
+			chatKey:                    names(t, "SlackChannelConfigurations", "ConfigurationName"),
+			"scheduler list-schedules": names(t, "Schedules", "Name"),
 		}
 		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, spreadTags(spreadRun))
 		key(t, r, eastKey, "CUSTOMER", "Enabled", time.Time{}, spreadTags(spreadRun))
@@ -991,33 +1033,630 @@ func Test_job_residue_places(t *testing.T) {
 	})
 }
 
+// eastOnlyJSON は、資源が us-east-1 にだけ落ちる（run の region に何も置かない）、テストの宣言。
+const eastOnlyJSON = `{"usecase":"ops-notification","name_prefix":"iton","project_max_length":13,"fixture_vars":[],
+"kinds":{"sns-topic":{"names":[{"name":"sandbox-ops-notification-us-east-1","output":"east_topic_name","region":"us-east-1"}],"delete":"none"},
+"sns-subscription":{"count":1,"delete":"none"}},
+"residue":[],"probes":["subscribed"],"destroy":["clean"]}`
+
+func eastOnlyDecl(t *testing.T) declaration {
+	t.Helper()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(eastOnlyJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
 func Test_job_leftoversReport_spread(t *testing.T) {
 	t.Parallel()
 
-	t.Run("資源の置き場が run の region の1つでない宣言は、何も起動せず、報告も置かずに replica.ErrPrecondition", func(t *testing.T) {
-		t.Parallel()
+	report := func(t *testing.T, d declaration, runRegion string, responses map[string]replicatest.Result) (*harness, string, string, error) {
+		t.Helper()
 
-		h := spreadHarness(t, nil)
+		h, dir := reportHarness(t, responses)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, reportFile), []byte("前の報告"), 0o600))
 
 		var out bytes.Buffer
 
-		j := newJob(options{mode: "leftovers-report", decl: "decl.json", region: region, out: "/out", resident: residentName}, spreadDecl(t), h.d, &out)
+		j := newJob(options{mode: "leftovers-report", decl: "decl.json", region: runRegion, out: dir, resident: residentName}, d, h.d, &out)
+		err := j.leftoversReport()
 
-		require.ErrorIs(t, j.leftoversReport(), replica.ErrPrecondition)
-		assert.Empty(t, h.aws.Calls)
-		assert.Empty(t, h.fs.Dirs)
+		return h, dir, out.String(), err
+	}
+
+	for name, c := range map[string]struct {
+		decl func(t *testing.T) declaration
+		run  string
+	}{
+		"置き場が3つの宣言": {spreadDecl, region},
+		"run の region が us-east-1 でも、置き場の決まった種類が別の region に在る宣言": {spreadDecl, east},
+		"置き場は1つだが、run の region でない宣言":                            {eastOnlyDecl, region},
+	} {
+		t.Run(name+"は、前の報告を消し、何も起動せずに replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h, dir, _, err := report(t, c.decl(t), c.run, nil)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.Empty(t, h.aws.Calls)
+
+			_, statErr := os.Stat(filepath.Join(dir, reportFile))
+			require.ErrorIs(t, statErr, os.ErrNotExist, "拒んだ起動は、前の起動の報告を固定の path に残さない")
+		})
+	}
+
+	held1 := held{Resource: "sns-subscription", ID: eastTopic, Reason: heldNoDelete}
+
+	read := func(t *testing.T, dir string) leftoversReport {
+		t.Helper()
+
+		raw, err := os.ReadFile(filepath.Join(dir, reportFile))
+		require.NoError(t, err)
+
+		var got leftoversReport
+		require.NoError(t, json.Unmarshal(raw, &got))
+
+		return got
+	}
+
+	t.Run("置き場が run の region の1つなら報告し、topic も購読も在れば、購読を親の名前で消さない余剰に載せて 1", func(t *testing.T) {
+		t.Parallel()
+
+		_, dir, out, err := report(t, eastOnlyDecl(t), east, map[string]replicatest.Result{
+			topicsKeyIn(east): topicsIn(t, east, eastTopic), subscriptionsKeyIn(east): subscriptionsIn(t, east, "tabp-x", eastTopic),
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "❌ 消さない余剰（識別子と理由は報告にある）\n診断: kind=residue; resource=sns-subscription; count=1\n")
+		assert.NotContains(t, out, "⚠️")
+		assert.Contains(t, read(t, dir).Undeletable, held1)
 	})
 
-	t.Run("run の region が us-east-1 でも、置き場の決まった種類が別の region に在れば同じ", func(t *testing.T) {
+	t.Run("topic が消えて購読だけが残っていれば、購読を報告に載せ、topic の空を数えずに errUnproven", func(t *testing.T) {
 		t.Parallel()
 
-		h := spreadHarness(t, nil)
+		_, dir, out, err := report(t, eastOnlyDecl(t), east, map[string]replicatest.Result{
+			topicsKeyIn(east): topicsIn(t, east, "tabp-x"), subscriptionsKeyIn(east): subscriptionsIn(t, east, eastTopic),
+		})
+		require.ErrorIs(t, err, errUnproven)
+		assert.Contains(t, out, "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=sns-topic; count=0\n")
+		assert.NotContains(t, out, "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=sns-subscription; count=0")
+		assert.Equal(t, []held{held1}, read(t, dir).Undeletable)
+	})
+
+	t.Run("購読だけが空なら、購読の空を数えずに errUnproven", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, out, err := report(t, eastOnlyDecl(t), east, map[string]replicatest.Result{
+			topicsKeyIn(east): topicsIn(t, east, eastTopic), subscriptionsKeyIn(east): subscriptionsIn(t, east, "tabp-x"),
+		})
+		require.ErrorIs(t, err, errUnproven)
+		assert.Contains(t, out, "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=sns-subscription; count=0\n")
+		assert.NotContains(t, out, "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=sns-topic; count=0")
+	})
+}
+
+// keyReads は、偽の aws が受けた call（kms describe-key か list-resource-tags）の、region と鍵の ID の組を、呼ばれた順で返す。
+func keyReads(f *replicatest.FakeAWS, call string) [][2]string {
+	var out [][2]string
+
+	for _, args := range f.CallArgs {
+		if strings.Join(args[:2], " ") != call {
+			continue
+		}
+
+		out = append(out, [2]string{args[slices.Index(args, "--region")+1], args[slices.Index(args, "--key-id")+1]})
+	}
+
+	return out
+}
+
+func Test_job_survey_keyRegions(t *testing.T) {
+	t.Parallel()
+
+	h := spreadHarness(t, spreadApplied(t))
+
+	var out bytes.Buffer
+
+	sites, err := newJob(spreadOpts("present", region), spreadDecl(t), h.d, &out).survey(nil, nil)
+	require.NoError(t, err)
+	require.Len(t, sites, 3)
+	assert.Equal(t, []string{region, east, oregon}, []string{sites[0].region, sites[1].region, sites[2].region})
+
+	// 一覧だけでなく、鍵の1本ずつの詳細と tag も、その鍵の置き場の region で読む。
+	want := [][2]string{{region, ownKey}, {region, residentKey}, {east, eastKey}}
+	assert.Equal(t, want, keyReads(h.aws, "kms describe-key"))
+	assert.Equal(t, [][2]string{{region, ownKey}, {region, residentKey}, {east, eastKey}}, keyReads(h.aws, "kms list-resource-tags"))
+}
+
+// 親の名前で見分ける種類は、宣言した親の集合の1つずつを見る。同じ run の、宣言に無い親の分では埋まらない。
+func Test_checkPresent_parentSet(t *testing.T) {
+	t.Parallel()
+
+	base := inventory{
+		topics: []string{homeTopic, eastTopic}, aliases: []string{"alias/" + homeTopic, "alias/" + eastTopic},
+		scheduleGroups: []string{homeGroup, eastGroup}, schedules: []string{homeGroup, eastGroup},
+		roles: []string{sp + "heartbeat", sp + "chat"}, policies: []string{sp + "chat-read"},
+		keys: []replicaKey{{id: ownKey, run: spreadRun, state: "Enabled"}, {id: eastKey, run: spreadRun, state: "Enabled"}},
+	}
+
+	check := func(t *testing.T, count int, subscriptions ...string) (string, error) {
+		t.Helper()
+
+		d := spreadDecl(t).At(east, east)
+		kd := d.Kinds[subscriptionKind]
+		kd.Count = count
+		d.Kinds[subscriptionKind] = kd
+
+		inv := base
+		inv.subscriptions = subscriptions
 
 		var out bytes.Buffer
 
-		j := newJob(options{mode: "leftovers-report", decl: "decl.json", region: east, out: "/out", resident: residentName}, spreadDecl(t), h.d, &out)
+		r := replica.NewReport(&out)
+		checkPresent(r, d, inv, spreadRun)
 
-		require.ErrorIs(t, j.leftoversReport(), replica.ErrPrecondition)
+		return out.String(), r.Result()
+	}
+
+	const differs = "❌ この run の資源の数が宣言と違う（列挙が壊れているか、apply が宣言どおりに作っていない）\n診断: kind=residue; resource=sns-subscription; count="
+
+	other := sp + "other"
+
+	t.Run("宣言した親の片方の購読が無く、同じ run の宣言に無い親の購読が1件在れば、合計が合っていても NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(t, 1, homeTopic, other)
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Contains(t, out, differs+"2\n")
+	})
+
+	t.Run("宣言した親が揃っていても、同じ run の宣言に無い親の購読が在れば NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(t, 1, homeTopic, eastTopic, other)
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Contains(t, out, differs+"3\n")
+	})
+
+	t.Run("親の1つあたり 2 の宣言は、2 と 2 なら通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(t, 2, homeTopic, eastTopic, homeTopic, eastTopic)
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ この run の資源が宣言の数だけ見える\n診断: kind=residue; resource=sns-subscription; count=4\n")
+	})
+
+	t.Run("親の1つあたり 2 の宣言は、合計が同じ 3 と 1 なら NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(t, 2, homeTopic, homeTopic, homeTopic, eastTopic)
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Contains(t, out, differs+"4\n")
+	})
+
+	t.Run("親の1つあたり 2 の宣言は、どの親も 1 なら NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(t, 2, homeTopic, eastTopic)
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Contains(t, out, differs+"2\n")
+	})
+}
+
+func Test_job_present_fingerprint(t *testing.T) {
+	t.Parallel()
+
+	t.Run("資源を読む前に、宣言と run の region の指紋を、所有者だけが読める file に書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := spreadHarness(t, spreadApplied(t)).withRecord(t, spreadRecord())
+
+		_, err, res := runSpread(t, h, "present", (*job).present)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, string(fingerprintOf(spreadDecl(t), region)), string(h.fs.Files[provenPath]))
+		assert.Equal(t, os.FileMode(0o600), h.fs.Perms[provenPath])
+	})
+
+	t.Run("指紋を書けなければ、何も起動せずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := spreadHarness(t, spreadApplied(t)).withRecord(t, spreadRecord())
+		h.fs.FailWrite[provenPath] = true
+
+		out, err, _ := runSpread(t, h, "present", (*job).present)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Empty(t, h.aws.Calls)
+		assert.Empty(t, out)
+	})
+
+	t.Run("指紋は、宣言の要素の region と、run の region のどちらが違っても変わる", func(t *testing.T) {
+		t.Parallel()
+
+		moved := spreadDecl(t)
+		kd := moved.Kinds[topicKind]
+		kd.Names = slices.Clone(kd.Names)
+		kd.Names[1].Region = ""
+		moved.Kinds[topicKind] = kd
+
+		same := fingerprintOf(spreadDecl(t), region)
+		assert.Equal(t, same, fingerprintOf(spreadDecl(t), region))
+		assert.NotEqual(t, same, fingerprintOf(moved, region))
+		assert.NotEqual(t, same, fingerprintOf(spreadDecl(t), east))
+		assert.Len(t, strings.TrimSpace(string(same)), 64)
+	})
+}
+
+// 記録の名前の形は要素の region を含まないので、正の対照の後に要素の region だけを変えた宣言でも、記録は読める。正の対照が
+// 見ていない置き場の空を、前の宣言の結果で「残っていない」と数えない。
+func Test_job_residue_declarationChanged(t *testing.T) {
+	t.Parallel()
+
+	moved := spreadDecl(t)
+	kd := moved.Kinds[topicKind]
+	kd.Names = slices.Clone(kd.Names)
+	kd.Names[1].Region = ""
+	moved.Kinds[topicKind] = kd
+
+	r := spreadDestroyed(t)
+	r[topicsKeyIn(east)] = topicsIn(t, east, eastTopic)
+
+	h := spreadHarness(t, r).spreadProven(t)
+
+	var out bytes.Buffer
+
+	j := newJob(spreadOpts("residue", region), moved, h.d, &out)
+
+	require.ErrorIs(t, j.residue(), errUnproven)
+	assert.Contains(t, out.String(), "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n診断: kind=residue; resource=sns-topic; count=0\n")
+	assert.NotContains(t, out.String(), "・topic")
+}
+
+// keyEastJSON は、run の region に空の一覧を受ける種類だけを、us-east-1 に鍵だけを置く、テストの宣言。
+const keyEastJSON = `{"usecase":"ops-notification","name_prefix":"iton","project_max_length":13,"fixture_vars":[],
+"kinds":{"sns-topic":{"names":[{"name":"sandbox-ops-notification","output":"topic_name"}],"delete":"none"},
+"kms-key":{"keys":[{"arn_output":"east_key_arn","id_output":"east_key_id","region":"us-east-1"}],"delete":"none"}},
+"residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"probes":["subscribed"],"destroy":["clean"]}`
+
+func Test_job_residue_unprovenFirstPlace(t *testing.T) {
+	t.Parallel()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(keyEastJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	eastARN := "arn:aws:kms:" + east + ":111111111111:key/" + eastKey
+	rec := replica.Record{
+		Project: spreadRun, Region: region,
+		Resources: map[string][]string{topicKind: {homeTopic}, "kms-key": {eastARN}},
+		Outputs:   map[string]string{"topic_name": homeTopic, "east_key_arn": eastARN, "east_key_id": eastKey},
+	}
+
+	r := map[string]replicatest.Result{topicsKeyIn(region): topicsIn(t, region, "tabp-x"), keysKeyIn(east): listKeys(t, eastKey)}
+	key(t, r, eastKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), spreadTags(spreadRun))
+
+	run := func(t *testing.T, proven bool) (string, *harness, error) {
+		t.Helper()
+
+		h := newHarness(t, r).withRecord(t, rec)
+		if proven {
+			h.fs.Files[filepath.Join(work, replica.ResultsDir, replica.StepPresent)] = []byte("0\n")
+			h.fs.Files[provenPath] = fingerprintOf(d, region)
+		}
+
+		var out bytes.Buffer
+
+		j := newJob(spreadOpts("residue", region), d, h.d, &out)
+		err := j.residue()
+
+		return out.String(), h, err
+	}
+
+	t.Run("鍵だけが落ちる置き場も列挙し、先の置き場だけが未証明なら、後の置き場が通っても errUnproven", func(t *testing.T) {
+		t.Parallel()
+
+		out, h, err := run(t, false)
+		require.ErrorIs(t, err, errUnproven)
+		assert.Contains(t, out, "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n診断: kind=residue; resource=sns-topic; count=0\n")
+		assert.Contains(t, out, "✅ この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側\n診断: kind=residue; resource=kms-key; state=PendingDeletion; region=us-east-1; count=1\n")
+		assert.Equal(t, []string{region}, calledRegions(h.aws, "sns list-topics"))
+		assert.Equal(t, []string{east}, calledRegions(h.aws, "kms list-keys"))
+	})
+
+	t.Run("正の対照が通っていれば、同じ応答で通る（対照）", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := run(t, true)
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ 複製の接頭辞の topic は残っていない\n")
+	})
+}
+
+func Test_job_places_more(t *testing.T) {
+	t.Parallel()
+
+	const remains = "❌ 余剰: 複製の接頭辞の資源が destroy の後に残っている\n"
+
+	t.Run("present は、記録が無くても、us-east-1 の topic が欠けていれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := spreadApplied(t)
+		r[topicsKeyIn(east)] = topicsIn(t, east, "tabp-sandbox-ops-notification-us-east-1")
+
+		out, err, res := runSpread(t, spreadHarness(t, r), "present", (*job).present)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, "✅ この run の資源が宣言の数だけ見える\n診断: kind=residue; resource=sns-topic; count=1\n")
+		assert.Contains(t, out, "❌ この run の資源の数が宣言と違う（列挙が壊れているか、apply が宣言どおりに作っていない）\n診断: kind=residue; resource=sns-topic; region=us-east-1; count=0\n")
+	})
+
+	t.Run("residue は、親の topic が消えた、過去の run の購読だけが us-east-1 に残っていれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := spreadDestroyed(t)
+		r[subscriptionsKeyIn(east)] = subscriptionsIn(t, east, "tabp-x", spreadPast+"-sandbox-ops-notification-us-east-1")
+
+		out, err, res := runSpread(t, spreadHarness(t, r).spreadProven(t), "residue", (*job).residue)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, remains+"診断: kind=residue; resource=sns-subscription; region=us-east-1; count=1\n")
+		assert.Equal(t, 1, strings.Count(out, remains))
+	})
+
+	t.Run("residue は、us-east-1 に残った group と、その中の schedule を、別々の件数で出す", func(t *testing.T) {
+		t.Parallel()
+
+		past := spreadPast + "-sandbox-ops-us-east-1"
+		r := spreadDestroyed(t)
+		r[groupsKeyIn(east)] = names(t, "ScheduleGroups", "Name", "default", past)
+		r[schedulesKeyIn(past, east)] = names(t, "Schedules", "Name", past, past+"-second")
+
+		out, err, res := runSpread(t, spreadHarness(t, r).spreadProven(t), "residue", (*job).residue)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, remains+"診断: kind=residue; resource=scheduler-schedule-group; region=us-east-1; count=1\n")
+		assert.Contains(t, out, remains+"診断: kind=residue; resource=scheduler-schedule; region=us-east-1; count=2\n")
+	})
+
+	t.Run("residue は、複製の名前の schedule が、接頭辞の外の group（default）に残っていても NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := spreadDestroyed(t)
+		r[schedulesKeyIn("default", east)] = names(t, "Schedules", "Name", "tabp-x", spreadPast+"-sandbox-ops-us-east-1")
+
+		out, err, res := runSpread(t, spreadHarness(t, r).spreadProven(t), "residue", (*job).residue)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, remains+"診断: kind=residue; resource=scheduler-schedule; region=us-east-1; count=1\n")
+		assert.Equal(t, 1, strings.Count(out, remains))
+	})
+
+	for name, c := range map[string]struct {
+		key    string
+		result replicatest.Result
+		call   string
+	}{
+		"us-east-1 の購読の列挙の拒否":                   {subscriptionsKeyIn(east), rejected("AuthorizationError", "ListSubscriptions"), "sns list-subscriptions"},
+		"us-east-1 の、group の中の schedule の列挙の拒否": {schedulesKeyIn("default", east), rejected("AccessDeniedException", "ListSchedules"), "scheduler list-schedules"},
+		"us-west-2 の chat の構成の列挙の拒否":            {chatKey, rejected("AccessDeniedException", "DescribeSlackChannelConfigurations"), "chatbot describe-slack-channel-configurations"},
+	} {
+		t.Run("present と residue は、"+name+"を aws の失敗として返し、確かめの行を1つも出さない", func(t *testing.T) {
+			t.Parallel()
+
+			for mode, step := range map[string]func(*job) error{"present": (*job).present, "residue": (*job).residue} {
+				r := spreadDestroyed(t)
+				if mode == "present" {
+					r = spreadApplied(t)
+				}
+
+				r[c.key] = c.result
+
+				out, err, _ := runSpread(t, spreadHarness(t, r).spreadProven(t), mode, step)
+
+				var ae *replica.AWSError
+				require.ErrorAs(t, err, &ae, mode)
+				assert.Equal(t, c.call, ae.Call, mode)
+				assert.NotContains(t, out, "✅", mode)
+				assert.NotContains(t, out, "❌", mode)
+			}
+		})
+	}
+
+	for name, c := range map[string]struct {
+		key    string
+		result replicatest.Result
+	}{
+		"us-east-1 の、group の中の schedule の続きの頁": {schedulesKeyIn("default", east), replicatest.Result{Out: `{"Schedules":[],"NextToken":"t"}`}},
+		"us-east-1 の鍵の一覧が空":                    {keysKeyIn(east), listKeys(t)},
+		"us-west-2 の chat の構成の応答に欄が無い":         {chatKey, replicatest.Result{Out: `{}`}},
+		"us-east-1 の購読の応答に同じ SubscriptionArn":  {subscriptionsKeyIn(east), replicatest.Result{Out: `{"Subscriptions":[{"SubscriptionArn":"arn:x","TopicArn":"` + topicARN(east, "tabp-x") + `"},{"SubscriptionArn":"arn:x","TopicArn":"` + topicARN(east, "tabp-x") + `"}]}`}},
+	} {
+		t.Run("present と residue は、"+name+"を読めない応答として返し、確かめの行を1つも出さない", func(t *testing.T) {
+			t.Parallel()
+
+			for mode, step := range map[string]func(*job) error{"present": (*job).present, "residue": (*job).residue} {
+				r := spreadDestroyed(t)
+				if mode == "present" {
+					r = spreadApplied(t)
+				}
+
+				r[c.key] = c.result
+
+				out, err, _ := runSpread(t, spreadHarness(t, r).spreadProven(t), mode, step)
+				require.ErrorIs(t, err, replica.ErrResponse, mode)
+				assert.NotContains(t, out, "✅", mode)
+				assert.NotContains(t, out, "❌", mode)
+			}
+		})
+	}
+}
+
+// ID で見分ける種類は run の region にだけ在る。ほかの置き場の確かめの後に出す ID の行に、その置き場の region を持ち越さない。
+func Test_job_placesWithIDKinds(t *testing.T) {
+	t.Parallel()
+
+	const eastNotify = netRun + "-sandbox-notify-east"
+
+	raw := strings.Replace(networkJSON, `{"name":"sandbox-notify","output":"notify_topic_name"}`,
+		`{"name":"sandbox-notify","output":"notify_topic_name"},{"name":"sandbox-notify-east","output":"east_topic_name","region":"us-east-1"}`, 1)
+	require.NotEqual(t, networkJSON, raw)
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(raw), nil }, "decl.json")
+	require.NoError(t, err)
+
+	rec := netRecord()
+	rec.Resources[topicKind] = []string{netTopic, eastNotify}
+	rec.Outputs["east_topic_name"] = eastNotify
+
+	run := func(t *testing.T, mode string, r map[string]replicatest.Result, step func(*job) error) (string, *harness) {
+		t.Helper()
+
+		h := netHarness(t, r).proven(t)
+		h.fs.Files[netRecordPath] = []byte(toJSON(t, rec))
+		h.fs.Files[provenPath] = fingerprintOf(d, region)
+
+		var out bytes.Buffer
+
+		o := awsOpts(mode)
+		o.run = netRun
+		j := newJob(o, d, h.d, &out)
+
+		require.NoError(t, step(j))
+		require.NoError(t, j.r.Result(), out.String())
+		assertNetPublic(t, out.String())
+
+		return out.String(), h
+	}
+
+	scoped := func(t *testing.T, out string) {
+		t.Helper()
+
+		n := 0
+
+		for line := range strings.SplitSeq(out, "\n") {
+			if !strings.Contains(line, "region=") {
+				continue
+			}
+
+			n++
+
+			assert.NotRegexp(t, `resource=(vpc|subnet|route-table|security-group|vpc-endpoint)`, line)
+		}
+
+		assert.Positive(t, n, "us-east-1 の置き場の行が在る")
+		assert.Contains(t, out, "resource=vpc; count=")
+	}
+
+	ec2Regions := func(t *testing.T, h *harness) {
+		t.Helper()
+
+		n := 0
+
+		for _, args := range h.aws.CallArgs {
+			if args[0] == "ec2" {
+				n++
+
+				assert.Equal(t, region, args[slices.Index(args, "--region")+1], strings.Join(args, " "))
+			}
+		}
+
+		assert.Positive(t, n)
+	}
+
+	t.Run("present", func(t *testing.T) {
+		t.Parallel()
+
+		r := netApplied(t)
+		r[topicsKeyIn(east)] = topicsIn(t, east, eastNotify)
+
+		out, h := run(t, "present", r, (*job).present)
+		scoped(t, out)
+		ec2Regions(t, h)
+		assert.Contains(t, out, "✅ この run の資源が宣言の数だけ見える\n診断: kind=residue; resource=sns-topic; region=us-east-1; count=1\n")
+	})
+
+	t.Run("residue", func(t *testing.T) {
+		t.Parallel()
+
+		r := netDestroyed(t)
+		r[topicsKeyIn(east)] = topicsIn(t, east, "tabp-x")
+
+		out, h := run(t, "residue", r, (*job).residue)
+		scoped(t, out)
+		ec2Regions(t, h)
+	})
+}
+
+func Test_classify_subscriptions(t *testing.T) {
+	t.Parallel()
+
+	d := eastOnlyDecl(t)
+	set, kept := classify(d, inventory{topics: []string{eastTopic}, subscriptions: []string{eastTopic, eastTopic}}, nil, east, now)
+
+	assert.Equal(t, map[string]int{"sns-topic": 1, "sns-subscription": 2}, set.Undeletable)
+	assert.Equal(t, []held{
+		{Resource: "sns-topic", ID: eastTopic, Reason: heldNoDelete},
+		{Resource: "sns-subscription", ID: eastTopic, Reason: heldNoDelete}, {Resource: "sns-subscription", ID: eastTopic, Reason: heldNoDelete},
+	}, kept)
+	assert.Empty(t, set.Deletable)
+}
+
+func Test_job_fingerprint(t *testing.T) {
+	t.Parallel()
+
+	of := func(d declaration, runRegion string) string {
+		return (&job{decl: d, o: options{region: runRegion}}).fingerprint()
+	}
+
+	t.Run("同じ宣言と run の region は、読み直しても同じ 64 桁の16進", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Regexp(t, `^[0-9a-f]{64}$`, of(spreadDecl(t), region))
+		assert.Equal(t, of(spreadDecl(t), region), of(spreadDecl(t), region))
+		assert.Equal(t, of(testDecl(t), region), of(testDecl(t), region))
+	})
+
+	t.Run("run の region・要素の region・名前・数・消し方・期待残存のどれが違っても変わる", func(t *testing.T) {
+		t.Parallel()
+
+		base := of(spreadDecl(t), region)
+
+		for name, change := range map[string]func(d *declaration){
+			"要素の region": func(d *declaration) {
+				kd := d.Kinds[topicKind]
+				kd.Names = slices.Clone(kd.Names)
+				kd.Names[1].Region = ""
+				d.Kinds[topicKind] = kd
+			},
+			"鍵の region": func(d *declaration) {
+				kd := d.Kinds[keyKind]
+				kd.Keys = slices.Clone(kd.Keys)
+				kd.Keys[1].Region = ""
+				d.Kinds[keyKind] = kd
+			},
+			"名前": func(d *declaration) {
+				kd := d.Kinds["iam-policy"]
+				kd.Names = []replica.Name{{Name: "sandbox-x", Output: "chat_policy_name"}}
+				d.Kinds["iam-policy"] = kd
+			},
+			"親の1つあたりの数": func(d *declaration) {
+				kd := d.Kinds[subscriptionKind]
+				kd.Count = 2
+				d.Kinds[subscriptionKind] = kd
+			},
+			"種類の欠け": func(d *declaration) { delete(d.Kinds, "chatbot-slack-channel") },
+			"期待残存の窓": func(d *declaration) {
+				d.Residue = []replica.Residue{{Kind: keyKind, State: "PendingDeletion", DeletionAfterDays: 7, ToleranceHours: 24}}
+			},
+			"接頭辞": func(d *declaration) { d.NamePrefix = "itxx" },
+		} {
+			d := spreadDecl(t)
+			change(&d)
+
+			assert.NotEqual(t, base, of(d, region), name)
+		}
+
+		assert.NotEqual(t, base, of(spreadDecl(t), east), "run の region")
 	})
 }

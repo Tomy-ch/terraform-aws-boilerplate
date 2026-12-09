@@ -253,6 +253,11 @@ func invalidKindKeys(raw []byte) string {
 			if string(bytes.TrimSpace(shape.Kinds[name][key])) == "null" {
 				return "kinds の " + name + " の " + key + " が null です"
 			}
+
+			// 構造体は、空文字の names_output を、欄を省いた種類と同じに読む（names の output や region との同居の検査を抜ける）。
+			if key == "names_output" && string(bytes.TrimSpace(shape.Kinds[name][key])) == `""` {
+				return "kinds の " + name + " の names_output が空です"
+			}
 		}
 
 		for _, key := range fields.required {
@@ -301,7 +306,12 @@ func validElementRegions(raw json.RawMessage) bool {
 
 	for _, e := range elements {
 		for key, value := range e {
-			if strings.EqualFold(key, "region") && string(bytes.TrimSpace(value)) != `"`+ExtraRegion+`"` {
+			if !strings.EqualFold(key, "region") {
+				continue
+			}
+
+			var region any
+			if err := json.Unmarshal(value, &region); err != nil || region != ExtraRegion {
 				return false
 			}
 		}

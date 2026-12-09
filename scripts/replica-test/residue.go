@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -239,10 +241,10 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	"scheduler-schedule-group": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listScheduleGroups(aws, k.Lead(d.NamePrefix), region)
 	},
-	// schedule は group の中に在る。group を省いた列挙に頼らず、複製の接頭辞の group を1つずつ読む（group が消えれば、その中の
-	// schedule も消える）。
+	// schedule は group の中に在る。group を省いた列挙に頼らず、region の全部の group（名前で絞らない。複製の名前の schedule は、
+	// どの group にも置ける）を1つずつ読む。
 	"scheduler-schedule": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
-		groups, err := listScheduleGroups(aws, k.Lead(d.NamePrefix), region)
+		groups, err := listScheduleGroups(aws, "", region)
 		if err != nil {
 			return nil, err
 		}
@@ -268,6 +270,7 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	},
 }
 
+// listScheduleGroups は、region の schedule group の名前のうち、prefix で始まるものを返します（prefix が空なら全部）。
 func listScheduleGroups(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 	return listNames(aws, "ScheduleGroups", "Name", prefix, true, "scheduler", "list-schedule-groups", "--region", region, "--output", "json")
 }
@@ -385,9 +388,20 @@ func listSubscriptions(aws replica.AWSFunc, prefix, region string) ([]string, er
 
 	var topics []string
 
+	seen := map[string]bool{}
+
 	for _, sub := range subscriptions {
 		if sub.SubscriptionARN == nil || *sub.SubscriptionARN == "" || sub.TopicARN == nil {
 			return nil, xerrors.Wrap(replica.ErrResponse, call+": SubscriptionArn か TopicArn がありません")
+		}
+
+		// 確認待ちの購読は、ARN でなく固定の語を持つので、重なってよい。
+		if strings.HasPrefix(*sub.SubscriptionARN, "arn:") {
+			if seen[*sub.SubscriptionARN] {
+				return nil, xerrors.Wrap(replica.ErrResponse, call+": 同じ SubscriptionArn が重なっている")
+			}
+
+			seen[*sub.SubscriptionARN] = true
 		}
 
 		name, ok := topicName(*sub.TopicARN, region)
@@ -415,6 +429,10 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, arg
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1])
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 同じ object に、同じ key が2回在る")
 	}
 
 	if truncated(body, emptyOK) {
@@ -538,7 +556,8 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 		}
 	}
 
-	// 親の名前で見分ける種類は、この run の親の1つずつが、宣言の数だけ持つ（合計が合っても、偏っていれば宣言と違う）。
+	// 親の名前で見分ける種類は、宣言したこの run の親の1つずつが、宣言の数だけ持つ。合計が合っていても、偏っているか、
+	// 宣言に無い親（消えた親を含む）の分で埋まっていれば、宣言と違う。
 	uneven := map[string]bool{}
 
 	for _, k := range listedKinds(d) {
@@ -549,12 +568,20 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 		parent, _ := replica.LookupKind(k.Parent)
 		per := map[string]int{}
 
+		for _, suffix := range d.Suffixes(k.Parent) {
+			per[parent.Lead(run)+"-"+suffix] = 0
+		}
+
+		declared := len(per)
+
 		for _, name := range inv.subscriptions {
 			if strings.HasPrefix(name, parent.Lead(run)+"-") {
 				per[name]++
 				got[k.Name]++
 			}
 		}
+
+		uneven[k.Name] = len(per) != declared
 
 		for _, n := range per {
 			uneven[k.Name] = uneven[k.Name] || n != d.Kinds[k.Name].Count
@@ -843,6 +870,11 @@ func (j *job) present() error {
 		if err := j.d.remove(observed); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
 		}
+
+		// 結果の 0 は、この宣言と run の region の置き場を見た、という意味でだけ使う。
+		if err := j.d.writeFile(filepath.Join(j.o.work, provenFile), []byte(j.fingerprint()+"\n"), 0o600); err != nil {
+			return xerrors.Wrap(replica.ErrPrecondition, "正の対照が見る宣言の指紋を書けません")
+		}
 	}
 
 	rec, found, err := j.optionalRecord()
@@ -1052,14 +1084,38 @@ func declaresEmptyOK(d declaration) bool {
 	return false
 }
 
+// provenFile は、正の対照（present）が、資源を読む前に書く、宣言と run の region の指紋の、作業ディレクトリからの相対の名前。
+const provenFile = "present-declaration.sha256"
+
+// fingerprint は、宣言の全部の欄と run の region の指紋を返します。記録の名前の形は要素の region を含まないので、正の対照の
+// 後に要素の region だけを変えた宣言は、記録の検査を通る。残存の照合は、正の対照が同じ宣言と region で列挙したことを、これで照らす。
+func (j *job) fingerprint() string {
+	raw, err := json.Marshal(struct {
+		Declaration declaration
+		Region      string
+	}{j.decl, j.o.region})
+	if err != nil {
+		return ""
+	}
+
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 // presentPassed は、空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase について、この run の正の対照（present）の
-// 結果が 0 かを返します。結果が無いか、読めないか、0 でなければ false。そういう種類を宣言しない usecase は、結果を読まずに true。
+// 結果が 0 で、その正の対照が、いまの宣言と run の region で列挙したか（provenFile が fingerprint と同じか）を返します。
+// どちらかが無いか、読めないか、違えば false。そういう種類を宣言しない usecase は、どちらも読まずに true。
 func (j *job) presentPassed() bool {
 	if !declaresEmptyOK(j.decl) {
 		return true
 	}
 
 	raw, err := j.d.readFile(filepath.Join(j.o.work, replica.ResultsDir, replica.StepPresent))
+	if err != nil || strings.TrimSpace(string(raw)) != "0" {
+		return false
+	}
 
-	return err == nil && strings.TrimSpace(string(raw)) == "0"
+	seen, err := j.d.readFile(filepath.Join(j.o.work, provenFile))
+	want := j.fingerprint()
+
+	return err == nil && want != "" && strings.TrimSpace(string(seen)) == want
 }

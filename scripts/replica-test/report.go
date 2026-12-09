@@ -29,11 +29,6 @@ type leftoversReport struct {
 // 確かめる前に、前の報告を消す —— 呼び出し元の確かめか、列挙か、書き込みが失敗した起動は、前の起動の報告を固定の path に
 // 残さない。
 func (j *job) leftoversReport() error {
-	// 報告は、1つの region の列挙と分類で組む。ほかの置き場を見ないまま、報告を「余剰なし」にしない。
-	if places := j.decl.Places(j.o.region); len(places) != 1 || places[0] != j.o.region {
-		return xerrors.Wrap(replica.ErrPrecondition, "資源の置き場が run の region の1つでない usecase は、この入口で報告できません")
-	}
-
 	if err := j.privateDir(j.o.out); err != nil {
 		return err
 	}
@@ -41,6 +36,11 @@ func (j *job) leftoversReport() error {
 	path := filepath.Join(j.o.out, reportFile)
 	if err := j.d.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return xerrors.Wrap(replica.ErrPrecondition, "前の報告を消せません")
+	}
+
+	// 報告は、1つの region の列挙と分類で組む。ほかの置き場を見ないまま、報告を「余剰なし」にしない。
+	if places := j.decl.Places(j.o.region); len(places) != 1 || places[0] != j.o.region {
+		return xerrors.Wrap(replica.ErrPrecondition, "資源の置き場が run の region の1つでない usecase は、この入口で報告できません")
 	}
 
 	if err := j.sandboxCaller(); err != nil {

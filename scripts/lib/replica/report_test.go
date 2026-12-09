@@ -706,10 +706,11 @@ func TestReport_Scope(t *testing.T) {
 	t.Run("文法に当たらない Scope の値は伏せ、件数を出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, _ := runCheck(t, func(r *replica.Report) {
+		out, err := runCheck(t, func(r *replica.Report) {
 			r.Scope(publicdiag.Field{Name: "region", Value: "nowhere"})
 			r.OK("確かめた")
 		})
+		require.NoError(t, err, "欄を伏せても、確かめの判定は変えない")
 		assert.Equal(t, "✅ 確かめた\n診断: masked=1\n", out)
 	})
 }
