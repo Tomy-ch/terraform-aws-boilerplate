@@ -242,7 +242,9 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 		return listScheduleGroups(aws, k.Lead(d.NamePrefix), region)
 	},
 	// schedule は group の中に在る。group を省いた列挙に頼らず、region の全部の group（名前で絞らない。複製の名前の schedule は、
-	// どの group にも置ける）を1つずつ読む。
+	// どの group にも置ける）を1つずつ読む。複製の接頭辞で始まらない group の中に在ったものは、`<group>/<名前>` で返す —— 残りには
+	// 数えるが、この run の名前とは読まない（別の group の同じ名前の schedule で、正の対照を通さない）。group の名前は `-` で
+	// 始められるので、flag と1つの引数にして渡す。
 	"scheduler-schedule": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		groups, err := listScheduleGroups(aws, "", region)
 		if err != nil {
@@ -253,12 +255,18 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 
 		for _, group := range groups {
 			in, err := listNames(aws, "Schedules", "Name", k.Lead(d.NamePrefix), true,
-				"scheduler", "list-schedules", "--group-name", group, "--region", region, "--output", "json")
+				"scheduler", "list-schedules", "--group-name="+group, "--region", region, "--output", "json")
 			if err != nil {
 				return nil, err
 			}
 
-			names = append(names, in...)
+			for _, name := range in {
+				if !strings.HasPrefix(group, k.Lead(d.NamePrefix)) {
+					name = group + "/" + name
+				}
+
+				names = append(names, name)
+			}
 		}
 
 		return names, nil
@@ -431,7 +439,8 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, arg
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1])
 	}
 
-	if replica.DuplicateKey(raw) {
+	// 要素は map へ読むので、key は字面のまま比べる（tag の map は、大文字小文字だけが違う key を持てる）。
+	if replica.DuplicateKeyExact(raw) {
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 同じ object に、同じ key が2回在る")
 	}
 
@@ -868,8 +877,13 @@ func (j *job) present() error {
 			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
 		}
 
-		// 結果の 0 は、この宣言と run の region の置き場を見た、という意味でだけ使う。
-		if err := j.d.writeFile(filepath.Join(j.o.work, provenFile), []byte(j.fingerprint()+"\n"), 0o600); err != nil {
+		// 結果の 0 は、この宣言と run の region の置き場を見た、という意味でだけ使う。在る file の権限は書き込みが変えないので、消してから書く。
+		proven := filepath.Join(j.o.work, provenFile)
+		if err := j.d.remove(proven); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見る宣言の指紋を消せません")
+		}
+
+		if err := j.d.writeFile(proven, []byte(j.fingerprint()+"\n"), 0o600); err != nil {
 			return xerrors.Wrap(replica.ErrPrecondition, "正の対照が見る宣言の指紋を書けません")
 		}
 	}

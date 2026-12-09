@@ -666,7 +666,12 @@ func TestReadDeclaration_regionSpelling(t *testing.T) {
 	t.Run("JSON の escape で書いた us-east-1 も、同じ値として読む", func(t *testing.T) {
 		t.Parallel()
 
-		d, err := read(t, spreadWith(t, eastTopic, `"output":"east_topic_name","region":"us-east-1"`))
+		// `-` を、JSON の escape（バックスラッシュ・u・002d）で書く。
+		escaped := strings.Replace(eastTopic, "us-east", "us"+string(rune(0x5c))+"u002deast", 1)
+		require.NotEqual(t, eastTopic, escaped)
+		require.Contains(t, escaped, "u002d")
+
+		d, err := read(t, spreadWith(t, eastTopic, escaped))
 		require.NoError(t, err)
 		assert.Equal(t, ExtraRegion, d.Kinds["sns-topic"].Names[1].Region)
 	})
@@ -775,4 +780,42 @@ func TestKinds_nameGrammar(t *testing.T) {
 	}
 
 	assert.Len(t, named, len(slash))
+}
+
+func TestDuplicateKeyExact(t *testing.T) {
+	t.Parallel()
+
+	t.Run("字面が同じ key の重なりは、どの深さでも重なりと読む", func(t *testing.T) {
+		t.Parallel()
+
+		for _, raw := range []string{`{"a":1,"a":2}`, `{"a":[{"b":1,"b":2}]}`, `{"a":1,"a":2}`} {
+			assert.True(t, DuplicateKeyExact([]byte(raw)), raw)
+		}
+	})
+
+	t.Run("大文字小文字だけが違う key は、重なりと読まない（DuplicateKey は読む）", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`{"items":[{"name":"a","tags":{"Owner":"x","owner":"y"}}]}`)
+
+		assert.False(t, DuplicateKeyExact(raw))
+		assert.True(t, DuplicateKey(raw))
+	})
+
+	t.Run("重なりが無ければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, DuplicateKeyExact([]byte(`{"a":{"b":1},"b":[{"a":1},{"a":2}]}`)))
+	})
+}
+
+func Test_duplicateKey(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"count":2,"Count":1}`)
+
+	assert.True(t, duplicateKey(raw, true), "畳めば重なり")
+	assert.False(t, duplicateKey(raw, false), "畳まなければ別の key")
+	assert.True(t, duplicateKey([]byte(`{"a":1,"a":2}`), false))
+	assert.False(t, duplicateKey([]byte(`{"a":1,"a":`[:7]), false), "読めない所の手前に重なりが無ければ false")
 }

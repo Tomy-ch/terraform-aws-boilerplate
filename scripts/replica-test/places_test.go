@@ -65,7 +65,7 @@ func groupsKeyIn(r string) string {
 }
 
 func schedulesKeyIn(group, r string) string {
-	return "scheduler list-schedules --group-name " + group + " --region " + r + " --output json"
+	return "scheduler list-schedules --group-name=" + group + " --region " + r + " --output json"
 }
 
 func spreadDecl(t *testing.T) declaration {
@@ -471,7 +471,8 @@ func Test_listers_spread(t *testing.T) {
 
 		got, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
 		require.NoError(t, err)
-		assert.Equal(t, []string{sp + "stray", sp + "first", sp + "second"}, got, "group の名前でなく、schedule の名前を返す")
+		assert.Equal(t, []string{"default/" + sp + "stray", sp + "first", sp + "second"}, got,
+			"group の名前でなく schedule の名前を返し、接頭辞の外の group の中のものは group の名前を頭に付ける")
 		assert.Equal(t, []string{groupsKeyIn(east), schedulesKeyIn("default", east), schedulesKeyIn(eastGroup, east), schedulesKeyIn(other, east)}, f.Calls)
 	})
 
@@ -1659,4 +1660,144 @@ func Test_job_fingerprint(t *testing.T) {
 
 		assert.NotEqual(t, base, of(spreadDecl(t), east), "run の region")
 	})
+}
+
+func Test_listers_secondRound(t *testing.T) {
+	t.Parallel()
+
+	d := spreadDecl(t)
+	kind := func(name string) replica.Kind {
+		k, ok := replica.LookupKind(name)
+		require.True(t, ok)
+
+		return k
+	}
+
+	t.Run("schedule は、`-` で始まる名前の group も、flag と1つの引数にして渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+			groupsKeyIn(east):               names(t, "ScheduleGroups", "Name", "--debug"),
+			schedulesKeyIn("--debug", east): names(t, "Schedules", "Name", "tabp-x"),
+		})
+
+		_, err := listers["scheduler-schedule"](f.Run, d, kind("scheduler-schedule"), east, &inventory{})
+		require.NoError(t, err)
+		require.Len(t, f.CallArgs, 2)
+		assert.Equal(t, []string{"scheduler", "list-schedules", "--group-name=--debug", "--region", east, "--output", "json"}, f.CallArgs[1])
+	})
+
+	t.Run("大文字小文字だけが違う key の tag を持つ、接頭辞の外の資源が在っても、列挙を止めない", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"iam list-policies": {
+			Out: `{"Policies":[{"PolicyName":"tabp-x","Tags":{"Owner":"a","owner":"b"}},{"PolicyName":"` + sp + `chat-read"}]}`,
+		}})
+
+		got, err := listers["iam-policy"](f.Run, d, kind("iam-policy"), region, &inventory{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{sp + "chat-read"}, got)
+	})
+
+	t.Run("要素の中で同じ key が2回在る応答は、後の値の名前で読まずに replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"iam list-policies": {
+			Out: `{"Policies":[{"PolicyName":"` + sp + `chat-read","PolicyName":"tabp-x"}]}`,
+		}})
+
+		_, err := listers["iam-policy"](f.Run, d, kind("iam-policy"), region, &inventory{})
+		require.ErrorIs(t, err, replica.ErrResponse)
+	})
+}
+
+func Test_job_present_secondRound(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の group が空で、同じ名前の schedule が別の group に在れば、正の対照は NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := spreadApplied(t)
+		r[schedulesKeyIn(eastGroup, east)] = names(t, "Schedules", "Name")
+		r[schedulesKeyIn("default", east)] = names(t, "Schedules", "Name", eastGroup)
+
+		out, err, res := runSpread(t, spreadHarness(t, r).withRecord(t, spreadRecord()), "present", (*job).present)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, "❌ この run の資源の数が宣言と違う（列挙が壊れているか、apply が宣言どおりに作っていない）\n診断: kind=residue; resource=scheduler-schedule; region=us-east-1; count=0\n")
+		assert.Contains(t, out, "❌ 記録した資源が、この run の資源として見えない\n診断: kind=residue; resource=scheduler-schedule; region=us-east-1; count=1\n")
+	})
+
+	t.Run("最初の aws の呼び出しの時点で、指紋が書かれ、正の対照の結果は 2 に置き直されている", func(t *testing.T) {
+		t.Parallel()
+
+		h := spreadHarness(t, spreadApplied(t)).spreadProven(t)
+		h.fs.Files[provenPath] = []byte("前の起動の指紋\n")
+		presentResult := filepath.Join(work, replica.ResultsDir, replica.StepPresent)
+
+		calls := 0
+		aws := h.d.aws
+		h.d.aws = func(args ...string) ([]byte, error) {
+			if calls++; calls == 1 {
+				proven, _ := h.d.readFile(provenPath)
+				result, _ := h.d.readFile(presentResult)
+
+				assert.Equal(t, string(fingerprintOf(spreadDecl(t), region)), string(proven))
+				assert.Equal(t, "2\n", string(result))
+			}
+
+			return aws(args...)
+		}
+
+		_, err, res := runSpread(t, h, "present", (*job).present)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Positive(t, calls)
+	})
+
+	t.Run("前の指紋を消せなければ、何も起動せずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := spreadHarness(t, spreadApplied(t)).spreadProven(t)
+		// 結果の置き直しは通し、その後の、前の file を消す所だけを失敗させる。
+		remove := h.d.remove
+		h.d.remove = func(path string) error {
+			if path == provenPath {
+				return os.ErrPermission
+			}
+
+			return remove(path)
+		}
+
+		out, err, _ := runSpread(t, h, "present", (*job).present)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Empty(t, h.aws.Calls)
+		assert.Empty(t, out)
+	})
+
+	t.Run("指紋は、消し方だけが違う宣言でも変わる", func(t *testing.T) {
+		t.Parallel()
+
+		kept := testDecl(t)
+		kd := kept.Kinds["iam-role"]
+		kd.Delete = replica.DeleteNone
+		kept.Kinds["iam-role"] = kd
+
+		assert.NotEqual(t, fingerprintOf(testDecl(t), region), fingerprintOf(kept, region))
+	})
+}
+
+func Test_job_leftoversReport_exit(t *testing.T) {
+	t.Parallel()
+
+	h, dir := reportHarness(t, map[string]replicatest.Result{
+		topicsKeyIn(east): topicsIn(t, east, eastTopic), subscriptionsKeyIn(east): subscriptionsIn(t, east, eastTopic),
+	})
+
+	var out bytes.Buffer
+
+	j := newJob(options{mode: "leftovers-report", decl: "decl.json", region: east, out: dir, resident: residentName}, eastOnlyDecl(t), h.d, &out)
+
+	// 消さない余剰が在る報告は、入口の結果が NG（終了コード 1）になる。
+	require.ErrorIs(t, j.r.Conclude(j.leftoversReport()), replica.ErrNG)
 }

@@ -1414,15 +1414,22 @@ func Test_job_presentPassed(t *testing.T) {
 			proven(h)
 			h.fs.Files[provenPath] = fingerprintOf(noDeleteDecl(t), "us-east-1")
 		},
-		"結果の file が無い": func(*harness) {},
-		"結果を読めない": func(h *harness) {
-			h.fs.Files[presentResult] = []byte("0\n")
+		"結果の file が無い": func(*harness) {}, "指紋は合うが、結果を読めない": func(h *harness) {
+			proven(h)
 			h.fs.FailRead[presentResult] = true
+		}, "指紋は合うが、結果が 1": func(h *harness) {
+			proven(h)
+			h.fs.Files[presentResult] = []byte("1\n")
+		}, "指紋は合うが、結果が 2（project が置き直した値）": func(h *harness) {
+			proven(h)
+			h.fs.Files[presentResult] = []byte("2\n")
+		}, "指紋は合うが、結果が空": func(h *harness) {
+			proven(h)
+			h.fs.Files[presentResult] = []byte("")
+		}, "指紋は合うが、結果が数でない": func(h *harness) {
+			proven(h)
+			h.fs.Files[presentResult] = []byte("00\n")
 		},
-		"結果が 1": func(h *harness) { h.fs.Files[presentResult] = []byte("1\n") },
-		"結果が 2（project が置き直した値）": func(h *harness) { h.fs.Files[presentResult] = []byte("2\n") },
-		"結果が空":    func(h *harness) { h.fs.Files[presentResult] = []byte("") },
-		"結果が数でない": func(h *harness) { h.fs.Files[presentResult] = []byte("00\n") },
 	} {
 		t.Run(name+"なら false", func(t *testing.T) {
 			t.Parallel()
@@ -1489,6 +1496,7 @@ func Test_job_residue_addedKinds(t *testing.T) {
 		"present の結果を読めない": func(h *harness) { h.fs.FailRead[presentResult] = true },
 		"present の結果は 0 だが、この run の記録が無い（別の run の結果かもしれない）": func(h *harness) {
 			h.fs.Files[presentResult] = []byte("0\n")
+			h.fs.Files[provenPath] = fingerprintOf(noDeleteDecl(t), region)
 			delete(h.fs.Files, filepath.Join(work, replica.RecordFile))
 		},
 	} {

@@ -178,6 +178,16 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 // 大文字小文字を畳んで比べる。構文を確かめた、1つの JSON の値に使う —— 読めない所に当たれば、そこまでに見た重なりだけを返す
 // （その手前に重なりが在れば true、無ければ false）。
 func DuplicateKey(raw []byte) bool {
+	return duplicateKey(raw, true)
+}
+
+// DuplicateKeyExact は、DuplicateKey と同じ走査で、key を大文字小文字を畳まずに比べます。key の字面をそのまま持つ値（map と
+// any）へ読む JSON に使う —— AWS の応答の tag の map は、大文字小文字だけが違う key を持てる。
+func DuplicateKeyExact(raw []byte) bool {
+	return duplicateKey(raw, false)
+}
+
+func duplicateKey(raw []byte, fold bool) bool {
 	type frame struct {
 		keys    map[string]bool // 配列は nil
 		wantKey bool
@@ -205,7 +215,10 @@ func DuplicateKey(raw []byte) bool {
 				continue
 			}
 
-			name = strings.ToLower(strings.ToUpper(name))
+			if fold {
+				name = strings.ToLower(strings.ToUpper(name))
+			}
+
 			if stack[top].keys[name] {
 				return true
 			}
