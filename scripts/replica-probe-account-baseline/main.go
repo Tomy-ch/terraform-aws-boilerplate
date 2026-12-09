@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -61,15 +60,23 @@ func readTarget(rec replica.Record) (target, error) {
 		return target{}, xerrors.Wrap(replica.ErrRecord, "配信先の Bucket の名前")
 	}
 
+	// recorder を置く集合は、使うリージョン（home と us-east-1。repository-wide/ADR-0209 決定8）と辞書順でちょうど一致する。
 	regions := strings.Fields(rec.Outputs["regions"])
-	if len(regions) == 0 || !slices.IsSorted(regions) || len(slices.Compact(slices.Clone(regions))) != len(regions) ||
-		!slices.Contains(regions, rec.Region) || slices.ContainsFunc(regions, func(r string) bool { return !publicdiag.IsRegion(r) }) {
+	if !slices.Equal(regions, usedRegions(rec.Region)) {
 		return target{}, xerrors.Wrap(replica.ErrRecord, "recorder を置いた region の集合")
 	}
 
 	return target{
 		partition: a[1], account: a[4], home: rec.Region, name: rec.Project + "-sandbox", bucket: bucket, keyARN: keyARN, regions: regions,
 	}, nil
+}
+
+// usedRegions は、home と us-east-1 の、重複の無い辞書順の並びを返します。
+func usedRegions(home string) []string {
+	out := []string{home, "us-east-1"}
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // slrARN は、Config の service-linked role の ARN を返します。

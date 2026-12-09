@@ -415,22 +415,7 @@ jobs:
             access-analyzer.us-west-1.amazonaws.com
             access-analyzer.us-west-2.amazonaws.com
             config.ap-northeast-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
             config.us-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
             ec2.ap-northeast-1.amazonaws.com
             ec2.ap-northeast-2.amazonaws.com
             ec2.ap-northeast-3.amazonaws.com
@@ -482,6 +467,21 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
+            config.ap-northeast-2.amazonaws.com
+            config.ap-northeast-3.amazonaws.com
+            config.ap-south-1.amazonaws.com
+            config.ap-southeast-1.amazonaws.com
+            config.ap-southeast-2.amazonaws.com
+            config.ca-central-1.amazonaws.com
+            config.eu-central-1.amazonaws.com
+            config.eu-north-1.amazonaws.com
+            config.eu-west-1.amazonaws.com
+            config.eu-west-2.amazonaws.com
+            config.eu-west-3.amazonaws.com
+            config.sa-east-1.amazonaws.com
+            config.us-east-2.amazonaws.com
+            config.us-west-1.amazonaws.com
+            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -590,22 +590,7 @@ jobs:
             access-analyzer.us-west-1.amazonaws.com
             access-analyzer.us-west-2.amazonaws.com
             config.ap-northeast-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
             config.us-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
             ec2.ap-northeast-1.amazonaws.com
             ec2.ap-northeast-2.amazonaws.com
             ec2.ap-northeast-3.amazonaws.com
@@ -657,6 +642,21 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
+            config.ap-northeast-2.amazonaws.com
+            config.ap-northeast-3.amazonaws.com
+            config.ap-south-1.amazonaws.com
+            config.ap-southeast-1.amazonaws.com
+            config.ap-southeast-2.amazonaws.com
+            config.ca-central-1.amazonaws.com
+            config.eu-central-1.amazonaws.com
+            config.eu-north-1.amazonaws.com
+            config.eu-west-1.amazonaws.com
+            config.eu-west-2.amazonaws.com
+            config.eu-west-3.amazonaws.com
+            config.sa-east-1.amazonaws.com
+            config.us-east-2.amazonaws.com
+            config.us-west-1.amazonaws.com
+            config.us-west-2.amazonaws.com
 
       - name: Refuse stale commits
         id: refuse-stale
