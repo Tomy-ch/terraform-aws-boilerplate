@@ -300,7 +300,7 @@ func TestDeclaration_invalid_idKinds(t *testing.T) {
 		t.Parallel()
 
 		for _, k := range Kinds() {
-			if k.Identity != ByName || k.name == flatNamePattern {
+			if k.Identity != ByName || k.name != nil {
 				continue
 			}
 
