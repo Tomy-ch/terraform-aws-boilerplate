@@ -48,6 +48,43 @@ run "route_table_has_no_route_out_of_the_vpc" {
     condition     = length(aws_route_table.this.route) == 0 && length(aws_route_table.this.propagating_vgws) == 0
     error_message = "fixture の Route Table が経路を持っています。外部への経路を足すなら、main.tf の先頭の抑止の理由を見直してください。"
   }
+
+  assert {
+    condition     = length(aws_route_table.spare.route) == 0 && length(aws_route_table.spare.propagating_vgws) == 0
+    error_message = "fixture の予備の Route Table が経路を持っています。外部への経路を足すなら、main.tf の先頭の抑止の理由を見直してください。"
+  }
+}
+
+# ID は plan では決まらないので、ID の形の値を与えて配線を見る。
+run "exposes_the_spare_subnet_and_route_table" {
+  command = plan
+
+  override_resource {
+    target          = aws_subnet.spare
+    override_during = plan
+    values          = { id = "subnet-0a00000000000000d" }
+  }
+
+  override_resource {
+    target          = aws_route_table.spare
+    override_during = plan
+    values          = { id = "rtb-0a00000000000000d" }
+  }
+
+  assert {
+    condition     = output.subnet_spare_id == "subnet-0a00000000000000d"
+    error_message = "subnet_spare_id が、予備の subnet の ID を返していません。"
+  }
+
+  assert {
+    condition     = output.route_table_spare_id == "rtb-0a00000000000000d"
+    error_message = "route_table_spare_id が、予備の Route Table の ID を返していません。"
+  }
+
+  assert {
+    condition     = length(distinct([aws_subnet.a.availability_zone, aws_subnet.c.availability_zone, aws_subnet.spare.availability_zone])) == 3
+    error_message = "fixture の3つの subnet の AZ が、互いに違っていません。endpoint は、1つの AZ に subnet を1つしか持てません。"
+  }
 }
 
 run "rejects_project_outside_the_replica_prefix" {

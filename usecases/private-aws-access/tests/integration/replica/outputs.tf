@@ -18,9 +18,19 @@ output "subnet_c_id" {
   value       = aws_subnet.c.id
 }
 
+output "subnet_spare_id" {
+  description = "ユースケースに渡さない、3つ目の AZ の予備の subnet の ID。"
+  value       = aws_subnet.spare.id
+}
+
 output "route_table_id" {
   description = "複製の Route Table の ID。"
   value       = aws_route_table.this.id
+}
+
+output "route_table_spare_id" {
+  description = "ユースケースに渡さない、予備の Route Table の ID。"
+  value       = aws_route_table.spare.id
 }
 
 output "consumer_app_security_group_id" {
