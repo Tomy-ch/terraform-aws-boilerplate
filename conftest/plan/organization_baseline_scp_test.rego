@@ -36,7 +36,9 @@ decl := {
 		"data-perimeter-prod-principals": ["Prod"],
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
+		"inspector-scans": ["Sandbox", "PolicyStaging"],
 	},
+	"inspector": {"scan_types": ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"], "lambda_code_unavailable_regions": ["us-west-1"]},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
 	"break_glass": {"role": "module.b.aws_iam_role.this"},
 }
@@ -45,8 +47,30 @@ policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
-	"deny-detection-stop",
+	"deny-detection-stop", "inspector-scans",
 ]
+
+# 正常系の宣言。リージョンの集合は default_regions の写しで、Lambda code scanning を提供しない1つを混ぜる。
+default_regions := {"aws": ["ap-northeast-1", "us-east-1", "us-west-1"]}
+
+pp(d) := {"organization_baseline": d, "default_regions": default_regions}
+
+inspector_address := "module.o.aws_organizations_policy.this[\"inspector-scans\"]"
+
+inspector_scan(regions) := {"enable_in_regions": {"@@assign": regions}, "disable_in_regions": {"@@assign": []}}
+
+valid_inspector_doc := {"inspector": {"enablement": {
+	"ec2_scanning": inspector_scan(default_regions.aws),
+	"ecr_scanning": inspector_scan(default_regions.aws),
+	"lambda_standard_scanning": object.union(inspector_scan(default_regions.aws), {"lambda_code_scanning": inspector_scan(["ap-northeast-1", "us-east-1"])}),
+}}}
+
+inspector_policy(address, doc) := change(address, "aws_organizations_policy", {
+	"id": "p-inspector-scans",
+	"name": "tabp-inspector-scans",
+	"type": "INSPECTOR_POLICY",
+	"content": json.marshal(doc),
+})
 
 vault_exception := {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/tabp-log-archive-ci-apply"}}
 
@@ -151,7 +175,7 @@ valid_docs := {
 ou(name, key, id) := change(sprintf("module.o.aws_organizations_organizational_unit.%s[%q]", [key, name]), "aws_organizations_organizational_unit", {"id": id, "name": name})
 
 base := [
-	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]}),
+	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": enabled_types}),
 	ou("Security", "top", "ou-exam-security"),
 	ou("Workloads", "top", "ou-exam-workload"),
 	ou("Sandbox", "top", "ou-exam-sandboxx"),
@@ -162,13 +186,16 @@ base := [
 	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
 	change(security_account, "aws_organizations_account", {"id": "123456789012", "parent_id": "ou-exam-security"}),
 	change(sandbox_address, "aws_organizations_account", {"id": "444444444444", "parent_id": "ou-exam-sandboxx"}),
-	# declarative policy の文書は Statement を持たないので、valid_docs に置かない。
+	# declarative policy と Inspector の policy の文書は Statement を持たないので、valid_docs に置かない。
+	inspector_policy(inspector_address, valid_inspector_doc),
 	change("module.o.aws_organizations_policy.this[\"ec2-defaults\"]", "aws_organizations_policy", {
 		"id": "p-ec2-defaults",
 		"type": "DECLARATIVE_POLICY_EC2",
 		"content": json.marshal({"ec2_attributes": {"serial_console_access": {"status": {"@@assign": "disabled"}}}}),
 	}),
 ]
+
+enabled_types := ["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]
 
 # security のアカウントを自分で置く plan の土台。
 base_without_security := [c | some c in base; c.address != security_account]
@@ -200,7 +227,7 @@ valid := plan_with(valid_docs, valid_attachments)
 with_doc(key, statement) := object.union(valid_docs, {key: {"Type": valid_docs[key].Type, "Statement": [statement]}})
 
 test_pass_reference_shape if {
-	count(p.deny) == 0 with input as valid with data.policy_plan as {"organization_baseline": decl}
+	count(p.deny) == 0 with input as valid with data.policy_plan as pp(decl)
 }
 
 test_violation_missing_declaration if {
@@ -209,44 +236,44 @@ test_violation_missing_declaration if {
 
 test_violation_declared_policy_missing if {
 	inp := plan_with(object.remove(valid_docs, ["deny-root-user"]), valid_attachments)
-	fixture.has("[PLAN-ORG-00]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00]", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_extra_attachment_target if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("deny-root-user", target_ids.Prod)]))
-	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_missing_attachment if {
 	inp := plan_with(valid_docs, [a | some a in valid_attachments; a.change.after.policy_id != "p-deny-root-user"])
-	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 最終の付け先に Sandbox を含まない SCP は、広げた後に PolicyStaging に残さない。
 test_violation_scp_without_sandbox_left_on_policy_staging if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("protect-log-vault", target_ids.PolicyStaging)]))
-	fixture.has("[PLAN-ORG-01] policy protect-log-vault の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy protect-log-vault の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_scp_missing_one_target if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-deny-root-user", "target_id": target_ids.Sandbox}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
-	fixture.has("[PLAN-ORG-01] policy deny-root-user の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy deny-root-user の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_missing_one_ou if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-deny-state-write", "target_id": target_ids.Workloads}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
-	fixture.has("[PLAN-ORG-01] policy deny-state-write の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy deny-state-write の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_ec2_defaults_missing_one_ou if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.Security}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
-	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 最終の付け先へ広げた declarative policy を、PolicyStaging の写しから外せば落とす。
@@ -254,19 +281,19 @@ test_violation_ec2_defaults_missing_policy_staging if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.PolicyStaging}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
-	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
 test_violation_rcp_prod_principals_on_nonprod if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.NonProd)]))
-	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 最終の付け先に Sandbox を含まない RCP は、PolicyStaging に残さない。
 test_violation_rcp_without_sandbox_left_on_policy_staging if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.PolicyStaging)]))
-	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 最終の付け先に Sandbox を含む RCP は、PolicyStaging からも外さない（organization-baseline/ADR-0101 決定4）。
@@ -274,54 +301,54 @@ test_violation_sandbox_rcp_missing_from_policy_staging if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-data-perimeter-org-principals", "target_id": target_ids.PolicyStaging}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
-	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_rcp_target_swapped if {
 	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-data-perimeter-org-principals", "target_id": target_ids.Sandbox}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, array.concat(kept, [attachment("data-perimeter-org-principals", target_ids.NonProd)]))
-	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_other_policy_on_root if {
 	d := object.union(decl, {"attachments": object.union(decl.attachments, {"deny-root-user": ["PolicyStaging", "Root"]})})
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("deny-root-user", "r-exam")]))
-	fixture.has("[PLAN-ORG-02]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-02]", p.deny) with input as inp with data.policy_plan as pp(d)
 }
 
 test_violation_leave_and_close_with_condition if {
 	docs := with_doc("deny-leave-and-close", {"Effect": "Deny", "Action": ["account:CloseAccount", "organizations:LeaveOrganization"], "Resource": "*", "Condition": {"StringEquals": {"aws:PrincipalAccount": "1"}}})
-	fixture.has("[PLAN-ORG-02]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-02]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_root_user_blocks_assume_root if {
 	docs := with_doc("deny-root-user", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:root"}}})
-	fixture.has("[PLAN-ORG-03]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-03]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_scp_blocks_bucket_policy_unlock if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["guardduty:DeleteDetector", "s3:*BucketPolicy"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_empty_task_actions if {
-	fixture.has("[PLAN-ORG-04]", p.deny) with input as valid with data.policy_plan as {"organization_baseline": object.union(decl, {"assume_root_task_actions": []})}
+	fixture.has("[PLAN-ORG-04]", p.deny) with input as valid with data.policy_plan as pp(object.union(decl, {"assume_root_task_actions": []}))
 }
 
 test_violation_state_write_extra_exception if {
 	docs := with_doc("deny-state-write", {"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/admin", bg_pattern]}}})
-	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_without_break_glass if {
 	docs := with_doc("deny-state-write", {"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-dev-ci-apply"]}}})
-	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_break_glass_exempt_from_detection if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["guardduty:DeleteDetector"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": bg_pattern}}})
-	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 exec_pattern := "arn:aws:iam::*:role/stacksets-exec-*"
@@ -333,7 +360,7 @@ exec_protection := {"Effect": "Deny", "Action": ["iam:Attach*", "iam:Create*", "
 with_statements(key, statements) := object.union(valid_docs, {key: {"Type": valid_docs[key].Type, "Statement": statements}})
 
 governance_roles_messages(statements) := msgs if {
-	msgs := p.deny with input as plan_with(with_statements("protect-governance-roles", statements), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	msgs := p.deny with input as plan_with(with_statements("protect-governance-roles", statements), valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_pass_governance_roles_stacksets_exception if {
@@ -371,27 +398,27 @@ test_violation_governance_roles_extra_condition if {
 
 test_violation_prod_resources_wrong_path if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": "o-exampleorg1/*"}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_resources_narrowed_resource if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::example", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_resources_extra_condition if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_resources_not_resource_with_resource if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "NotResource": "arn:aws:s3:::example", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_resources_wrong_operator if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAllValues:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_resources_statement_split if {
@@ -399,80 +426,80 @@ test_violation_prod_resources_statement_split if {
 		{"Effect": "Deny", "Action": "*", "Resource": "*"},
 		{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
 	]}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_rcp_blocks_web_identity if {
 	docs := with_doc("data-perimeter-org-principals", {"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["sts:*"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}})
-	fixture.has("[PLAN-ORG-07]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_guardduty_scp_denies_config if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["guardduty:DeleteDetector", "config:StopConfigurationRecorder"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-08]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-08]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_required_policy_missing_from_declaration if {
 	d := object.union(object.remove(decl, ["policies"]), {"policies": object.remove(decl.policies, ["deny-root-user"])})
-	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-root-user", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-root-user", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_required_ou_missing_from_declaration if {
 	d := object.union(object.remove(decl, ["organizational_units"]), {"organizational_units": object.remove(decl.organizational_units, ["Prod"])})
-	fixture.has("[PLAN-ORG-00] 宣言の organizational_units に Prod", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の organizational_units に Prod", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_duplicate_attachment if {
 	dup := change("module.o.aws_organizations_policy_attachment.this[\"deny-root-user/y\"]", "aws_organizations_policy_attachment", {"policy_id": "p-deny-root-user", "target_id": "ou-exam-staginga"})
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [dup]))
-	fixture.has("[PLAN-ORG-01] policy deny-root-user が同じ付け先に2回", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy deny-root-user が同じ付け先に2回", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_attachment_target_unknown if {
 	unknown := {"address": "module.o.aws_organizations_policy_attachment.this[\"x\"]", "type": "aws_organizations_policy_attachment", "change": {"actions": ["create"], "after": {"policy_id": "p-deny-root-user"}, "after_unknown": {"target_id": true}}}
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [unknown]))
-	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"x\"] の target_id", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"x\"] の target_id", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_not_action_deny if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "NotAction": ["iam:Get*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-04] policy deny-guardduty-stop の Deny が NotAction", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-04] policy deny-guardduty-stop の Deny が NotAction", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_resource_paths_outside_prod_do_not_spare_root_session if {
 	d := object.union(decl, {"policies": object.union(decl.policies, {"deny-iam-user-like": "module.o.aws_organizations_policy.this[\"deny-iam-user-like\"]"}), "attachments": object.union(decl.attachments, {"deny-iam-user-like": []})})
 	wide := object.union(valid_docs, {"deny-iam-user-like": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": "o-exampleorg1/*"}}}]}})
-	fixture.has("[PLAN-ORG-04] SCP deny-iam-user-like", p.deny) with input as plan_with(wide, valid_attachments) with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-04] SCP deny-iam-user-like", p.deny) with input as plan_with(wide, valid_attachments) with data.policy_plan as pp(d)
 }
 
 test_violation_empty_principal_list_does_not_spare_root_session if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["s3:PutBucketPolicy"], "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": []}}})
-	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_exception_with_wildcard_env if {
 	docs := with_doc("deny-state-write", {"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-*-ci-apply", bg_pattern]}}})
-	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-*-ci-apply", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-*-ci-apply", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_principals_without_condition if {
 	docs := with_doc("data-perimeter-prod-principals", {"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_prod_principals_other_operator if {
 	docs := with_doc("data-perimeter-prod-principals", {"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}})
-	fixture.has("[PLAN-ORG-07] data-perimeter-prod-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_org_principals_without_condition if {
 	docs := with_doc("data-perimeter-org-principals", {"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-07] data-perimeter-org-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-org-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_rcp_without_service_exception if {
 	docs := with_doc("data-perimeter-org-principals", {"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}}})
-	fixture.has("[PLAN-ORG-07] RCP data-perimeter-org-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] RCP data-perimeter-org-principals の文", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_declared_organization_missing if {
@@ -480,7 +507,7 @@ test_violation_declared_organization_missing if {
 		[r | some r in base; r.type != "aws_organizations_organization"],
 		array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments),
 	))
-	fixture.has("[PLAN-ORG-00] 宣言した module.o.aws_organizations_organization.this が入力に", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00] 宣言した module.o.aws_organizations_organization.this が入力に", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_root_id_undetermined if {
@@ -489,7 +516,7 @@ test_violation_root_id_undetermined if {
 		array.concat([org], [r | some r in base; r.type != "aws_organizations_organization"]),
 		array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments),
 	))
-	fixture.has("[PLAN-ORG-00] 組織の Root の ID が plan で決まりません", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00] 組織の Root の ID が plan で決まりません", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_policy_content_not_json if {
@@ -498,7 +525,7 @@ test_violation_policy_content_not_json if {
 		array.concat(base, [policy(k, d) | some k, d in valid_docs; k != "deny-root-user"]),
 		array.concat([broken], valid_attachments),
 	))
-	fixture.has("[PLAN-ORG-00] policy deny-root-user の文書が plan で決まらないか", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00] policy deny-root-user の文書が plan で決まらないか", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_required_policy_without_statement_key if {
@@ -507,7 +534,7 @@ test_violation_required_policy_without_statement_key if {
 		array.concat(base, [policy(k, d) | some k, d in valid_docs; k != "deny-guardduty-stop"]),
 		array.concat([empty], valid_attachments),
 	))
-	fixture.has("[PLAN-ORG-00] policy deny-guardduty-stop が文を持ちません", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00] policy deny-guardduty-stop が文を持ちません", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_policy_type_missing if {
@@ -516,87 +543,87 @@ test_violation_policy_type_missing if {
 		array.concat(base, [policy(k, d) | some k, d in valid_docs; k != "deny-root-user"]),
 		array.concat([typeless], valid_attachments),
 	))
-	fixture.has("[PLAN-ORG-00] policy deny-root-user の種類が", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-00] policy module.o.aws_organizations_policy.this[\"deny-root-user\"] の種類が", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_attachments_declaration_missing if {
 	d := object.remove(decl, ["attachments"])
-	fixture.has("[PLAN-ORG-00] 宣言の attachments に deny-root-user", p.deny) with input as plan_with(valid_docs, []) with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の attachments に deny-root-user", p.deny) with input as plan_with(valid_docs, []) with data.policy_plan as pp(d)
 }
 
 test_violation_attachment_of_undeclared_policy if {
 	stray := change("module.o.aws_organizations_policy_attachment.this[\"stray\"]", "aws_organizations_policy_attachment", {"policy_id": "p-other", "target_id": "ou-exam-staginga"})
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [stray]))
-	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"stray\"] が宣言の外の policy", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"stray\"] が宣言の外の policy", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_attachment_policy_id_missing if {
 	missing := change("module.o.aws_organizations_policy_attachment.this[\"m\"]", "aws_organizations_policy_attachment", {"target_id": "ou-exam-staginga"})
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [missing]))
-	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"m\"] の policy_id", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"m\"] の policy_id", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_pass_role_only_condition_spares_root_session if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["guardduty:DeleteDetector", "s3:PutBucketPolicy"], "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/x"]}}})
-	not fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	not fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_role_and_root_condition_does_not_spare_root_session if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": ["guardduty:DeleteDetector", "s3:PutBucketPolicy"], "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/x", "arn:aws:iam::*:root"]}}})
-	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop が、sts:AssumeRoot の回復の Action s3:putbucketpolicy", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop が、sts:AssumeRoot の回復の Action s3:putbucketpolicy", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 state_write_with(exception) := with_doc("deny-state-write", {"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [exception, bg_pattern]}}})
 
 test_violation_state_write_extra_operator if {
 	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern]}, "StringNotLike": {"aws:PrincipalArn": "*"}}})
-	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_extra_key if {
 	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern], "aws:SourceArn": "*"}}})
-	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_no_condition if {
 	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_allow if {
 	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Allow", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern]}}})
-	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_exception_unknown_env if {
-	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-prod-ci-apply", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-prod-ci-apply"), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-prod-ci-apply", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-prod-ci-apply"), valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_exception_plan_role if {
-	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-dev-ci-plan", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-dev-ci-plan"), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-dev-ci-plan", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-dev-ci-plan"), valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_state_write_exception_suffix_appended if {
-	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-dev-ci-applyx", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-dev-ci-applyx"), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-dev-ci-applyx", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-dev-ci-applyx"), valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_pass_state_write_exception_unlock_identity if {
-	not fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-log-archive-ci-unlock-identity"), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	not fixture.has("[PLAN-ORG-05]", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-log-archive-ci-unlock-identity"), valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_guardduty_policy_without_actions if {
 	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "Action": [], "Resource": "*"})
-	fixture.has("[PLAN-ORG-08] deny-guardduty-stop が guardduty:DeleteDetector を拒んでいません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-08] deny-guardduty-stop が guardduty:DeleteDetector を拒んでいません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_enable_region_with_condition if {
 	docs := with_doc("deny-enable-region", {"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": bg_pattern}}})
-	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_enable_region_other_action if {
 	docs := with_doc("deny-enable-region", {"Effect": "Deny", "Action": "account:DisableRegion", "Resource": "*"})
-	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 # deny-baseline-stop の負例は、正しい2文の1箇所だけを変え、PLAN-ORG-09 の deny-baseline-stop の違反の集合を完全一致で見る。
@@ -627,13 +654,13 @@ baseline_after(statements) := {
 sandbox_account(after) := change(sandbox_address, "aws_organizations_account", after)
 
 baseline_msgs(rcs, d) := {m | some m in all; startswith(m, "[PLAN-ORG-09] deny-baseline-stop")} if {
-	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": d}
+	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as pp(d)
 }
 
 baseline_violations(statements) := baseline_msgs(baseline_rcs(statements), decl)
 
 baseline_clean(rcs) if {
-	count(p.deny) == 0 with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": decl}
+	count(p.deny) == 0 with input as fixture.plan(rcs) with data.policy_plan as pp(decl)
 }
 
 lower_set(xs) := {lower(x) | some x in xs}
@@ -920,7 +947,7 @@ test_violation_baseline_stop_policy_name if {
 }
 
 baseline_deny(rcs, d) := all if {
-	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": d}
+	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as pp(d)
 }
 
 baseline_subset(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-09] deny-baseline-stop")}
@@ -1061,31 +1088,31 @@ account_plan(parent) := fixture.plan(array.concat(
 ))
 
 test_pass_account_target_named_by_env if {
-	count(p.deny) == 0 with input as account_plan("ou-exam-security") with data.policy_plan as {"organization_baseline": account_decl}
+	count(p.deny) == 0 with input as account_plan("ou-exam-security") with data.policy_plan as pp(account_decl)
 }
 
 test_violation_account_target_not_declared if {
 	d := object.union(account_decl, {"attachments": object.union(decl.attachments, {"deny-bootstrap-role": []})})
-	fixture.has("[PLAN-ORG-01] policy deny-bootstrap-role の付け先", p.deny) with input as account_plan("ou-exam-security") with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-01] policy deny-bootstrap-role の付け先", p.deny) with input as account_plan("ou-exam-security") with data.policy_plan as pp(d)
 }
 
 test_violation_account_in_other_ou if {
-	fixture.has("[PLAN-ORG-10] アカウント security が宣言した OU Security に置かれていない", p.deny) with input as account_plan("ou-exam-workload") with data.policy_plan as {"organization_baseline": account_decl}
+	fixture.has("[PLAN-ORG-10] アカウント security が宣言した OU Security に置かれていない", p.deny) with input as account_plan("ou-exam-workload") with data.policy_plan as pp(account_decl)
 }
 
 test_violation_account_parent_unknown if {
 	inp := account_plan(null)
-	fixture.has("[PLAN-ORG-10] アカウント security", p.deny) with input as inp with data.policy_plan as {"organization_baseline": account_decl}
+	fixture.has("[PLAN-ORG-10] アカウント security", p.deny) with input as inp with data.policy_plan as pp(account_decl)
 }
 
 test_violation_account_ou_not_declared if {
 	d := object.union(account_decl, {"accounts": {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Infrastructure"}}})
-	fixture.has("[PLAN-ORG-10] アカウント security の OU", p.deny) with input as account_plan("ou-exam-security") with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-10] アカウント security の OU", p.deny) with input as account_plan("ou-exam-security") with data.policy_plan as pp(d)
 }
 
 test_violation_declared_account_missing if {
 	inp := fixture.plan(array.concat(array.concat(base_without_security, [policy(k, d) | some k, d in valid_docs]), valid_attachments))
-	fixture.has("[PLAN-ORG-00] 宣言した module.o.aws_organizations_account.this[\"security\"]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": account_decl}
+	fixture.has("[PLAN-ORG-00] 宣言した module.o.aws_organizations_account.this[\"security\"]", p.deny) with input as inp with data.policy_plan as pp(account_decl)
 }
 
 vault_with(i, statement) := object.union(valid_docs, {"protect-log-vault": {
@@ -1097,7 +1124,7 @@ vault_with(i, statement) := object.union(valid_docs, {"protect-log-vault": {
 with_key(o, k, v) := object.union(object.remove(o, [k]), {k: v})
 
 vault_has(docs, text) if {
-	fixture.has(text, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has(text, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_violation_vault_missing_action if {
@@ -1105,7 +1132,7 @@ test_violation_vault_missing_action if {
 		"Type": "SERVICE_CONTROL_POLICY",
 		"Statement": [with_key(s, "Action", []) | some s in vault_statements],
 	}})
-	msgs := p.deny with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	msgs := p.deny with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 	every s in vault_statements {
 		every a in lib.as_array(s.Action) {
 			some m in msgs
@@ -1190,7 +1217,7 @@ test_violation_vault_resource_policy_without_account if {
 
 test_violation_vault_log_archive_account_unknown if {
 	d := with_key(decl, "accounts", {})
-	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_vault_condition_narrows_statement if {
@@ -1209,7 +1236,7 @@ test_violation_vault_bucket_blocks_assume_root if {
 
 test_violation_vault_not_declared if {
 	d := with_key(decl, "policies", object.remove(decl.policies, ["protect-log-vault"]))
-	fixture.has("[PLAN-ORG-00] 宣言の policies に protect-log-vault がありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の policies に protect-log-vault がありません", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_vault_without_exception if {
@@ -1272,7 +1299,7 @@ test_violation_vault_log_archive_id_not_known if {
 	account := "module.o.aws_organizations_account.this[\"log-archive\"]"
 	changes := array.concat([c | some c in base; c.address != account], [change(account, "aws_organizations_account", {"id": null, "parent_id": "ou-exam-staginga"})])
 	inp := fixture.plan(array.concat(array.concat(changes, [policy(k, d) | some k, d in valid_docs]), valid_attachments))
-	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_vault_empty_statement if {
@@ -1397,16 +1424,16 @@ detection_plan_with(stmts, security_id) := fixture.plan(array.concat(
 detection_with(i, statement) := [x | some j, s in detection_statements; x := {true: statement, false: s}[i == j]]
 
 detection_has(stmts, text) if {
-	fixture.has(text, p.deny) with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	fixture.has(text, p.deny) with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as pp(detection_decl)
 }
 
 test_pass_detection_shape if {
-	count(p.deny) == 0 with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	count(p.deny) == 0 with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as pp(detection_decl)
 }
 
 test_violation_detection_missing_action if {
 	stmts := [with_key(s, "Action", []) | some s in detection_statements]
-	msgs := p.deny with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	msgs := p.deny with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as pp(detection_decl)
 	every s in detection_statements {
 		every a in lib.as_array(s.Action) {
 			some m in msgs
@@ -1681,7 +1708,7 @@ test_violation_detection_key_alias_key_missing if {
 test_pass_detection_key_alias_as_array if {
 	trail := detection_with(8, key_alias_as_array(detection_statements[8]))
 	stmts := [x | some j, s in trail; x := {true: key_alias_as_array(detection_statements[13]), false: s}[j == 13]]
-	count(p.deny) == 0 with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	count(p.deny) == 0 with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as pp(detection_decl)
 }
 
 key_alias_as_array(s) := with_key(s, "Condition", object.union(s.Condition, {"ForAnyValue:StringLike": {"kms:ResourceAliases": [s.Condition["ForAnyValue:StringLike"]["kms:ResourceAliases"]]}}))
@@ -1712,7 +1739,7 @@ test_violation_detection_notification_key_spares_root_session if {
 }
 
 test_pass_detection_notification_helper_shape if {
-	count(p.deny) == 0 with input as detection_plan_with(notification_with(notification_alarm, [notification_rule, notification_rule_prefix]), "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	count(p.deny) == 0 with input as detection_plan_with(notification_with(notification_alarm, [notification_rule, notification_rule_prefix]), "123456789012") with data.policy_plan as pp(detection_decl)
 }
 
 test_violation_detection_project_mismatch if {
@@ -1737,7 +1764,7 @@ test_violation_detection_no_exception_at_all if {
 # 宣言に在って plan に無いと、PLAN-ORG-12 は読む文書が無く黙る。
 test_violation_detection_missing_from_plan if {
 	inp := plan_with(object.remove(valid_docs, ["deny-detection-stop"]), valid_attachments)
-	fixture.has(sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [detection_address]), p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has(sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [detection_address]), p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_detection_wildcard_in_resource_list if {
@@ -1773,7 +1800,7 @@ test_violation_detection_policy_name_unknown if {
 			"content": json.marshal({"Version": "2012-10-17", "Statement": detection_statements}),
 		})]),
 	))
-	fixture.has("[PLAN-ORG-12] deny-detection-stop の名前が plan で決まらないか", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の名前が plan で決まらないか", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_detection_extra_broad_resource if {
@@ -1825,26 +1852,209 @@ test_violation_detection_not_resource if {
 # 宣言から消えると PLAN-ORG-12 が黙るので、宣言に在ることを 00 が見る。
 test_violation_detection_not_declared if {
 	d := with_key(decl, "policies", object.remove(decl.policies, ["deny-detection-stop"]))
-	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-detection-stop がありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-detection-stop がありません", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_detection_attachments_not_declared if {
 	d := with_key(decl, "attachments", object.remove(decl.attachments, ["deny-detection-stop"]))
-	fixture.has("[PLAN-ORG-00] 宣言の attachments に deny-detection-stop の付け先の並びがありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-00] 宣言の attachments に deny-detection-stop の付け先の空でない並びがありません", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_detection_attached_outside_declaration if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("deny-detection-stop", target_ids.Security)]))
-	fixture.has("[PLAN-ORG-01] policy deny-detection-stop の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-01] policy deny-detection-stop の付け先", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 test_violation_detection_security_account_unknown if {
-	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, null) with data.policy_plan as {"organization_baseline": detection_decl}
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, null) with data.policy_plan as pp(detection_decl)
 	d := with_key(detection_decl, "accounts", object.remove(decl.accounts, ["security"]))
-	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as {"organization_baseline": d}
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as pp(d)
 }
 
 test_violation_detection_empty_statement if {
 	detection_has([], "[PLAN-ORG-12] deny-detection-stop が guardduty:deletedetector を any について拒んでいません")
 }
 
+
+# Inspector の有効化の policy（PLAN-ORG-13 と、Inspector の policy に掛かる PLAN-ORG-00・-01・-02）。
+base_without_inspector := [c | some c in base; c.address != inspector_address]
+
+inspector_rcs(doc) := array.concat(
+	array.concat(base_without_inspector, [inspector_policy(inspector_address, doc)]),
+	array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments),
+)
+
+inspector_input(doc) := fixture.plan(inspector_rcs(doc))
+
+inspector_msgs(inp, d) := msgs if {
+	msgs := p.deny with input as inp with data.policy_plan as pp(d)
+}
+
+# 期待の ID の違反が在り、ほかの ID の違反が無い。
+only(msgs, id) if {
+	count(msgs) > 0
+	every m in msgs {
+		startswith(m, id)
+	}
+}
+
+# object.union は object を再帰的に重ねるので、差し替える key を先に外す。
+with_enablement(k, v) := {"inspector": {"enablement": with_key(valid_inspector_doc.inspector.enablement, k, v)}}
+
+without_enablement(k) := {"inspector": {"enablement": object.remove(valid_inspector_doc.inspector.enablement, [k])}}
+
+with_code(v) := with_enablement("lambda_standard_scanning", with_key(valid_inspector_doc.inspector.enablement.lambda_standard_scanning, "lambda_code_scanning", v))
+
+org_with(types) := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": types})
+
+replace_org(rcs, org) := [x | some c in rcs; x := {true: org, false: c}[c.address == "module.o.aws_organizations_organization.this"]]
+
+test_pass_inspector_shape if {
+	count(inspector_msgs(inspector_input(valid_inspector_doc), decl)) == 0
+}
+
+test_violation_inspector_not_declared if {
+	d := object.union(object.remove(decl, ["policies"]), {"policies": object.remove(decl.policies, ["inspector-scans"])})
+	fixture.has("[PLAN-ORG-00] 宣言の policies に inspector-scans がありません", inspector_msgs(inspector_input(valid_inspector_doc), d))
+}
+
+test_violation_inspector_attachments_not_declared if {
+	d := with_key(decl, "attachments", object.remove(decl.attachments, ["inspector-scans"]))
+	fixture.has("[PLAN-ORG-00] 宣言の attachments に inspector-scans の付け先の空でない並びがありません", inspector_msgs(inspector_input(valid_inspector_doc), d))
+}
+
+test_violation_inspector_attachments_empty if {
+	d := with_key(decl, "attachments", object.union(decl.attachments, {"inspector-scans": []}))
+	fixture.has("[PLAN-ORG-00] 宣言の attachments に inspector-scans の付け先の空でない並びがありません", inspector_msgs(inspector_input(valid_inspector_doc), d))
+}
+
+test_violation_inspector_missing_from_plan if {
+	inp := fixture.plan(array.concat(base_without_inspector, array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; a.change.after.policy_id != "p-inspector-scans"])))
+	fixture.has(sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [inspector_address]), inspector_msgs(inp, decl))
+}
+
+test_violation_inspector_content_unreadable if {
+	rc := change(inspector_address, "aws_organizations_policy", {"id": "p-inspector-scans", "type": "INSPECTOR_POLICY", "content": "{not json"})
+	inp := fixture.plan(array.concat(array.concat(base_without_inspector, [rc]), array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments)))
+	fixture.has("[PLAN-ORG-00] policy inspector-scans の文書が plan で決まらないか、JSON として読めません", inspector_msgs(inp, decl))
+}
+
+test_violation_inspector_declaration_shape if {
+	every d in [
+		object.remove(decl, ["inspector"]),
+		with_key(decl, "inspector", {"scan_types": [], "lambda_code_unavailable_regions": ["us-west-1"]}),
+		with_key(decl, "inspector", {"scan_types": ["ec2_scanning"]}),
+		with_key(decl, "inspector", {"scan_types": "ec2_scanning", "lambda_code_unavailable_regions": []}),
+	] {
+		fixture.has("[PLAN-ORG-00] 宣言 organization_baseline.inspector", inspector_msgs(inspector_input(valid_inspector_doc), d))
+	}
+}
+
+test_violation_default_regions_missing if {
+	every pp_value in [{"organization_baseline": decl}, {"organization_baseline": decl, "default_regions": {"aws": []}}] {
+		fixture.has("[PLAN-ORG-00] 宣言 default_regions.aws", p.deny) with input as inspector_input(valid_inspector_doc) with data.policy_plan as pp_value
+	}
+}
+
+# 付けずに作った2個目の Inspector の policy は、PLAN-ORG-01 に現れない。
+test_violation_second_inspector_policy if {
+	other := inspector_policy("module.o.aws_organizations_policy.this[\"inspector-extra\"]", valid_inspector_doc)
+	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [object.union(other, {"change": object.union(other.change, {"after": object.union(other.change.after, {"id": "p-inspector-extra"})})})]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-13] Inspector の policy module.o.aws_organizations_policy.this[\"inspector-extra\"]")
+}
+
+test_violation_inspector_in_two_inputs if {
+	inp := array.concat(inspector_input(valid_inspector_doc), [{"path": "q.json", "contents": {"resource_changes": [inspector_policy(inspector_address, valid_inspector_doc)]}}])
+	fixture.has("[PLAN-ORG-13] 宣言の inspector-scans が、種類 INSPECTOR_POLICY の policy として入力にちょうど1つありません", inspector_msgs(inp, decl))
+}
+
+test_violation_inspector_type_not_enabled if {
+	rcs := replace_org(inspector_rcs(valid_inspector_doc), org_with(["DECLARATIVE_POLICY_EC2", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]))
+	only(inspector_msgs(fixture.plan(rcs), decl), sprintf("[PLAN-ORG-13] policy %s の種類 INSPECTOR_POLICY が", [inspector_address]))
+}
+
+test_violation_enabled_policy_types_unknown if {
+	org := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]})
+	only(inspector_msgs(fixture.plan(replace_org(inspector_rcs(valid_inspector_doc), org)), decl), "[PLAN-ORG-13] 組織の enabled_policy_types が plan で決まらないか")
+}
+
+# 宣言の外の、種類の決まらない policy も PLAN-ORG-00 が落とす。
+test_violation_undeclared_policy_type_unknown if {
+	rc := change("module.o.aws_organizations_policy.this[\"extra\"]", "aws_organizations_policy", {"id": "p-extra", "content": json.marshal(valid_inspector_doc)})
+	fixture.has("[PLAN-ORG-00] policy module.o.aws_organizations_policy.this[\"extra\"] の種類が", inspector_msgs(fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [rc])), decl))
+}
+
+test_violation_inspector_document_shape if {
+	every doc in [
+		{},
+		object.union(valid_inspector_doc, {"other": {}}),
+		{"inspector": object.union(valid_inspector_doc.inspector, {"delegated_admin": {}})},
+		{"inspector": {"enablement": "all"}},
+	] {
+		only(inspector_msgs(inspector_input(doc), decl), "[PLAN-ORG-13]")
+	}
+}
+
+test_violation_inspector_scan_types if {
+	every doc in [
+		without_enablement("ecr_scanning"),
+		with_enablement("ami_scanning", inspector_scan(default_regions.aws)),
+		with_enablement("lambda_code_scanning", inspector_scan(["ap-northeast-1", "us-east-1"])),
+		with_enablement("lambda_standard_scanning", inspector_scan(default_regions.aws)),
+		with_enablement("ec2_scanning", object.union(inspector_scan(default_regions.aws), {"lambda_code_scanning": inspector_scan(["us-east-1"])})),
+	] {
+		only(inspector_msgs(inspector_input(doc), decl), "[PLAN-ORG-13]")
+	}
+}
+
+test_violation_inspector_region_lists if {
+	every v in [
+		{"enable_in_regions": {"@@assign": default_regions.aws}},
+		{"enable_in_regions": {"@@assign": "ap-northeast-1"}, "disable_in_regions": {"@@assign": []}},
+		{"enable_in_regions": {"@@append": default_regions.aws}, "disable_in_regions": {"@@assign": []}},
+		{"enable_in_regions": {"@@assign": default_regions.aws, "@@operators_allowed_for_child_policies": ["@@none"]}, "disable_in_regions": {"@@assign": []}},
+		{"enable_in_regions": {"@@assign": default_regions.aws}, "disable_in_regions": {"@@assign": ["us-west-1"]}},
+		inspector_scan(["ALL_SUPPORTED"]),
+		inspector_scan(["af-south-1", "ap-northeast-1", "us-east-1", "us-west-1"]),
+		inspector_scan(["ap-northeast-1", "us-east-1"]),
+		inspector_scan(["ap-northeast-1", "us-east-1", "us-west-1", "us-east-1"]),
+	] {
+		only(inspector_msgs(inspector_input(with_enablement("ec2_scanning", v)), decl), "[PLAN-ORG-13] inspector-scans の ec2_scanning")
+	}
+}
+
+test_violation_inspector_code_regions if {
+	every v in [
+		inspector_scan(default_regions.aws),
+		inspector_scan(["ap-northeast-1"]),
+		{"enable_in_regions": {"@@assign": ["ap-northeast-1", "us-east-1"]}, "disable_in_regions": {"@@assign": ["us-west-1"]}},
+	] {
+		only(inspector_msgs(inspector_input(with_code(v)), decl), "[PLAN-ORG-13] inspector-scans の lambda_standard_scanning.lambda_code_scanning")
+	}
+}
+
+test_violation_inspector_code_missing if {
+	doc := with_enablement("lambda_standard_scanning", inspector_scan(default_regions.aws))
+	fixture.has("[PLAN-ORG-13] inspector-scans に lambda_standard_scanning.lambda_code_scanning がありません", inspector_msgs(inspector_input(doc), decl))
+}
+
+test_violation_code_unavailable_outside_regions if {
+	d := with_key(decl, "inspector", {"scan_types": decl.inspector.scan_types, "lambda_code_unavailable_regions": ["us-west-1", "af-south-1"]})
+	fixture.has("[PLAN-ORG-13] 宣言の lambda_code_unavailable_regions に default_regions.aws の外のリージョン", inspector_msgs(inspector_input(valid_inspector_doc), d))
+}
+
+test_violation_inspector_attached_to_undeclared_target if {
+	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [attachment("inspector-scans", target_ids.Security)]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy inspector-scans の付け先")
+}
+
+test_violation_inspector_attached_twice if {
+	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [change("module.o.aws_organizations_policy_attachment.this[\"inspector-scans/again\"]", "aws_organizations_policy_attachment", {"policy_id": "p-inspector-scans", "target_id": target_ids.Sandbox})]))
+	fixture.has("[PLAN-ORG-01] policy inspector-scans が同じ付け先に2回付いています", inspector_msgs(inp, decl))
+}
+
+test_violation_inspector_attached_to_root if {
+	d := with_key(decl, "attachments", object.union(decl.attachments, {"inspector-scans": ["Sandbox", "PolicyStaging", "Root"]}))
+	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [attachment("inspector-scans", target_ids.Root)]))
+	only(inspector_msgs(inp, d), "[PLAN-ORG-02] Root に inspector-scans が付いています")
+}
