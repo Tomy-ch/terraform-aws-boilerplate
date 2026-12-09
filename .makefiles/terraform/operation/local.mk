@@ -14,8 +14,7 @@ TF_PLAN_LOG_DIR ?= tmp/plan
 TF_LOCAL_STATE_DIR = tmp/local
 TF_LOCAL_PROJECT := tabp
 TF_BOOTSTRAP_PROFILE := tabp-bootstrap
-# 既定を持たない。段2-4 の入口と ci.mk の CI の入口が、入口ごとに置く（CI の入口の1行は scripts/lib/cientry が強制する）。
-# 置かずに tf-local へ渡すと、tf-local が -profile の空で拒む。
+# 日常の入口が管理アカウントの root を黙って使わないよう、共通の既定を置かない（.makefiles/README.md）。
 TF_LOCAL_PROFILE :=
 # state の鍵の alias が無いときに init を失敗させる（fail）か、鍵を渡さずに SSE-S3 で書く（sse-s3）か。
 # sse-s3 は段2-4 で人が明示して選び、Bucket の既定が AES256 のときだけ効く（docs/setup/bootstrap.md）。
@@ -24,8 +23,8 @@ TF_LOCAL = $(call RUN_SCRIPT_HOST,tf-local,$(1))
 
 # $(1)=env $(2)=identity|workload（ADR-0604 決定5）
 define TF_LOCAL_INIT
-@$(call TF_LOCAL,local-prepare -project $(TF_LOCAL_PROJECT) -profile $(TF_LOCAL_PROFILE) -env $(1) -root $(2) -base "$(TF_BASE)" -missing $(TF_LOCAL_MISSING_STATE_KEY) -out "$(TF_LOCAL_STATE_DIR)/$(1)-$(2).json")
-@$(call TF_LOCAL,local-init -profile $(TF_LOCAL_PROFILE) -state "$(TF_LOCAL_STATE_DIR)/$(1)-$(2).json")
+@$(call TF_LOCAL,local-prepare -project $(TF_LOCAL_PROJECT) -profile "$(TF_LOCAL_PROFILE)" -env $(1) -root $(2) -base "$(TF_BASE)" -missing $(TF_LOCAL_MISSING_STATE_KEY) -out "$(TF_LOCAL_STATE_DIR)/$(1)-$(2).json")
+@$(call TF_LOCAL,local-init -profile "$(TF_LOCAL_PROFILE)" -state "$(TF_LOCAL_STATE_DIR)/$(1)-$(2).json")
 endef
 
 # plan は lock を取らない（ADR-0604 決定8）。log はアカウント ID を含むので、tf-local が所有者だけが読める権限で
@@ -33,7 +32,7 @@ endef
 define TF_LOCAL_PLAN
 @mkdir -p "$(TF_PLAN_LOG_DIR)"
 @$(call TF_LOCAL,plan-header) > "$(TF_PLAN_LOG_DIR)/$(1)-$(2).header"
-@$(call TF_LOCAL,local-plan -profile $(TF_LOCAL_PROFILE) -env $(1) -root $(2) -base "$(TF_BASE)" -header "$(TF_PLAN_LOG_DIR)/$(1)-$(2).header" -log "$(TF_PLAN_LOG_DIR)/$(1)-$(2).log")
+@$(call TF_LOCAL,local-plan -profile "$(TF_LOCAL_PROFILE)" -env $(1) -root $(2) -base "$(TF_BASE)" -header "$(TF_PLAN_LOG_DIR)/$(1)-$(2).header" -log "$(TF_PLAN_LOG_DIR)/$(1)-$(2).log")
 endef
 
 .PHONY: aws-login ## bootstrap のプロファイル（tabp-bootstrap）で aws login する
