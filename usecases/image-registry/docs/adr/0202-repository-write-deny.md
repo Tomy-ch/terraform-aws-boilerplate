@@ -40,13 +40,14 @@ ECR の repository へのアクセスは、同じアカウントの IAM の poli
 ## 保証範囲
 
 - 保証すること: repository policy の形として、push の role 以外の書き込みとイメージの削除が拒否されること
-- 保証しないこと: Principal にアカウントを置いた Deny が、アカウントの全 IAM 主体に効くこと。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと。どちらも実 AWS でしか見えない
+- 保証しないこと: Principal にアカウントを置いた Deny が、検証の role のほかの IAM 主体にも効くこと。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと。どちらも Integration は見ない
 
 ## 検証方法
 
 - Unit Test: `internal/repository/tests/repository.tftest.hcl` の `repository_policy_names_this_repository_and_publisher`
 - Policy Test（`plan.image_registry`）: Allow の不在（`PLAN-ECR-07`）、書き込みの Deny の Action・Principal・条件の形（`PLAN-ECR-08`）、削除の Deny（`PLAN-ECR-09`）、どちらの文も `Resource` と `NotResource` を持たないこと（`PLAN-ECR-08`・`09`。決定4）、repository ごとに1つ（`PLAN-ECR-10`）
 - Security: KICS 69e7c320、Trivy AVD-AWS-0032、Checkov CKV_AWS_32
+- Integration（sandbox の複製）: `policy-deny` が、決定2 の2つの Deny が検証の role の `ecr:PutImage` と `ecr:BatchDeleteImage` を、resource-based policy の明示の Deny で拒むことを見る
 
 ## 影響
 
