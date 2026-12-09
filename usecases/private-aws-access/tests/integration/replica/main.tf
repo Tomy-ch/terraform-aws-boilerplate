@@ -51,14 +51,14 @@ resource "aws_route_table_association" "c" {
 # 消費者の役。規則を持たない。ユースケースと同じ apply で作るので、ID は plan の時点で決まらない。
 resource "aws_security_group" "consumer_app" {
   #checkov:skip=CKV2_AWS_5:消費者の役は ingress_from の送信元として在り、ENI に付ける主体を fixture は持たない（private-aws-access/ADR-0301 決定3）。撤回: 到達の検証が fixture にクライアントを置く形になったとき
-  name       = "${var.project}-sandbox-consumer-app"
+  name        = "${var.project}-sandbox-consumer-app"
   description = "Consumer stand-in that uses every capability."
   vpc_id      = aws_vpc.this.id
 }
 
 resource "aws_security_group" "consumer_batch" {
   #checkov:skip=CKV2_AWS_5:消費者の役は ingress_from の送信元として在り、ENI に付ける主体を fixture は持たない（private-aws-access/ADR-0301 決定3）。撤回: 到達の検証が fixture にクライアントを置く形になったとき
-  name       = "${var.project}-sandbox-consumer-batch"
+  name        = "${var.project}-sandbox-consumer-batch"
   description = "Consumer stand-in that pulls images and writes logs."
   vpc_id      = aws_vpc.this.id
 }
