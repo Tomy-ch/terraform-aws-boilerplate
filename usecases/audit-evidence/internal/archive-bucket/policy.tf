@@ -8,6 +8,8 @@ locals {
   # 組織の trail の aws:SourceArn は、管理アカウントが持つ trail の ARN（CloudTrail User Guide「Amazon S3 bucket policy for CloudTrail」）。
   trail_arn       = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"
   config_accounts = sort(var.writers.config_source_accounts)
+  guardduty       = var.writers.guardduty
+  detector_arns   = local.guardduty == null ? [] : [for r, id in local.guardduty.detectors : "arn:${data.aws_partition.current.partition}:guardduty:${r}:${local.guardduty.account_id}:detector/${id}"]
 
   # Bucket と鍵の設定の変更の拒否は、Bucket Policy ではなく SCP が持つ（audit-evidence/ADR-0102 決定6）。
   deny_statements = [
@@ -127,14 +129,72 @@ locals {
   ]
 }
 
+# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の4文。Deny は Principal を
+# GuardDuty に限るので、CloudTrail の書き込みに当たらない（audit-evidence/ADR-0102 決定5）。
+locals {
+  guardduty_statements = flatten([for g in local.guardduty == null ? [] : [local.guardduty] : [
+    {
+      Sid       = "DenyGuardDutyUnencryptedObjectUploads"
+      Effect    = "Deny"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = local.objects
+      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+    },
+    {
+      Sid       = "DenyGuardDutyIncorrectEncryptionHeader"
+      Effect    = "Deny"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = local.objects
+      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } }
+    },
+    {
+      Sid       = "AWSGuardDutyGetBucketLocation"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:GetBucketLocation"
+      Resource  = local.bucket_arn
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = g.account_id
+        "aws:SourceArn"     = local.detector_arns
+      } }
+    },
+    {
+      Sid       = "AWSGuardDutyWrite"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/AWSLogs/${g.account_id}/GuardDuty/*"
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = g.account_id
+        "aws:SourceArn"     = local.detector_arns
+      } }
+    },
+  ]])
+}
+
 resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.guardduty_statements)
   })
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
   depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
+
+  lifecycle {
+    # opt-in のリージョンの GuardDuty は Regional の service principal で書く（GuardDuty User Guide「Exporting generated
+    # findings to Amazon S3」）。文はその principal を組まないので受けない。
+    precondition {
+      condition     = alltrue([for r, _ in local.guardduty == null ? {} : local.guardduty.detectors : contains(module.default_regions.by_partition[data.aws_partition.current.partition], r)])
+      error_message = "writers.guardduty.detectors は、既定で有効なリージョン（modules/default-regions。opt-in でないもの）だけにしてください。"
+    }
+  }
+}
+
+module "default_regions" {
+  source = "../../../../modules/default-regions"
 }

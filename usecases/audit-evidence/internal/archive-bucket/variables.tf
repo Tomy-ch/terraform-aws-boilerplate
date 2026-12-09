@@ -51,7 +51,7 @@ variable "force_destroy" {
 }
 
 variable "writers" {
-  description = "Bucket Policy で書き込みを許すサービス。cloudtrail_organization_trail は組織の trail（名前・所有するアカウント・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウント。"
+  description = "Bucket Policy で書き込みを許すサービス。cloudtrail_organization_trail は組織の trail（名前・所有するアカウント・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウント。guardduty は finding を export する GuardDuty のアカウントと、リージョンごとの detector の ID。"
   type = object({
     cloudtrail_organization_trail = object({
       trail_name       = string
@@ -60,6 +60,10 @@ variable "writers" {
       region           = string
     })
     config_source_accounts = optional(set(string), [])
+    guardduty = optional(object({
+      account_id = string
+      detectors  = map(string)
+    }))
   })
   nullable = false
 
@@ -86,6 +90,17 @@ variable "writers" {
   validation {
     condition     = alltrue([for a in var.writers.config_source_accounts : can(regex("^[0-9]{12}$", a))])
     error_message = "writers.config_source_accounts は12桁のアカウントの ID にしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for g in var.writers.guardduty == null ? [] : [var.writers.guardduty] : can(regex("^[0-9]{12}$", g.account_id))])
+    error_message = "writers.guardduty.account_id は12桁のアカウントの ID にしてください。"
+  }
+
+  # 形は usecase の入力 writers.guardduty.detectors と同じにする。
+  validation {
+    condition     = alltrue([for g in var.writers.guardduty == null ? [] : [var.writers.guardduty] : try(length(g.detectors), 0) > 0 && alltrue([for r, id in coalesce(g.detectors, {}) : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))])])
+    error_message = "writers.guardduty.detectors は、リージョンの名前（例: ap-northeast-1）から detector の ID（英数字の 1-300 文字）への1件以上の map にしてください。"
   }
 }
 
