@@ -68,9 +68,29 @@ make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の pe
 - 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。message から出す値は、表示できない文字を空白に替え、12 桁の数字を伏せ、300 文字で切って出す。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
 - 送り直しの経路は無い。経路を直した後に、message の時刻から取りこぼした期間を読み、その期間の finding を GuardDuty のコンソールで見る
 
+### 3.4 使うリージョンの外の GuardDuty と Security Hub を止める
+
+GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリージョン（provider の region と us-east-1。repository-wide/ADR-0209 決定1・8）へ絞る変更（#1024）の昇格の apply の後に、1回だけ行う。指定を外したリージョンにも、security のアカウントの detector と hub は残るので、人が止める。`deny-detection-stop` を Security の OU へ広げる変更の昇格より前に行う（広げた後は、break-glass の role も止められない。security-tooling/ADR-0201）。break-glass の role を使うので、使った日と目的を記録する。
+
+```sh
+make setup-security-tooling-retired-regions-disable PROFILE=<security の break-glass の role の profile>
+```
+
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
+- 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる
+- project の名前の入力を求めてから、finding の無い detector を消し（finding と設定は戻せない。GuardDuty User Guide）、有効な hub を無効にする。**finding の在る detector は消さずに `❌` を出す。** その finding を GuardDuty のコンソールで読んでから、消すかを決める
+- 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。直した後に打ち直してよい（止まったものは読み直して飛ばす）
+- 止めた後の状態は、読み取りだけの入口で確かめる。すべて `✅` になるまで繰り返す
+
+```sh
+make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
+```
+
 ## 4. 確かめていないこと
 
 - break-glass の role でない主体が sample finding を作ろうとしたときに、AWS が拒むこと（security に割り当てる permission set は、GuardDuty の書き込みを持たない見込みである）
 
 - EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
+
+- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。hub が無効でないリージョンの `describe-hub` が `InvalidAccessException` を返すこと（3.4 の入口はこの code を「無い」と読む。違う code なら読み取りの失敗として止まる）
