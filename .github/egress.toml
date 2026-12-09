@@ -173,14 +173,14 @@ hosts = [
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
-# job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の集合の各リージョンに置き、CloudTrail と
-# Identity Center は provider の region の endpoint を呼ぶ。
+# job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の使うリージョンの各リージョンに置き、
+# CloudTrail と Identity Center は provider の region の endpoint を呼ぶ。
 [class.aws-governance]
 includes = ["aws"]
 hosts = [
-  "guardduty.{default-regions}.amazonaws.com",
-  "inspector2.{default-regions}.amazonaws.com",
-  "securityhub.{default-regions}.amazonaws.com",
+  "guardduty.{used-regions}.amazonaws.com",
+  "inspector2.{used-regions}.amazonaws.com",
+  "securityhub.{used-regions}.amazonaws.com",
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "sso.ap-northeast-1.amazonaws.com",
 ]
@@ -205,6 +205,18 @@ regions = [
   "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1",
   "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1",
   "us-west-2",
+]
+
+# repository-wide/ADR-0209 の使うリージョン（modules/default-regions の used_by_partition。provider の region と us-east-1）の写し。
+[region_set.used-regions]
+regions = ["ap-northeast-1", "us-east-1"]
+
+# 委任管理者の指定を使うリージョンへ絞る移行の間だけ、使うリージョンの外の指定を消す apply と、state に残る指定を読み直す plan が
+# 呼ぶ宛先（#1024）。指定が state から消えた後に、これと admin の identity の job の extra を消す。
+[region_set.retiring-delegated-admin]
+regions = [
+  "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1",
+  "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2",
 ]
 
 # CI が Terraform を実行する root と、その root に触れるジョブ（scripts/README.md の egress/ の行）。
@@ -299,13 +311,13 @@ hosts = ["monitoring.ap-northeast-1.amazonaws.com"]
 hosts = ["cloudformation.ap-northeast-1.amazonaws.com"]
 
 [type.aws_guardduty_]
-hosts = ["guardduty.{default-regions}.amazonaws.com"]
+hosts = ["guardduty.{used-regions}.amazonaws.com"]
 
 [type.aws_iam_]
 hosts = ["iam.amazonaws.com"]
 
 [type.aws_inspector2_]
-hosts = ["inspector2.{default-regions}.amazonaws.com"]
+hosts = ["inspector2.{used-regions}.amazonaws.com"]
 
 [type.aws_kms_]
 hosts = ["kms.ap-northeast-1.amazonaws.com", "kms.us-east-1.amazonaws.com"]
@@ -334,7 +346,7 @@ hosts = [
 hosts = ["scheduler.ap-northeast-1.amazonaws.com", "scheduler.us-east-1.amazonaws.com"]
 
 [type.aws_securityhub_]
-hosts = ["securityhub.{default-regions}.amazonaws.com"]
+hosts = ["securityhub.{used-regions}.amazonaws.com"]
 
 [type.aws_ssm_]
 hosts = ["ssm.ap-northeast-1.amazonaws.com"]
@@ -553,6 +565,11 @@ classes = ["mise"]
 
 [job."deploy-gate.yaml:plan-admin-identity"]
 classes = ["terraform", "aws-governance"]
+extra = [
+  "guardduty.{retiring-delegated-admin}.amazonaws.com",
+  "inspector2.{retiring-delegated-admin}.amazonaws.com",
+  "securityhub.{retiring-delegated-admin}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
@@ -592,6 +609,11 @@ classes = ["mise"]
 
 [job."terraform-plan.yaml:admin-identity"]
 classes = ["terraform", "aws-governance"]
+extra = [
+  "guardduty.{retiring-delegated-admin}.amazonaws.com",
+  "inspector2.{retiring-delegated-admin}.amazonaws.com",
+  "securityhub.{retiring-delegated-admin}.amazonaws.com",
+]
 
 [job."terraform-plan.yaml:admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
@@ -658,6 +680,11 @@ classes = ["mise"]
 
 [job."terraform-apply.yaml:apply-admin-identity"]
 classes = ["terraform", "aws-governance"]
+extra = [
+  "guardduty.{retiring-delegated-admin}.amazonaws.com",
+  "inspector2.{retiring-delegated-admin}.amazonaws.com",
+  "securityhub.{retiring-delegated-admin}.amazonaws.com",
+]
 
 [job."terraform-apply.yaml:apply-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
@@ -796,6 +823,11 @@ classes = ["mise"]
 # 2つの lock を残す job は、apply の job と同じく init と plan の refresh を走らせる。
 [job."terraform-lock-hold.yaml:hold-admin-identity"]
 classes = ["terraform", "aws-governance"]
+extra = [
+  "guardduty.{retiring-delegated-admin}.amazonaws.com",
+  "inspector2.{retiring-delegated-admin}.amazonaws.com",
+  "securityhub.{retiring-delegated-admin}.amazonaws.com",
+]
 
 [job."terraform-lock-hold.yaml:hold-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
@@ -855,6 +887,11 @@ classes = ["mise"]
 # 2つの drift の job は、plan の job と同じ root を同じ role で plan する。
 [job."terraform-drift.yaml:drift-admin-identity"]
 classes = ["terraform", "aws-governance"]
+extra = [
+  "guardduty.{retiring-delegated-admin}.amazonaws.com",
+  "inspector2.{retiring-delegated-admin}.amazonaws.com",
+  "securityhub.{retiring-delegated-admin}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
