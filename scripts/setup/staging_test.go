@@ -900,6 +900,7 @@ func Test_readStatement(t *testing.T) {
 		"Action と NotAction の両方を持つ": `{ Sid = "A", Action = "a:B", NotAction = "a:C", Resource = "*" }`,
 		"Action が2回で NotAction が1回": `{ Sid = "A", Action = "a:B", Action = "a:C", NotAction = "a:D", Resource = "*" }`,
 		"NotAction が2回で Action が1回": `{ Sid = "A", Action = "a:B", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction に空の文字列":          `{ Sid = "A", NotAction = ["iam:*", ""], Resource = "*" }`,
 		"NotAction が2回":             `{ Sid = "A", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
 		"NotAction が空の並び":           `{ Sid = "A", NotAction = [], Resource = "*" }`,
 		"NotAction が literal でない":   `{ Sid = "A", NotAction = local.p, Resource = "*" }`,
@@ -2653,6 +2654,38 @@ func Test_runStagingProbe(t *testing.T) {
 		}
 
 		assert.Equal(t, 1, regions)
+	})
+
+	// 入口が使う一覧の要求そのものを打つ。region を外す退化は、使うリージョンで打って拒まれずに通る。
+	t.Run("使うリージョンの外の試しの要求は、provider のリージョンでも us-east-1 でもないリージョンで打つ", func(t *testing.T) {
+		t.Parallel()
+
+		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyUnusedRegions" })
+		require.GreaterOrEqual(t, i, 0)
+
+		up := stagingProbes[i]
+		n := stagingNamesOf(t)
+		call := strings.Join(up.args(n), " ")
+		f := newFakeAWS(t, map[string]awsResult{call: fail(t, deniedBy(up, "service control"))})
+
+		var out bytes.Buffer
+
+		r := newReport(&out, "t")
+		require.NoError(t, runStagingProbe(testClient(f, op(up.args(n))), r, up, n))
+		require.NoError(t, r.result())
+		require.Len(t, f.calls, 1)
+
+		var regions []string
+
+		for j, a := range f.calls[0] {
+			if a == "--region" {
+				regions = append(regions, f.calls[0][j+1])
+			}
+		}
+
+		require.Len(t, regions, 1)
+		assert.NotEqual(t, n.region, regions[0])
+		assert.NotEqual(t, "us-east-1", regions[0])
 	})
 
 	t.Run("試しの要求の aws を起動できなければ、その失敗を返す", func(t *testing.T) {

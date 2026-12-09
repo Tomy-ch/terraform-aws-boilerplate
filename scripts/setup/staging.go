@@ -412,7 +412,7 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 	case actions+notActions != 1:
 		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action か NotAction のちょうど一方を1つ持ちません")
 	case notActions == 1:
-		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 {
+		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 || slices.Contains(s.notActions, "") {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の NotAction が文字列の literal ではありません")
 		}
 	default:
