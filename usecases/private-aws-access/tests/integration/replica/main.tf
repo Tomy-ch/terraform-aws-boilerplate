@@ -9,6 +9,8 @@
 # （scripts/replica-probe-private-aws-access）が帯域外に endpoint へ足す。ユースケースの入力へ渡すと、足す前から関連付けに入る。
 # AZ はリテラルで書く。data source で引くと、検証の role に読み取りが1つ増える。
 resource "aws_vpc" "this" {
+  #checkov:skip=CKV2_AWS_11:KICS の f83121ea と同じ理由。記録は private-aws-access/ADR-0301 決定2。撤回: fixture が計算資源か外部への経路を持つとき
+  #checkov:skip=CKV2_AWS_12:既定の Security Group を管理下に置かない（private-aws-access/ADR-0301 決定1。規則の取り消しは検証の role の tag の条件の外）。撤回: 既定の Security Group が VPC の作成の tag を継ぐと分かったとき
   cidr_block                       = "10.0.0.0/24"
   instance_tenancy                 = "default"
   enable_dns_support               = true
@@ -62,12 +64,14 @@ resource "aws_route_table_association" "c" {
 
 # 消費者の役。規則を持たない。ユースケースと同じ apply で作るので、ID は plan の時点で決まらない。
 resource "aws_security_group" "consumer_app" {
+  #checkov:skip=CKV2_AWS_5:消費者の役は ingress_from の送信元として在り、ENI に付ける主体を fixture は持たない（private-aws-access/ADR-0301 決定3）。撤回: 到達の検証が fixture にクライアントを置く形になったとき
   name        = "${var.project}-sandbox-consumer-app"
   description = "Consumer stand-in that uses every capability."
   vpc_id      = aws_vpc.this.id
 }
 
 resource "aws_security_group" "consumer_batch" {
+  #checkov:skip=CKV2_AWS_5:消費者の役は ingress_from の送信元として在り、ENI に付ける主体を fixture は持たない（private-aws-access/ADR-0301 決定3）。撤回: 到達の検証が fixture にクライアントを置く形になったとき
   name        = "${var.project}-sandbox-consumer-batch"
   description = "Consumer stand-in that pulls images and writes logs."
   vpc_id      = aws_vpc.this.id

@@ -19,3 +19,16 @@ misconfigurations:
       HEALTHCHECK を置かない。このイメージは make から `docker compose run --rm` で起動して
       終了する使い捨てであり、常駐しない。観測すべき健全性の状態が存在しない。
       撤回条件: このイメージを常駐させる用途が生じたとき。
+  - id: AWS-0178
+    paths:
+      - "usecases/private-aws-access/tests/integration/replica/main.tf"
+    statement: |
+      実環境テストの fixture の VPC に Flow Logs を置かない。理由と撤回条件の正本は
+      usecases/private-aws-access/docs/adr/0301-disposable-fixture-vpc-deviations.md 決定2
+      （KICS の f83121ea と同じ理由）。
+  - id: AWS-0136
+    paths:
+      - "usecases/private-aws-access/tests/integration/replica/main.tf"
+    statement: |
+      実環境テストの fixture の Topic は alarm の通知先の ARN を与える代役で、購読者を持たない。
+      理由と撤回条件は、fixture の main.tf の先頭にある KICS b1a72f66 の行と同じ。
