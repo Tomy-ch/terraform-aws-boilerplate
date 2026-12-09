@@ -44,9 +44,9 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 外れる理由: us-east-1 は、global のサービスの要求が向かうので使うリージョンに入れたリージョンで、このリポジトリが業務の workload を置くリージョンではない。費用の掛かる検知は使うリージョンに置く（repository-wide/ADR-0209 (default-regions-for-regional-controls) 決定1）。通知の経路は、それと別に、要るかで判断した。使うリージョンの外では GuardDuty を有効にしない（同 決定1・9）
 - ユースケース上の制約: 通知の経路をほかのリージョンに置くには、リージョンをまたぐ転送か、リージョンごとの Topic が要り、どちらも、経路そのものの故障を知らせる仕組みを伴う（Context）。us-east-1 の Topic は、EventBridge を送り手に持たない（ops-notification/ADR-0101 (fixed-publishers) 決定1）
 - 影響
-  - security: us-east-1 で出た finding は、通知されない。委任管理者のアカウントの us-east-1 の GuardDuty に 90 日残り、人がそのリージョンを開いたときにだけ分かる
-  - availability: 通知は、us-east-1 では使えない。provider の region の通知も、alarm の通知も、同じ1つの Topic に依る
-  - cost: us-east-1 の rule・queue・鍵・alarm と、転送か Topic の分が減る（額は確かめていない）
+  - security: provider の region が us-east-1 でないとき、us-east-1 で出た finding は、通知されない。委任管理者のアカウントの us-east-1 の GuardDuty に 90 日残り、人がそのリージョンを開いたときにだけ分かる
+  - availability: provider の region が us-east-1 でないとき、通知は、us-east-1 では使えない。provider の region の通知も、alarm の通知も、同じ1つの Topic に依る
+  - cost: provider の region が us-east-1 でないとき、us-east-1 の rule・queue・鍵・alarm と、転送か Topic の分が減る（額は確かめていない）
 - 代替案: 「検討した代替案」の案A・案B・案C
 - 見直し条件: 末尾の「見直し条件」の節
 
