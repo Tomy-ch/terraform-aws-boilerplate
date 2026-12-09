@@ -705,7 +705,7 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]ec2Ex
 		matchedAll := a.NumberOfMatchedAccounts != nil && *a.NumberOfMatchedAccounts == accounts
 
 		if e.unreported && ec2KeyAbsent(e, a.MostFrequentValue) {
-			fmt.Fprintf(w, "  判定しない（report の要約が %s の %s を返さない。アカウントの値は ec2-impact と ec2-defaults-check が直に読む）: %s\n", e.attribute, e.key, p)
+			fmt.Fprintf(w, "  判定しない（report の要約が %s の %s を返さない。付けた後の値は ec2-defaults-check が直に読む）: %s\n", e.attribute, e.key, p)
 		} else {
 			r.check(judgeEc2Value(p, e, a.MostFrequentValue))
 		}

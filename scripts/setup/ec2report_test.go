@@ -1383,7 +1383,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 
 	imdsPaths := []string{tokens, hop, enforce}
 
-	const enforcedSkipped = "  判定しない（report の要約が instance_metadata_defaults の HttpTokensEnforced を返さない。アカウントの値は ec2-impact と ec2-defaults-check が直に読む）: " + enforce
+	const enforcedSkipped = "  判定しない（report の要約が instance_metadata_defaults の HttpTokensEnforced を返さない。付けた後の値は ec2-defaults-check が直に読む）: " + enforce
 
 	replacedAttr := func(name, attr string) []string {
 		attrs := ec2GoodAttrs()
@@ -1448,6 +1448,15 @@ func Test_judgeEc2Summary(t *testing.T) {
 		assert.NotContains(t, out, enforce+" の最も多い値")
 		assert.Contains(t, out, "✅ "+enforce+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
 		assert.NotContains(t, out, "❌")
+	})
+
+	t.Run("HttpTokensEnforced の無い要約でも、揃いの行は判定し、揃っていなければ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, ec2SummaryJSON(1, 0, replacedAttr(imds, ec2AttrOf(1, imds, `{"HttpTokens":"required","HttpPutResponseHopLimit":2}`, 1, 0, 0))...), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, strings.Split(out, "\n"), enforcedSkipped)
+		assert.Contains(t, out, "❌ "+enforce+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
 	})
 
 	t.Run("HttpTokensEnforced が要約に在って値が違えば ❌ で、判定しない行を出さない", func(t *testing.T) {
