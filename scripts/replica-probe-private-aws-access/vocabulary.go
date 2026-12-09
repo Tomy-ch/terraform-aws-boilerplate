@@ -21,6 +21,9 @@ const (
 	outAppGroup   = "consumer_app_security_group_id"
 	outBatchGroup = "consumer_batch_security_group_id"
 	outTopicName  = "notify_topic_name"
+	// usecase に渡さない、予備の subnet と Route Table。
+	outSubnetSpare     = "subnet_spare_id"
+	outRouteTableSpare = "route_table_spare_id"
 )
 
 // interfaceService は、interface 型の endpoint の service と、それを置く機能と、endpoint policy が許す Action。

@@ -104,7 +104,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 | Unit | `internal/interface-endpoints/tests/`、`internal/gateway-endpoint/tests/`、`tests/composition.tftest.hcl`、`tests/integration/replica/tests/plan.tftest.hcl` | 消費者と機能から導いた endpoint・Security Group・規則の集合の完全一致、endpoint policy の文の完全一致、private DNS、alarm の形、endpoint policy を持てない service と別のアカウントの Topic の拒否、名前、消費者の Security Group の ID が apply まで決まらないまま plan が通ること |
 | Contract | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` | 出力の配線と型とキー、入力の許容値の境界 |
 | Policy | `conftest/plan/private_aws_access.rego`（入力は `reference/tests/policy-input.tftest.hcl` の plan） | reference の構成の endpoint・Security Group・規則・alarm が宣言と両方向で一致すること、Allow の文の条件が宣言のアカウントを指すこと、宣言の外の型が無いこと |
-| Integration | sandbox の実環境テスト（fixture は `tests/integration/replica/`、宣言は `scripts/replica-test/expected/private-aws-access.json`、中身は `scripts/replica-probe-private-aws-access/`。`terraform-test-sandbox.yaml` の定時と手動の起動） | 作成、endpoint の状態・private DNS・関連付けの読み戻し、格納された endpoint policy、alarm の次元の endpoint の ID、apply の直後の plan の差分 0、帯域外で変えた関連付けが plan に出て apply で戻ること、破棄、残存 0 |
+| Integration | sandbox の実環境テスト（fixture は `tests/integration/replica/`、宣言は `scripts/replica-test/expected/private-aws-access.json`、中身は `scripts/replica-probe-private-aws-access/`。`terraform-test-sandbox.yaml` の定時と手動の起動） | 作成、endpoint の状態・private DNS・関連付けの読み戻し、格納された endpoint policy、alarm の次元の endpoint の ID、apply の直後の plan の差分 0、帯域外で変えた関連付け（Security Group の追加、subnet と Route Table の追加と取り外し）が plan に出て apply で戻ること、破棄、残存 0 |
 | E2E | まだ無い | VPC の中からの到達（下の「保証しないもの」） |
 
 ## 保証しないもの
@@ -112,7 +112,6 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 - このユースケースを呼ぶ env の root は、まだ無い。作成と破棄は、sandbox の実環境テストが、reference と同じ消費者の構成（`app`・`batch`）の1つの形だけで見る
 - **endpoint policy の条件の下で、機能の操作（pull・ログの書き込み・secret の読み取り）が実際に通ること。** 資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。暗号化した secret の読み取りが KMS の endpoint なしで通ることも同じである
 - 許可した Security Group からだけ endpoint に届き、ほかからは届かないこと（実物の通信では確かめていない）
-- 帯域外で足した subnet・Route Table の関連付けが、次の plan の差分に出ること。実環境テストが見るのは、Security Group の追加と、subnet・Route Table の取り外しである
 - endpoint の Security Group に帯域外で足された規則が、次の plan の差分に出ること。Security Group は規則を inline で持たないので、Provider は足された規則を差分にしない
 - `subnet_ids` が同じ VPC の、AZ ごとに1つの、private の tier の subnet であること。`route_table_ids` が private の tier の Route Table の全部であること。入力の検査は個数と重複だけを見る。一部の Route Table を渡し忘れると、その subnet からは layer を取得できない
 - stg と prd で同じ機能の endpoint が在ること。集合は env が渡した消費者から導く

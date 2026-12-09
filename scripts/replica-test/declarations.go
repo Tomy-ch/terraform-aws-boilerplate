@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"path/filepath"
@@ -34,6 +35,11 @@ const (
 const (
 	probeValue = `(?:"\$\$(?:run|region)"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)|[a-z0-9][a-z0-9/._-]*)`
 	probeArg   = `(?:-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
+)
+
+const (
+	probeDefine     = "CI_TEST_PROBES_"
+	postProbeDefine = "CI_TEST_POST_PROBES_"
 )
 
 // probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
@@ -78,6 +84,8 @@ var stateBackend = struct {
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - その fixture の variable の集合は、project と、宣言の fixture_vars とちょうど同じ
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
+//   - ci.mk の `CI_TEST_POST_PROBES_<usecase>` が呼ぶ段は、宣言の post_probes と同じ名前で同じ順。後の段を持たない usecase は define を持たない
+//   - ci.mk の `CI_TEST` は、前の段を drift と destroy の間で、後の段を最後の destroy と residue の間で呼ぶ
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、fixture の入力、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -123,6 +131,9 @@ func (j *job) declarations() error {
 		j.checkDeclaration(d)
 	}
 
+	j.checkRecipe()
+	j.checkPostDefines(decls)
+
 	if err := j.checkPolicyPrefixes(prefixes); err != nil {
 		return err
 	}
@@ -142,6 +153,7 @@ func (j *job) declarations() error {
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
 	j.checkProbeLines(d)
+	j.checkPostProbeLines(d)
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
@@ -177,7 +189,7 @@ func (j *job) checkProbeLines(d declaration) {
 		return
 	}
 
-	called, ok := probeCalls(string(raw), d.Usecase)
+	called, ok := probeCalls(string(raw), probeDefine+d.Usecase)
 
 	switch {
 	case !ok:
@@ -187,14 +199,164 @@ func (j *job) checkProbeLines(d declaration) {
 	}
 }
 
-// probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
+// checkPostProbeLines は、ci.mk の `define CI_TEST_POST_PROBES_<usecase>` が呼ぶ段が、宣言の post_probes と同じ名前で同じ順で
+// あることを確かめます。後の段を持たない usecase は、コメントのほかに、その名前を ci.mk に持たない（段を呼ばない define も置かない）。
+func (j *job) checkPostProbeLines(d declaration) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない: " + d.Usecase)
+
+		return
+	}
+
+	const differs = "ci.mk の CI_TEST_POST_PROBES_<usecase> が呼ぶ段が、宣言の post_probes と違う（持たない usecase は define を置かない）: "
+
+	name := postProbeDefine + d.Usecase
+
+	if len(d.PostProbes) == 0 {
+		mention := mentionPattern(name)
+
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if mention.MatchString(stripMakeComment(line)) {
+				j.r.Fail(differs + d.Usecase)
+
+				return
+			}
+		}
+
+		return
+	}
+
+	if called, ok := probeCalls(string(raw), name); !ok || !slices.Equal(called, d.PostProbes) {
+		j.r.Fail(differs + d.Usecase)
+	}
+}
+
+func (j *job) checkRecipe() {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない")
+
+		return
+	}
+
+	fixed, stray := recipeFixed(string(raw))
+	if !fixed {
+		j.r.Fail("ci.mk の define CI_TEST が1つでないか、その本文が決まった字面（scripts/replica-test の recipeBody）と違う")
+	}
+
+	for _, n := range stray {
+		j.r.Fail(fmt.Sprintf("ci.mk の %d 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）", n))
+	}
+}
+
+// postDefineName は、ci.mk の、usecase の名前を続けた後の段の define の名前。CI_TEST の本体の `$(2)` を続けた呼び出しには当たらない。
+var postDefineName = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(postProbeDefine) + `([A-Za-z0-9_.-]+)`)
+
+// checkPostDefines は、ci.mk が名指す `CI_TEST_POST_PROBES_<usecase>` の usecase が、どれも、後の段を宣言する usecase であることを
+// 確かめます。checkPostProbeLines は宣言の在る usecase しか見ないので、宣言のまだ無い usecase と、綴りの違う名前の define は、
+// ここが落とす。
+func (j *job) checkPostDefines(decls []declaration) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない")
+
+		return
+	}
+
+	declared := map[string]bool{}
+
+	for _, d := range decls {
+		declared[d.Usecase] = len(d.PostProbes) > 0
+	}
+
+	stray := map[string]bool{}
+
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		for _, m := range postDefineName.FindAllStringSubmatch(stripMakeComment(line), -1) {
+			if !declared[m[1]] {
+				stray[m[1]] = true
+			}
+		}
+	}
+
+	for _, u := range slices.Sorted(maps.Keys(stray)) {
+		if _, known := declared[u]; known {
+			continue // 宣言の在る usecase は、checkPostProbeLines が同じことを usecase ごとに出す。
+		}
+
+		j.r.Fail("ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: " + u)
+	}
+}
+
+// recipeBody は、ci.mk の `define CI_TEST` の本文。段の順（宣言に在る段は Declaration.Steps と同じ順。宣言に無い版を消す段は、driver が
+// 何もせずに戻る）と、段の失敗を verdict まで運んで verdict の終了コードで終わる形を、字面ごと固定する。本文を変えるときは、
+// ここも同じ字面に変える。
+const recipeBody = `@mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
+@$(call BUILD_SCRIPT_HOST,replica-test)
+@$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
+	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))" -work "$(call CI_TEST_WORK,$(1),$(2))"); \
+	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
+	pb="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-probe-$(2)"; \
+	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
+	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \
+	role="-role-arn arn:aws:iam::$$CI_ACCOUNT_ID:role/$(TF_LOCAL_PROFILE)"; \
+	$$rt apply $$common -region "$$region" $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role || true; \
+	$$rt present $$common -region "$$region" || true; \
+	$$rt drift $$common -region "$$region" $$fixture $$role || true; \
+	$(call CI_TEST_PROBES_$(2),$(1),$(2)) \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
+	$$rt empty-versions $$common -region "$$region" || true; \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
+	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
+	$$rt residue $$common -region "$$region" || true; \
+	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))`
+
+// recipeMention は、make の名前 CI_TEST そのもの（CI_TEST_WORK などの、より長い名前でない）に当たる。
+var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-z0-9_.-])`)
+
+// recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面かを返します。stray は、本文の外で
+// CI_TEST の名前が `$(call CI_TEST,` の字面のほかに現れる行の番号（make は後の定義・解除・代入を使う）。make のコメントと継続は
+// 読まず、コメントの中の名前も数える。読み分けると、読み違えた所が見落としになる。定義の行の直前の行が `\` で終われば、make は
+// 定義の行を前の行の続きと読みうるので、字面が同じでも偽にする（`\` の本数は数えない。偶数本で終わる行の次の定義も偽にする）。
+func recipeFixed(mk string) (fixed bool, stray []int) {
+	var body []string
+
+	defs, in, continued, prev := 0, false, false, ""
+
+	for i, line := range strings.Split(mk, "\n") {
+		switch {
+		case in && line == "endef":
+			in = false
+		case in:
+			body = append(body, line)
+		case line == "define CI_TEST":
+			defs++
+			in = true
+			continued = continued || strings.HasSuffix(prev, "\\")
+		case recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")):
+			stray = append(stray, i+1)
+		}
+
+		prev = line
+	}
+
+	return defs == 1 && !in && !continued && strings.Join(body, "\n") == recipeBody, stray
+}
+
+// mentionPattern は、make の名前 name の直後が、名前の続きの字（英小文字・数字・`-`）でない箇所に当たる形を返します。
+func mentionPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
+}
+
+// probeCalls は、ci.mk の中身 mk から、名前 name の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
 // 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たれば true を返す。
 // make は同じ名前の後の定義を使うので、名前を持つ行は、コメントのほかは define の行だけにする。
-func probeCalls(mk, usecase string) ([]string, bool) {
+func probeCalls(mk, name string) ([]string, bool) {
 	const continued = " \\"
 
-	name := "CI_TEST_PROBES_" + usecase
-	mention := regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
+	mention := mentionPattern(name)
 
 	var body []string
 
