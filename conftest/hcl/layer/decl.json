@@ -2260,6 +2260,7 @@
       "aws_cognito_user_in_group": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_cognito_user_pool": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_cognito_user_pool_client": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
+      "aws_config_configuration_aggregator": "親になる resource（自前の identity と lifecycle を持ち、引き受ける IAM role を参照するが、その設定を書き換えない）",
       "aws_config_configuration_recorder": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_config_delivery_channel": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_config_retention_configuration": "親を持たない（アカウントかリージョンの単位で設定する）",

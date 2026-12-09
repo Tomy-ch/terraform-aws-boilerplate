@@ -30,6 +30,7 @@ module "archive_key" {
     services = {
       cloudtrail = ["arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"]
       config     = sort(var.writers.config_source_accounts)
+      guardduty  = var.writers.guardduty == null ? [] : [for r, id in var.writers.guardduty.detectors : "arn:${data.aws_partition.current.partition}:guardduty:${r}:${var.writers.guardduty.account_id}:detector/${id}"]
     }
   }
   # Config の配信元のアカウントと trail を作るアカウントが、alias の ARN から鍵の ARN を引く。鍵のアカウント自身は root への委任が
