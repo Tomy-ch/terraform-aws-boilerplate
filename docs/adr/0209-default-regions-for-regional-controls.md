@@ -27,7 +27,7 @@ IAM の `aws:RequestedRegion` は、要求が呼んだ endpoint の region を�
 6. 集合の写しは、Terraform を読まない道具のための `.github/egress.toml` の `region_set` と、`conftest/plan/decl.json` の `default_regions` と、使うリージョンの `conftest/plan/decl.json` の `organization_baseline.unused_regions.used_regions` に限る。ずれは `make egress-check` と Policy Test が落とす。`region_set` は、集合に置く root を実行する job を宣言する変更が足す。テストの期待値は写しに数えない（ずれは、そのテストが落とす）。
 7. 集合のどれかのリージョンでサービスが提供されないときは、集合の一部だけに置く形を黙って採らない。ADR-0207 決定11 の逸脱として、置く usecase の ADR に記録する。
 8. 使うリージョンは、呼ぶ側の provider のリージョンと us-east-1 とする。us-east-1 は global のサービスの要求が向かうリージョンである。`modules/default-regions` の出力 `used_by_partition` が、入力 `home_region`（呼ぶ側の `data.aws_region` の値。利用者の入力ではない）から組む。
-9. メンバーアカウントでは、使うリージョンの外への要求を SCP で拒む（文の形は organization-baseline/ADR-0101 (organizational-units-and-policies) 決定12）。
+9. メンバーアカウントでは、使うリージョンの外への要求を SCP で拒む（文の形は organization-baseline/ADR-0101 (organizational-units-and-policies) 決定12）。SCP の効かない管理アカウントでは、資源を作れる permission set（`organization_admin`）の Deny で同じ要求を拒む（organization-baseline/ADR-0204 (identity-center-permission-sets) 決定3）。break-glass と root、管理アカウントの CI の role は permission set の外で、限らない。
 
 ## 検討した代替案
 
