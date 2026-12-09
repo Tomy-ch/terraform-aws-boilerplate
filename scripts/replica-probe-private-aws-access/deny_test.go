@@ -487,6 +487,14 @@ func Test_deny(t *testing.T) {
 			kResidentAlarm, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "DescribeAlarms", "cloudwatch:DescribeAlarms", "resource-based")),
 			"⚠️ 常駐の名前の alarm の読み取りの要求が、identity-based でない policy の明示の Deny で拒まれた（判定に使わない）\n",
 		},
+		"tag の無い ingress の規則の追加が、権限の検査を通る": {
+			kIngressUntagged, wouldSucceed("AuthorizeSecurityGroupIngress"),
+			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、権限の検査を通った（判定に使わない）\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
+		},
+		"tag の無い ingress の規則の追加が、code を読めない失敗": {
+			kIngressUntagged, replicatest.CLIFailure("\nboom\n"),
+			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、理由を読めない応答で失敗した（判定に使わない）\n",
+		},
 		"tag の無い ingress の規則の追加が、許す文が無い拒否": {
 			kIngressUntagged, unauthorized("AuthorizeSecurityGroupIngress"),
 			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、許す文が無いので拒まれた（判定に使わない）\n",

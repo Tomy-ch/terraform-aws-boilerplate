@@ -677,10 +677,10 @@ run "private_aws_access_tag_conditions_follow_input" {
   assert {
     condition = alltrue([
       for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) :
-      try(s.Condition.StringLike["aws:RequestTag/tabp:run"], try(s.Condition.StringLike["aws:ResourceTag/tabp:run"], "")) == "zzaccess*"
+      length(s.Condition.StringLike) > 0 && alltrue([for v in values(s.Condition.StringLike) : v == "zzaccess*"])
       if can(s.Condition.StringLike)
     ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 10
-    error_message = "private-aws-access の tag の条件を持つ 10 文の、実行の識別子の値が、入力の接頭辞になっていません。"
+    error_message = "private-aws-access の tag の条件を持つ 10 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
   }
 }
 
