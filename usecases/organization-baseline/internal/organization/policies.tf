@@ -27,6 +27,14 @@ locals {
   organization_trail_name = "${var.project}-organization"
   detection_prefix        = "${var.project}-security-sec-cloudtrail-logs"
   guardduty_notification  = "${var.project}-security-sec-guardduty"
+  # 既定で有効な全リージョンの統制を読み書きする、メンバーの workload の CI の role（repository-wide/ADR-0209）。
+  # 名前だけでなく、その env のアカウントの ID で限る。
+  unused_region_exception_patterns = flatten([
+    for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : [
+      for suffix in ["plan", "apply"] : "arn:aws:iam::${aws_organizations_account.this[env].id}:role/${var.project}-${env}-ci-${suffix}"
+    ]
+  ])
+
   # 例外は名前だけでなく security のアカウントの ID で限る（security-tooling/ADR-0201 決定2）。
   detection_exception = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::${aws_organizations_account.this["security"].id}:role/${var.project}-security-ci-apply" } }
 
@@ -492,6 +500,31 @@ locals {
         Resource = "*"
       }]
     }
+    deny-unused-regions = {
+      description = "使うリージョンの外への要求を拒む。global のサービスと、メンバーの workload の CI の plan・apply の role は外す。"
+      statements = [{
+        Sid    = "DenyUnusedRegions"
+        Effect = "Deny"
+        # AWS の例の SCP（aws-samples/service-control-policy-examples の Region-controls）が、要求のリージョンで拒まない Action。
+        NotAction = [
+          "a4b:*", "acm:*", "aws-marketplace-management:*", "aws-marketplace:*", "aws-portal:*", "budgets:*", "ce:*",
+          "chime:*", "cloudfront:*", "config:*", "cur:*", "directconnect:*", "ec2:DescribeRegions",
+          "ec2:DescribeTransitGateways", "ec2:DescribeVpnGateways", "fms:*", "globalaccelerator:*", "health:*", "iam:*",
+          "importexport:*", "kms:*", "mobileanalytics:*", "networkmanager:*", "organizations:*", "pricing:*", "route53:*",
+          "route53domains:*", "route53-recovery-cluster:*", "route53-recovery-control-config:*",
+          "route53-recovery-readiness:*", "s3:GetAccountPublic*", "s3:ListAllMyBuckets", "s3:ListMultiRegionAccessPoints",
+          "s3:PutAccountPublic*", "shield:*", "sts:*", "support:*", "trustedadvisor:*", "waf-regional:*", "waf:*",
+          "wafv2:*", "wellarchitected:*",
+        ]
+        Resource = "*"
+        # AWS の例の条件に、sts:AssumeRoot の特権のセッションを外す条件を足す（organization-baseline/ADR-0101 決定8）。
+        Condition = {
+          StringNotEquals = { "aws:RequestedRegion" = sort(var.used_regions) }
+          ArnNotLike      = { "aws:PrincipalArn" = local.unused_region_exception_patterns }
+          Null            = { "aws:AssumedRoot" = "true" }
+        }
+      }]
+    }
     deny-root-user = {
       description = "メンバーの root の要求を拒む。sts:AssumeRoot の特権のセッションは外す。"
       statements = [{
@@ -643,6 +676,7 @@ locals {
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
       "deny-detection-stop",
+      "deny-unused-regions",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
