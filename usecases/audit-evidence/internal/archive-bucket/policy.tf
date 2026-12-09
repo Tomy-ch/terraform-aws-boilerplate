@@ -197,4 +197,6 @@ resource "aws_s3_bucket_policy" "this" {
 
 module "default_regions" {
   source = "../../../../modules/default-regions"
+
+  home_region = data.aws_region.current.region
 }

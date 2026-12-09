@@ -30,3 +30,9 @@
 | --- | --- | --- |
 | [0301](0301-no-organization-config-rules.md) | AWS Config の組織のルールと conformance pack を配らない | Accepted |
 | [0302](0302-organization-config-aggregator.md) | AWS Config の組織の aggregator を、provider の region に1つ置き、すべてのリージョンを集める | Accepted |
+
+### 04 検知の有効化
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0401](0401-inspector-scan-types-by-organizations-policy.md) | Inspector の scan type の有効・無効を Organizations の policy で配り、scan の設定と finding を委任管理者に残す | Accepted |

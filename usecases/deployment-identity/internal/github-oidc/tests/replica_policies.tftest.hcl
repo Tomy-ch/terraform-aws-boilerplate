@@ -228,6 +228,13 @@ run "replica_policies_in_sandbox" {
         },
         { Sid = "ManageImageReplicaKeyAlias", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itir*-sandbox-ecr", "arn:aws:kms:ap-northeast-1:111111111111:key/*"] },
         { Sid = "ListKeyGrants", Effect = "Allow", Action = "kms:ListGrants", Resource = "arn:aws:kms:ap-northeast-1:111111111111:key/*" },
+        {
+          Sid       = "RetireImageReplicaKeyGrants"
+          Effect    = "Allow"
+          Action    = "kms:RetireGrant"
+          Resource  = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+          Condition = { StringEquals = { "kms:ViaService" = "ecr.ap-northeast-1.amazonaws.com" } }
+        },
       ]
     }
     error_message = "検証の role の image-registry の頁が、決定23 の image-registry の項の文とちょうど同じではありません。"
@@ -817,8 +824,9 @@ run "image_registry_prefix_follows_input" {
       ReadImageReplicaRoles           = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
       ManageImageReplicaKeyAlias      = ["arn:aws:kms:ap-northeast-1:111111111111:alias/zzimagez*-sandbox-ecr", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]
       ListKeyGrants                   = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+      RetireImageReplicaKeyGrants     = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
     }
-    error_message = "接頭辞の入力を変えたとき、image-registry の頁の7文の Resource が、入力の接頭辞の複製の名前（と、region の repository の一覧・region の鍵）とちょうど同じではありません。"
+    error_message = "接頭辞の入力を変えたとき、image-registry の頁の8文の Resource が、入力の接頭辞の複製の名前（と、region の repository の一覧・region の鍵）とちょうど同じではありません。"
   }
 
   assert {
@@ -863,6 +871,17 @@ run "ops_notification_follows_inputs" {
   override_data {
     target = data.aws_region.current
     values = { region = "us-east-1" }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "RetireImageReplicaKeyGrants"] == [{
+      Sid       = "RetireImageReplicaKeyGrants"
+      Effect    = "Allow"
+      Action    = "kms:RetireGrant"
+      Resource  = "arn:aws:kms:us-east-1:111111111111:key/*"
+      Condition = { StringEquals = { "kms:ViaService" = "ecr.us-east-1.amazonaws.com" } }
+    }]
+    error_message = "provider のリージョンを変えたとき、grant の廃止の文の鍵と、条件の ECR のリージョンが、provider のリージョンに揃っていません。"
   }
 
   assert {

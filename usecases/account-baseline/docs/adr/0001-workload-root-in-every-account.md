@@ -19,7 +19,7 @@ AWS SRA は、Config と Access Analyzer をアカウントの onboarding と ba
 2. 持つのは、アカウントかリージョンに1つしか置けない安全側の設定だけとする。
    - アカウントに1つ: S3 Public Access Block（4項目）、セキュリティの代替の連絡先、IAM の password policy
    - リージョンごと: EBS の既定の暗号化、外部アクセスの analyzer（type `ACCOUNT`）、AWS Config の記録、VPC Block Public Access（`block-bidirectional`）、SSM document の公開共有の `Disable`、SSM Automation のログの出力先の `CloudWatch`、EMR の block public access（22 だけを許す）
-3. 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知）は持たない。持ち主は `security-tooling` である。
+3. 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知）は持たない。検知の設定・finding・通知の持ち主は `security-tooling` である。検知の有効・無効をアカウントとリージョンへ配る Organizations の policy は `organization-baseline` が持ち、その中身は `security-tooling` が決める。
 4. env による違いは `env` の token から導き、機能のフラグを入力に置かない（repository-wide/ADR-0204 (no-generic-escape-hatch)）。
    - `sandbox`: AWS Config を置かない（account-baseline/ADR-0102 (config-recorder-except-sandbox)）
    - `admin`: IAM の password policy を置かない。管理アカウントの password policy は `organization-baseline` の break-glass が持つ
