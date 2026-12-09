@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
@@ -183,7 +184,7 @@ func localEnv(environ []string, profile string, extra ...string) []string {
 	env := make([]string, 0, len(environ)+4+len(extra))
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if !unset(name) {
+		if !awsenv.Unset(name) {
 			env = append(env, kv)
 		}
 	}

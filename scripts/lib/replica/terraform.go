@@ -23,6 +23,10 @@ const (
 	FixtureData = "replica"
 )
 
+// ReplicaFixture は、検証の driver が複製を作る fixture の directory の名前（usecases/<usecase>/tests/integration/ の下。
+// ADR-0102 決定12 の検証の fixture の置き場）。
+const ReplicaFixture = "replica"
+
 // ErrTerraform は、terraform を起動できないか、0 でない終了で終えたことを表します。
 var ErrTerraform = xerrors.New("❌ terraform が失敗しました")
 

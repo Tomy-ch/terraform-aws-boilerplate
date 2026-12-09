@@ -67,13 +67,16 @@ func hostAWS(bin string) awsFunc {
 	}
 }
 
-// client は、aws に --output json と --region を付けて起動する。読み取りの操作（get-・list-・describe-）は
-// どれも起動してよく、書き込みの操作は writes に在るものだけを起動する（ADR-0702 決定26・27）。
+// client は、aws に --output json と --region を付けて起動する。読み取りの操作（isRead）はどれも起動してよく、
+// 書き込みの操作は writes に在るものだけを起動する（ADR-0702 決定26・27）。
 type client struct {
 	aws    awsFunc
 	region string
 	writes []string
-	notify notifier
+	// namedReads は、isRead に渡す、この client の閉じた一覧。Service Authorization Reference の access level が Read か List の
+	// 操作に限る。
+	namedReads []string
+	notify     notifier
 	// profile は、空でなければ make が渡した AWS_PROFILE の代わりに使う profile（--profile）。
 	profile string
 }
@@ -87,14 +90,21 @@ func op(args []string) string {
 	return args[0] + " " + args[1]
 }
 
-func isRead(args []string) bool {
-	return len(args) >= 2 && slices.ContainsFunc(readOnlyPrefixes, func(p string) bool { return strings.HasPrefix(args[1], p) })
+// isRead は、args が読み取りの操作か。動詞が get-・list-・describe- で始まるか、named が "<service> <operation>" の完全一致で
+// 名指しした操作を読み取りとする。
+func isRead(named, args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+
+	return slices.ContainsFunc(readOnlyPrefixes, func(p string) bool { return strings.HasPrefix(args[1], p) }) ||
+		slices.Contains(named, op(args))
 }
 
 // call は、許された操作だけを起動する。region が空でなければ、client の region の代わりに使う
 // （us-east-1 に固定されたサービスのため）。
 func (c *client) call(region string, args ...string) (awsResult, error) {
-	if !isRead(args) && !slices.Contains(c.writes, op(args)) {
+	if !isRead(c.namedReads, args) && !slices.Contains(c.writes, op(args)) {
 		return awsResult{}, xerrors.Wrap(errNotAllowed, "aws "+op(args))
 	}
 
@@ -126,7 +136,7 @@ func (c *client) read(v any, args ...string) error {
 }
 
 func (c *client) readIn(region string, v any, args ...string) error {
-	if !isRead(args) {
+	if !isRead(c.namedReads, args) {
 		return xerrors.Wrap(errNotAllowed, "aws "+op(args))
 	}
 
@@ -173,7 +183,7 @@ func (c *client) write(args ...string) error {
 
 // writeIn は write と同じだが、region が空でなければ client の region の代わりに使う。
 func (c *client) writeIn(region string, args ...string) error {
-	if isRead(args) {
+	if isRead(c.namedReads, args) {
 		return xerrors.Wrap(errNotAllowed, "aws "+op(args))
 	}
 
@@ -185,7 +195,7 @@ func (c *client) writeIn(region string, args ...string) error {
 // writeSecret は write と同じだが、secret を引数に載せず、所有者だけが読める一時ファイルの JSON として
 // --cli-input-json で渡す（ADR-0702 決定27）。一時ファイルは起動の後に消す。
 func (c *client) writeSecret(secret map[string]any, args ...string) error {
-	if isRead(args) {
+	if isRead(c.namedReads, args) {
 		return xerrors.Wrap(errNotAllowed, "aws "+op(args))
 	}
 

@@ -58,7 +58,7 @@ endpoint の集合、機能ごとの Security Group の分け方、endpoint poli
 ## 検証方法
 
 - `tests/contract.tftest.hcl`・`tests/validation.tftest.hcl`・`tests/composition.tftest.hcl` と、`internal/` の2つの module のテスト。
-- 決定6 の条件は、実環境の観測で確かめる。どの mock のテストも見ない。
+- 決定6 の条件は、実環境の観測で確かめる。どの mock のテストも見ない。1つ目の条件は、sandbox の実環境テスト（`terraform-test-sandbox.yaml` の job `test-sandbox-private-aws-access`）が見る。2つ目と3つ目の条件は、まだどの検査も見ない。VPC に workload を置く最初の消費者のユースケースを足す変更で確かめる。
 
 ## 影響
 

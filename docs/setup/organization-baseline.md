@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` だけである
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` と `deny-unused-regions` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` と `deny-unused-regions` である
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -234,6 +234,8 @@ CloudTrail・AWS Config・IAM Access Analyzer の分はセキュリティのサ�
 
 指定の変更が昇格した後に、`make setup-organization-baseline-delegated-admin-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（サービスの主体のそれぞれで、委任管理者が security のアカウントだけである）。
 
+Amazon Inspector を Organizations の policy で配る変更の前に、`make setup-organization-baseline-inspector-preflight-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く。`inspector2.amazonaws.com` の信頼アクセスが有効で、委任管理者が Organizations でも、宣言のリージョンのそれぞれの Inspector でも security のアカウントだけで、管理アカウントに `AWSServiceRoleForAmazonInspector2` が在ることを確かめる。組織の resource-based policy の有無と、Root での `INSPECTOR_POLICY` の状態は、判定せずに出す。
+
 ### 3.10 break-glass の CLI の経路を試す <!-- v1.0.0 で削除: #141 -->
 
 break-glass の user の `aws login` のセッションから、break-glass の role を AWS CLI で引き受けられるかを確かめる（[ADR-0301](../adr/0301-least-privilege-policy.md) 決定19 の `aws login` の期間）。group の `aws login` の権限を足す変更が昇格した後に1回行い、結果を Pull Request か issue に記録する。この試験は break-glass の使用であり、3.6 の毎月の試験を兼ねてよい。 <!-- v1.0.0 で削除: #141 -->
@@ -261,6 +263,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 - 手元の端末の日常の profile は `<project>-read-only` の permission set で作る
 - `<project>-organization-admin` は日常の profile にしない。要る作業のときだけ AWS access portal から入り、終えたらサインアウトする
 - `<project>-terraform-plan` の profile を日常の端末に置かない。plan と apply の全文を読むときだけ、下の「plan と apply の全文を読む」の一時の profile を置き、読み終えたら消す
+- 管理アカウントの root を日常に使わない。`make aws-login` の profile（`tabp-bootstrap`）と、それを既定に使う段2-4 の入口（`make init-admin-identity`・`make plan-admin-identity`）は bootstrap にだけ使う。日常に plan を読むときは、CI の plan の全文を下の「plan と apply の全文を読む」で読む
 
 日常の profile は次で作る。値は AWS access portal の設定（「設定」の「AWS access portal URL」と、Identity Center の region）から取る。
 

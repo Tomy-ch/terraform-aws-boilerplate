@@ -23,6 +23,9 @@
 //	service-access         3.9: サービスの信頼アクセスを有効にする
 //	service-access-check   3.9 の確認
 //	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
+//	inspector-preflight-check 3.9: Inspector を Organizations の policy で配る前提。資格情報が組織の管理アカウントのもので、信頼アクセスが有効で、委任管理者が
+//	                       Organizations でも、宣言のリージョンのそれぞれの Inspector でも宣言の委任先のアカウントだけで、管理アカウントに
+//	                       service-linked role が在る。組織の resource-based policy の有無と INSPECTOR_POLICY の状態は判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
 //	ram-sharing-check      3.11 の確認
 //	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）
@@ -201,10 +204,12 @@ type options struct {
 }
 
 // entry は、1つの入口。writes はその入口が起動してよい書き込みの操作（"<service> <operation>"）で、確認は空。
+// namedReads は、その入口が名指しした、動詞が get-・list-・describe- でない読み取りの操作（ADR-0702 決定26）。
 // usecase は、その入口が organization-baseline の Terraform を読むか。terraform は、その入口がほかのユースケースの
 // Terraform を -usecase から自分で読むか（run は読まない）。
 type entry struct {
 	writes            []string
+	namedReads        []string
 	usecase           bool
 	terraform         bool
 	needsEnv          bool
@@ -308,6 +313,12 @@ var entries = map[string]entry{
 		usecase: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkDelegatedAdmin(o, c, t.out)
+		},
+	},
+	"inspector-preflight-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkInspectorPreflight(o, c, t.out)
 		},
 	},
 	"organization-check": {
@@ -751,6 +762,25 @@ func parseArgs(args []string) (options, entry, error) {
 	return o, e, nil
 }
 
+// newClients は、入口の書き込みの一覧と名指しの読み取りを、make が渡した profile の client にだけ与える。-org-profile の
+// client（o.orgAWS）と -deny-profiles の client（o.denyAWS）には与えない。
+func newClients(e entry, o *options, aws awsFunc, profile string) (*client, error) {
+	if e.needsOrgProfile {
+		o.orgAWS = &client{aws: aws, region: o.region, profile: o.orgProfile}
+	}
+
+	if e.needsDenyProfiles {
+		deny, err := denyClients(aws, o.region, profile, o.denyProfiles)
+		if err != nil {
+			return nil, err
+		}
+
+		o.denyAWS = deny
+	}
+
+	return &client{aws: aws, region: o.region, writes: e.writes, namedReads: e.namedReads}, nil
+}
+
 func run(args []string, out io.Writer, d deps) error {
 	o, e, err := parseArgs(args)
 	if err != nil {
@@ -762,6 +792,14 @@ func run(args []string, out io.Writer, d deps) error {
 		return err
 	}
 
+	return runEntry(e, o, profile, out, d)
+}
+
+// runEntry は、入口 e を走らせる。主の client は make が渡した AWS_PROFILE を引き継ぎ、profile はその名前（前提の確認の表示と、
+// -deny-profiles との重なりの検査に使う）。
+func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
+	var err error
+
 	o.readFile, o.getenv, o.gh, o.now, o.sleep = d.readFile, d.getenv, d.gh, d.now, d.sleep
 
 	var org organization
@@ -772,15 +810,9 @@ func run(args []string, out io.Writer, d deps) error {
 		}
 	}
 
-	c := &client{aws: d.aws, region: o.region, writes: e.writes}
-	if e.needsOrgProfile {
-		o.orgAWS = &client{aws: d.aws, region: o.region, profile: o.orgProfile}
-	}
-
-	if e.needsDenyProfiles {
-		if o.denyAWS, err = denyClients(d.aws, o.region, profile, o.denyProfiles); err != nil {
-			return err
-		}
+	c, err := newClients(e, &o, d.aws, profile)
+	if err != nil {
+		return err
 	}
 
 	t := newTerminal(d.stdin, out, d.isTTY)
