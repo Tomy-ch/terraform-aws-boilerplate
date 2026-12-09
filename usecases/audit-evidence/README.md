@@ -128,6 +128,7 @@ mock では検出できない故障モードと、それを見るもの:
 - sandbox で `force_destroy` が GOVERNANCE の object を消せること（destroy する主体が `s3:BypassGovernanceRetention` を要る） —— 複製の destroy が、trail の配信した保持の中の版を残した保管庫を消せること（Integration）
 - サーバーアクセスログが Log Group に届くこと —— 複製は、Log Group・配送元・配送先・配送の作成が通ることだけを見る（Integration）。届くことは、どこも見ない
 - request metrics が出て、alarm が OK になること —— 複製は見ない。log-archive で人が同じ入口で
+- detector が作り直されて ID が変わったとき、そのリージョンの GuardDuty の書き出しが止まること（`aws:SourceArn` を detector の ARN の完全一致で限る代償）—— どこも見ない。security の側の書き出しの設定の状態を人が読んで知り、`writers.guardduty.detectors` を直して log-archive へ当てる
 - GuardDuty が、Object Lock の既定の保持を持つ保管庫へ、folder を先に作らずに書けること —— どこも見ない。GuardDuty User Guide は Object Lock に触れず、書き出しの前に `AWSLogs/<account>/GuardDuty/<Region>` の folder を作ると書くが、保管庫はサービスでない主体の書き込みを拒む。Config は Object Lock の既定の保持を持つ Bucket へ配信できなかった（[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)）
 
 ## 保証しないもの
@@ -145,6 +146,7 @@ mock では検出できない故障モードと、それを見るもの:
 - replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、複製の遅れの分だけ現行の版が保持の切れる前に delete marker で隠れる。版は消えない
 - `FAILED` の版が自動で保管庫へ届くこと。人が Batch Replication の job を作るまで受けの Bucket に残る。job は完了の report を保存しない
 - Batch Replication の role が保管庫の inventory の設定を書けないこと。`protect-log-vault` は inventory の文でその role を例外にし、その role の IAM の権限と boundary が拒む
+- `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。値は env の root が持ち、どのテストも突き合わせない
 - GuardDuty の finding が保管庫に書かれること。書けることは確かめていない（上の故障モード）。書けたかは、security の側の書き出しの設定の状態と、保管庫の object を人が読んで知る
 - 書き手が配信を始める前の静かさ。apply の後、組織の trail か Config が最初に書き込むまで、配信の途絶の alarm は ALARM のままである（遷移で1回通知する）
 - 別のアカウントから alias の ARN で呼んだ `DescribeKey` に `kms:RequestAlias` が載り、Key Policy の文に当たること。どのテストも見ない。管理アカウントからの分は、人が書き手の前に `make setup-audit-evidence-describe-key-check` で確かめる
