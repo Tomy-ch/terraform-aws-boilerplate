@@ -25,7 +25,7 @@
 
 | ID | タイトル | Status |
 | --- | --- | --- |
-| [0201](0201-archive-key-cross-account-services.md) | 証跡の鍵をこのユースケースが持ち、鍵の外のアカウントの trail と Config に型付きで暗号化を許す | Accepted |
+| [0201](0201-archive-key-cross-account-services.md) | 証跡の鍵をこのユースケースが持ち、鍵の外のアカウントの trail と Config と GuardDuty に型付きで暗号化を許す | Accepted |
 
 ### 03 監視
 

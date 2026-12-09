@@ -191,6 +191,7 @@
         "usecases/**",
         "modules/**",
         "env/**",
+        "scripts/replica-test/expected/**",
         "**/.terraform.lock.hcl",
         "providers/**",
         ".tflint.hcl",

@@ -14,7 +14,7 @@ variable "name" {
 }
 
 variable "users" {
-  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。permission_sets は IAM Identity Center の permission set の名前と、IAM Identity Center の region と、S3 の object の接頭辞で、鍵のアカウントのその permission set の role に、接頭辞の下の object の S3 を経た復号だけを許す。合わせて1件以上。 services.sqs は、この鍵で暗号化した SQS の標準の queue へ書く AWS のサービス。senders が events の queue は、EventBridge に、このアカウントの要求に限って復号と鍵の生成を許す。rules に default の event bus の rule の名前を渡すと、その rule と queue の ARN を要求元（aws:SourceArn）に名指す文を足す。rule の実在と、rule が queue を dead-letter queue に持つことは確かめない。permission_sets[*] は、object_prefixes を1件以上渡すか、sqs を true にする（両方でもよい）。sqs を true にすると、その permission set の role に、SQS を経た復号だけを許す。SQS は暗号化コンテキストを文書にしていないので、この文は queue では限らない（鍵で暗号化したすべての queue の message に及ぶ）。"
+  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。services.guardduty は鍵で暗号化して finding を export する GuardDuty の detector の ARN。trail と Config のアカウントと detector は鍵の外のアカウントでもよい。permission_sets は IAM Identity Center の permission set の名前と、IAM Identity Center の region と、S3 の object の接頭辞で、鍵のアカウントのその permission set の role に、接頭辞の下の object の S3 を経た復号だけを許す。合わせて1件以上。 services.sqs は、この鍵で暗号化した SQS の標準の queue へ書く AWS のサービス。senders が events の queue は、EventBridge に、このアカウントの要求に限って復号と鍵の生成を許す。rules に default の event bus の rule の名前を渡すと、その rule と queue の ARN を要求元（aws:SourceArn）に名指す文を足す。rule の実在と、rule が queue を dead-letter queue に持つことは確かめない。permission_sets[*] は、object_prefixes を1件以上渡すか、sqs を true にする（両方でもよい）。sqs を true にすると、その permission set の role に、SQS を経た復号だけを許す。SQS は暗号化コンテキストを文書にしていないので、この文は queue では限らない（鍵で暗号化したすべての queue の message に及ぶ）。"
   type = object({
     roles = optional(list(object({
       arn             = string
@@ -33,6 +33,7 @@ variable "users" {
       })), [])
       cloudtrail = optional(list(string), [])
       config     = optional(list(string), [])
+      guardduty  = optional(list(string), [])
       sqs = optional(list(object({
         queue   = string
         senders = set(string)
@@ -50,8 +51,8 @@ variable "users" {
 
   # 誰も暗号操作できない鍵は作る意味が無い。管理の委任は暗号操作を含まない。
   validation {
-    condition     = length(var.users.roles) + length(var.users.services.logs) + length(var.users.services.sns) + length(var.users.services.cloudtrail) + length(var.users.services.config) + length(var.users.services.sqs) + length(var.users.permission_sets) > 0
-    error_message = "users に roles・services.logs・services.sns・services.cloudtrail・services.config・services.sqs・permission_sets のいずれかを1件以上渡してください。"
+    condition     = length(var.users.roles) + length(var.users.services.logs) + length(var.users.services.sns) + length(var.users.services.cloudtrail) + length(var.users.services.config) + length(var.users.services.guardduty) + length(var.users.services.sqs) + length(var.users.permission_sets) > 0
+    error_message = "users に roles・services.logs・services.sns・services.cloudtrail・services.config・services.guardduty・services.sqs・permission_sets のいずれかを1件以上渡してください。"
   }
 
   validation {
@@ -184,6 +185,17 @@ variable "users" {
   validation {
     condition     = length(distinct(var.users.services.config)) == length(var.users.services.config)
     error_message = "users.services.config に同じアカウントを重ねないでください。"
+  }
+
+  # detector の ID の長さは GuardDuty API Reference「GetDetector」の DetectorId の制約。
+  validation {
+    condition     = alltrue([for a in var.users.services.guardduty : can(regex("^arn:aws[a-z-]*:guardduty:[a-z0-9-]+:[0-9]{12}:detector/[A-Za-z0-9]{1,300}$", a))])
+    error_message = "users.services.guardduty は GuardDuty の detector の ARN（arn:<partition>:guardduty:<region>:<account>:detector/<detector の ID>）にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct(var.users.services.guardduty)) == length(var.users.services.guardduty)
+    error_message = "users.services.guardduty に同じ detector を重ねないでください。"
   }
 
   # 名前と region は Key Policy の ArnLike の pattern に置かれるので、* と ? と IAM の policy 変数の文字を閉じる。

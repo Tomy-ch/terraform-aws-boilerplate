@@ -143,6 +143,46 @@ run "key_policy_wiring" {
   }
 }
 
+run "guardduty_key_policy_wiring" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "us-east-1" = "bbbb", "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.archive_key.key_policy).Statement : s.Condition.StringEquals if s.Sid == "GuardDutyEncrypt"] == [{
+      "aws:SourceAccount" = ["444444444444"]
+      "aws:SourceArn" = [
+        "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa",
+        "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb",
+      ]
+    }]
+    error_message = "証跡の鍵の GuardDuty の文が、writers.guardduty のアカウントとリージョンごとの detector から組んだ ARN を要求元にしていません。"
+  }
+}
+
+run "guardduty_absent" {
+  command = plan
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "GuardDutyEncrypt"]) == 0
+    error_message = "writers.guardduty を渡さないのに、証跡の鍵に GuardDuty の文が出ています。"
+  }
+}
+
 run "describe_key_wiring" {
   command = plan
 
