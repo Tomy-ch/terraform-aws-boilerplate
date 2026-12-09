@@ -1,0 +1,39 @@
+{
+  "usecase": "private-aws-access",
+  "name_prefix": "itpa",
+  "project_max_length": 16,
+  "fixture_vars": [],
+  "kinds": {
+    "vpc": { "id_outputs": ["vpc_id"], "delete": "none" },
+    "subnet": { "id_outputs": ["subnet_a_id", "subnet_c_id", "subnet_spare_id"], "delete": "none" },
+    "route-table": { "id_outputs": ["route_table_id", "route_table_spare_id"], "delete": "none" },
+    "security-group": {
+      "id_outputs": [
+        "consumer_app_security_group_id",
+        "consumer_batch_security_group_id",
+        "endpoint_image_pull_security_group_id",
+        "endpoint_log_write_security_group_id",
+        "endpoint_secret_read_security_group_id"
+      ],
+      "delete": "none"
+    },
+    "vpc-endpoint": { "count": 5, "delete": "none" },
+    "sns-topic": {
+      "names": [{ "name": "sandbox-vpce-notify", "output": "notify_topic_name" }],
+      "delete": "none"
+    },
+    "metric-alarm": {
+      "names_output": "alarm_names",
+      "names": [
+        { "name": "sandbox-vpce-ecr-api-packets-dropped" },
+        { "name": "sandbox-vpce-ecr-dkr-packets-dropped" },
+        { "name": "sandbox-vpce-logs-packets-dropped" },
+        { "name": "sandbox-vpce-secretsmanager-packets-dropped" }
+      ],
+      "delete": "none"
+    }
+  },
+  "residue": [],
+  "probes": ["endpoints", "policy", "alarm", "deny", "oob-inject", "oob-plan", "oob-restore", "oob-verify"],
+  "destroy": ["clean"]
+}

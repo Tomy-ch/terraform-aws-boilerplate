@@ -22,6 +22,7 @@ decl := {
 		"audit-evidence": {"prefix": "itae", "integration_policies": audit_page_addresses},
 		"private-aws-access": {"prefix": "itpa", "integration_policies": access_page_addresses},
 		"account-baseline": {"prefix": "itab"},
+		"image-registry": {"prefix": "itir", "integration_policies": [page_addresses[4]]},
 	},
 }
 
@@ -33,6 +34,7 @@ page_addresses := [
 	"module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
 	"module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
 	"module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]",
+	"module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]",
 ]
 
 audit_page_addresses := array.slice(page_addresses, 0, 2)
@@ -103,6 +105,8 @@ alarm_denial := {"Sid": "DenyResidentAlarms", "Effect": "Deny", "Action": "*", "
 
 trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudtrail:*:111111111111:trail/tabp-*"}
 
+ecr_denial := {"Sid": "DenyResidentRepositories", "Effect": "Deny", "NotAction": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:*:111111111111:repository/tabp-*"}
+
 topic_denial := {"Sid": "DenyResidentTopics", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sns:*:111111111111:tabp-*"}
 
 ec2_denial := {
@@ -113,7 +117,7 @@ ec2_denial := {
 	"Condition": {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}},
 }
 
-valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial]
+valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial]
 
 # audit-evidence の複製の頁（usecases/deployment-identity/internal/github-oidc/tests/replica_policies.tftest.hcl と同じ文）。
 vault := "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"
@@ -146,9 +150,13 @@ page_1 := [
 	{"Sid": "WriteAuditReplicaRoles", "Effect": "Allow", "Action": ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"], "Resource": audit_roles, "Condition": {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}},
 	{"Sid": "ReadAuditReplicaRoles", "Effect": "Allow", "Action": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], "Resource": audit_roles},
 	{"Sid": "PassAuditReplicaReplicationRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": audit_roles[0], "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},
+	{"Sid": "ManageAuditReplicaTrail", "Effect": "Allow", "Action": ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"},
+	{"Sid": "CloudtrailDescribeTrails", "Effect": "Allow", "Action": "cloudtrail:DescribeTrails", "Resource": "*"},
 ]
 
 request_tags := {"StringLike": {"aws:RequestTag/tabp:run": "itae*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "audit-evidence"}}
+
+delivery_tag_condition := object.union(request_tags, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})
 
 resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}
 
@@ -159,9 +167,9 @@ page_2 := array.concat(
 		{"Sid": "PutAuditReplicaDeliveryDestination", "Effect": "Allow", "Action": "logs:PutDeliveryDestination", "Resource": destination, "Condition": {"ArnLike": {"logs:DeliveryDestinationResourceArn": log_group}}},
 		{"Sid": "ManageAuditReplicaDeliveryEnds", "Effect": "Allow", "Action": ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource", "logs:TagResource"], "Resource": array.concat(sources, [destination])},
 		{"Sid": "CreateAuditReplicaDeliveries", "Effect": "Allow", "Action": "logs:CreateDelivery", "Resource": deliveries, "Condition": request_tags},
+		{"Sid": "TagAuditReplicaDeliveries", "Effect": "Allow", "Action": "logs:TagResource", "Resource": "arn:aws:logs:ap-northeast-1:111111111111:delivery:*", "Condition": delivery_tag_condition},
 		{"Sid": "ManageAuditReplicaDeliveries", "Effect": "Allow", "Action": ["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"], "Resource": deliveries, "Condition": resource_tags},
 		{"Sid": "ManageAuditReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], "Resource": ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]},
-		{"Sid": "ManageAuditReplicaTrail", "Effect": "Allow", "Action": ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"},
 		{"Sid": "LogsPutResourcePolicy", "Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 		{"Sid": "LogsDeleteResourcePolicy", "Effect": "Allow", "Action": "logs:DeleteResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 		{"Sid": "LogsDescribeDeliverySources", "Effect": "Allow", "Action": "logs:DescribeDeliverySources", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
@@ -169,7 +177,7 @@ page_2 := array.concat(
 		{"Sid": "CloudwatchDescribeAlarms", "Effect": "Allow", "Action": "cloudwatch:DescribeAlarms", "Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*"},
 	],
 	[{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
-		some i, a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]
+		some i, a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies"]
 	],
 )
 
@@ -253,7 +261,49 @@ access_page_2 := array.concat(
 	],
 )
 
-page_names := ["tabp-sandbox-ci-integration-audit-evidence", "tabp-sandbox-ci-integration-audit-evidence-2", "tabp-sandbox-ci-integration-private-aws-access", "tabp-sandbox-ci-integration-private-aws-access-2"]
+
+registry_repositories := "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*"
+
+registry_listing := "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
+
+registry_roles := "arn:aws:iam::111111111111:role/itir*-sandbox-ecr-publish-*"
+
+manage_repositories := {
+	"Sid": "ManageImageReplicaRepositories",
+	"Effect": "Allow",
+	"Action": [
+		"ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
+		"ecr:ListTagsForResource", "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+	],
+	"Resource": registry_repositories,
+}
+
+list_repositories := {"Sid": "ListRepositories", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": registry_listing}
+
+probe_repositories := {"Sid": "ProbeImageReplicaRepositoryDeny", "Effect": "Allow", "Action": ["ecr:BatchDeleteImage", "ecr:PutImage"], "Resource": registry_repositories}
+
+write_registry_roles := {
+	"Sid": "WriteImageReplicaRoles",
+	"Effect": "Allow",
+	"Action": ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"],
+	"Resource": registry_roles,
+	"Condition": {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}},
+}
+
+read_registry_roles := {
+	"Sid": "ReadImageReplicaRoles",
+	"Effect": "Allow",
+	"Action": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"],
+	"Resource": registry_roles,
+}
+
+registry_alias := {"Sid": "ManageImageReplicaKeyAlias", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itir*-sandbox-ecr", replica_key]}
+
+list_grants := {"Sid": "ListKeyGrants", "Effect": "Allow", "Action": "kms:ListGrants", "Resource": replica_key}
+
+page_3 := [manage_repositories, list_repositories, probe_repositories, write_registry_roles, read_registry_roles, registry_alias, list_grants]
+
+page_names := ["tabp-sandbox-ci-integration-audit-evidence", "tabp-sandbox-ci-integration-audit-evidence-2", "tabp-sandbox-ci-integration-private-aws-access", "tabp-sandbox-ci-integration-private-aws-access-2", "tabp-sandbox-ci-integration-image-registry"]
 
 page_arns := [sprintf("arn:aws:iam::111111111111:policy/%s", [n]) | some n in page_names]
 
@@ -268,7 +318,16 @@ integration_name := "tabp-sandbox-ci-integration"
 # private-aws-access の2枚と、その付与。audit-evidence の頁を差し替えるテストにも、参照の形のまま添える。
 access_part := [page(2, access_page_1), page(3, access_page_2), attachment(2, integration_name), attachment(3, integration_name)]
 
-pages_and_attachments := array.concat([page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)], access_part)
+# image-registry の1枚と、その付与。
+registry_part(statements) := [page(4, statements), attachment(4, integration_name)]
+
+pages_with_registry(statements) := array.concat([page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)], array.concat(access_part, registry_part(statements)))
+
+pages_and_attachments := pages_with_registry(page_3)
+
+input_with_registry(statements) := fixture.plan(array.concat(base(valid), pages_with_registry(statements)))
+
+registry_address := page_addresses[4]
 
 blanket_denial := {"Sid": "DenyAll", "Effect": "Deny", "Action": "*", "Resource": "*"}
 
@@ -288,7 +347,12 @@ base(statements) := [role, policy(statements), boundary([blanket_denial]), plan_
 
 input_with(statements) := fixture.plan(array.concat(base(statements), pages_and_attachments))
 
-input_with_pages(extra) := fixture.plan(array.concat(base(valid), array.concat(access_part, extra)))
+input_with_pages(extra) := fixture.plan(array.concat(base(valid), array.concat(access_part, with_registry_page(extra))))
+
+with_registry_page(extra) := extra if {
+	some c in extra
+	c.address == registry_address
+} else := array.concat(extra, [page(4, page_3)])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
@@ -625,7 +689,7 @@ test_violation_statement_outside_list if {
 
 test_violation_extra_statement if {
 	every x in [
-		{"Sid": "ReadRepositories", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"},
+		{"Sid": "ListRepositories", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"},
 		{"Sid": "DescribeRegions", "Effect": "Allow", "Action": "ec2:DescribeRegions", "Resource": "*"},
 		{"Sid": "ManageLogGroups", "Effect": "Allow", "Action": "logs:DeleteLogGroup", "Resource": "arn:aws:logs:ap-northeast-1:111111111111:log-group:itsb*"},
 	] {
@@ -731,7 +795,7 @@ test_violation_region_unknown_without_plan_role_decl if {
 }
 
 test_pass_instance_in_other_region if {
-	count(messages_for(fixture.plan(array.concat([role, policy(to_region(valid, "us-east-1")), boundary([blanket_denial]), to_region(plan_policy, "us-east-1")], array.concat([page(0, to_region(page_1, "us-east-1")), page(1, to_region(page_2, "us-east-1")), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)], to_region(access_part, "us-east-1")))))) == 0
+	count(messages_for(fixture.plan(array.concat([role, policy(to_region(valid, "us-east-1")), boundary([blanket_denial]), to_region(plan_policy, "us-east-1")], array.concat([page(0, to_region(page_1, "us-east-1")), page(1, to_region(page_2, "us-east-1")), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)], array.concat(to_region(access_part, "us-east-1"), to_region(registry_part(page_3), "us-east-1"))))))) == 0
 }
 
 # 文書の region が揃ってほかの region を指しても、state の region と違えば一覧の文と違う。
@@ -776,17 +840,17 @@ set(s, patch) := object.union(object.remove(s, object.keys(patch)), patch)
 
 with_audit(c) := with_usecases(object.union(object.remove(decl.replica_usecases, ["audit-evidence"]), {"audit-evidence": c}))
 
-attachments_ok := [attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)]
+attachments_ok := [attachment(0, integration_name), attachment(1, integration_name), attachment(4, integration_name), exclusive(integration_name, page_arns)]
 
 test_violation_page_1_statement_missing if {
-	count(page_1) == 11
+	count(page_1) == 13
 	every sid in [s.Sid | some s in page_1] {
 		fixture.has(page_message("08", 0), messages_for(with_pages(array.concat([page(0, without(page_1, sid)), page(1, page_2)], attachments_ok))))
 	}
 }
 
 test_violation_page_2_statement_missing if {
-	count(page_2) == 16
+	count(page_2) == 15
 	every sid in [s.Sid | some s in page_2] {
 		fixture.has(page_message("08", 1), messages_for(with_pages(array.concat([page(0, page_1), page(1, without(page_2, sid))], attachments_ok))))
 	}
@@ -813,6 +877,16 @@ test_violation_page_statement_differs if {
 		[1, "ManageAuditReplicaDeliveries", {"Condition": {}}],
 		[1, "ManageAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "it*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		[1, "CreateAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itae*"}}}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": {}}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": request_tags}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"StringLike": {"aws:RequestTag/tabp:run": "it*"}})}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": object.remove(delivery_tag_condition, ["StringEquals"])}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
+		[1, "TagAuditReplicaDeliveries", {"Resource": deliveries}],
+		[1, "TagAuditReplicaDeliveries", {"Resource": "*"}],
+		[1, "TagAuditReplicaDeliveries", {"Resource": "arn:aws:logs:*:111111111111:delivery:*"}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(request_tags, {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
+		[0, "ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
 		[1, "PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
 		[1, "ManageAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
 	] {
@@ -831,11 +905,11 @@ test_violation_statement_moved_between_documents if {
 	fixture.has(page_message("08", 1), swapped)
 
 	moved := page_1[10]
-	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [moved])), array.concat([page(0, without(page_1, moved.Sid)), page(1, page_2)], array.concat(attachments_ok, access_part)))))
+	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [moved])), array.concat([page(0, without(page_1, moved.Sid)), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)]))))))
 	fixture.has(listed_message(moved.Sid), to_inline)
 	fixture.has(page_message("08", 0), to_inline)
 
-	to_page := messages_for(fixture.plan(array.concat(base(without(valid, "IamListRoles")), array.concat([page(0, array.concat(page_1, [list_roles])), page(1, page_2)], array.concat(attachments_ok, access_part)))))
+	to_page := messages_for(fixture.plan(array.concat(base(without(valid, "IamListRoles")), array.concat([page(0, array.concat(page_1, [list_roles])), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)]))))))
 	fixture.has(missing_message_08, to_page)
 	fixture.has(page_message("07", 0), to_page)
 }
@@ -845,9 +919,9 @@ managed_usecases := [{"usecase": "audit-evidence", "prefix": "itae", "first": 0}
 
 with_usecase_decl(u, c) := with_usecases(object.union(object.remove(decl.replica_usecases, [u]), {u: c}))
 
-reference_pages := [page(0, page_1), page(1, page_2), page(2, access_page_1), page(3, access_page_2)]
+reference_pages := [page(0, page_1), page(1, page_2), page(2, access_page_1), page(3, access_page_2), page(4, page_3)]
 
-reference_statements := [page_1, page_2, access_page_1, access_page_2]
+reference_statements := [page_1, page_2, access_page_1, access_page_2, page_3]
 
 # i 番目の頁を x に差し替えた、4枚の頁と付与の入力。
 plan_with_page(i, x) := fixture.plan(array.concat(base(valid), array.concat([y | some j, d in reference_pages; y := [d, x][to_number(j == i)]], all_attachments)))
@@ -997,7 +1071,7 @@ exclusive_message := sprintf("[PLAN-INTEG-10] 検証の role（%s）の aws_iam_
 
 # 排他の付与が無い・2つ在る・集合が欠ける・余る・空・plan で決まらない。
 test_violation_integration_exclusive_differs if {
-	two := [attachment(0, integration_name), attachment(1, integration_name)]
+	two := [attachment(0, integration_name), attachment(1, integration_name), attachment(4, integration_name)]
 	exclusive_address := sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, integration_name])
 	every extra in [
 		[],
@@ -1074,7 +1148,7 @@ test_violation_page_statement_without_effect if {
 test_violation_declared_page_without_expected_statements if {
 	third := concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence-3\"]"])
 	d := with_audit({"prefix": "itae", "integration_policies": array.concat(audit_page_addresses, [third])})
-	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.managed_pages as {"audit-evidence": 3, "private-aws-access": 2}
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.managed_pages as {"audit-evidence": 3, "image-registry": 1, "private-aws-access": 2}
 	fixture.has(usecase_message("audit-evidence"), msgs)
 	not fixture.has(usecase_message("state-backend"), msgs)
 	not fixture.has(usecase_message("audit-evidence"), messages_for(input_with(valid)))
@@ -1140,7 +1214,7 @@ test_violation_new_resident_denials if {
 		msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の Logs の名前", [policy_address])
 		fixture.has(msg, messages_for(input_with(replaced(valid, "DenyResidentLogs", x))))
 	}
-	in_page := fixture.plan(array.concat(base(without(valid, "DenyResidentTrails")), array.concat([page(0, array.concat(page_1, [trail_denial])), page(1, page_2)], array.concat(attachments_ok, access_part))))
+	in_page := fixture.plan(array.concat(base(without(valid, "DenyResidentTrails")), array.concat([page(0, array.concat(page_1, [trail_denial])), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)])))))
 	fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の trail の名前", [policy_address]), messages_for(in_page))
 }
 
@@ -1187,13 +1261,231 @@ test_violation_page_policy_unknown if {
 	fixture.has(sprintf("[PLAN-INTEG-09] %s の文書が読めないか、文を持ちません", [page_addresses[1]]), msgs)
 }
 
+# --- image-registry の複製（決定23 の image-registry の項） ---
+
+test_violation_ecr_deny_missing if {
+	only_resident_missing(messages_for(input_with(without(valid, "DenyResidentRepositories"))), "ECR")
+}
+
+test_violation_ecr_deny_shape if {
+	every x in [
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DeleteRepository"]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", null]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DescribeRepositories"]}),
+		object.union(ecr_denial, {"NotAction": "ecr:Describe*"}),
+		object.union(ecr_denial, {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
+		object.union(ecr_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
+		object.union(ecr_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/tabp-*"}),
+		object.union(ecr_denial, {"Resource": "arn:aws:ecr:*:111111111111:repository/tabp-sandbox/*"}),
+		object.union(ecr_denial, {"Resource": ["arn:aws:ecr:*:111111111111:repository/tabp-*", "arn:aws:ecr:*:111111111111:repository/other-*"]}),
+		object.union(object.remove(ecr_denial, ["Resource"]), {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
+	] {
+		msgs := messages_for(input_with(replaced(valid, "DenyResidentRepositories", x)))
+		only_resident_missing(msgs, "ECR")
+		count(msgs) == 1
+	}
+}
+
+listing_denied_message(sid) := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）が、repository の一覧（ecr:describerepositories）を拒みます", [policy_address, sid])
+
+# 一覧も拒む形は、常駐の repository の Deny の形でないこと（01）と、一覧を拒むこと（01 の別の診断）の両方で落ちる。
+test_violation_ecr_deny_covers_listing if {
+	every x in [
+		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "ecr:*"}),
+		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "*"}),
+		object.union(ecr_denial, {"NotAction": []}),
+		object.union(ecr_denial, {"NotAction": "ecr:ListTagsForResource"}),
+		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
+	] {
+		msgs := messages_for(input_with(replaced(valid, "DenyResidentRepositories", x)))
+		only_resident_missing(msgs, "ECR")
+		fixture.has(listing_denied_message("DenyResidentRepositories"), msgs)
+		count(msgs) == 2
+	}
+}
+
+test_pass_ecr_deny_case_and_array if {
+	every spared in [["ecr:DescribeRepositories"], "ECR:describeREPOSITORIES", ["ECR:DESCRIBEREPOSITORIES"]] {
+		count(messages_for(input_with(replaced(valid, "DenyResidentRepositories", object.union(ecr_denial, {"NotAction": spared}))))) == 0
+	}
+}
+
+# 常駐の repository の Deny が在っても、ほかの Deny が一覧を拒めば落とす。ECR に届く Resource（ECR の ARN、ARN の形でない
+# もの、NotResource）は、どれも拒むと読む。
+test_violation_other_deny_covers_listing if {
+	every c in [
+		["DenyResidentIam", object.union(iam_denial, {"Resource": array.concat(iam_denial.Resource, [registry_listing])})],
+		["DenyResidentIam", object.union(iam_denial, {"Resource": array.concat(iam_denial.Resource, ["arn:aws:ecr:*:111111111111:repository/itir*"])})],
+		["DenyResidentIam", object.union(iam_denial, {"Resource": array.concat(iam_denial.Resource, ["*"])})],
+		["DenyResidentIam", object.union(iam_denial, {"Resource": array.concat(iam_denial.Resource, ["arn:aws:*:ap-northeast-1:111111111111:repository/*"])})],
+		["DenyResidentIam", object.union(object.remove(iam_denial, ["Action"]), {"NotAction": "s3:*", "Resource": array.concat(iam_denial.Resource, [registry_listing])})],
+		["DenyResidentIam", object.union(object.remove(iam_denial, ["Action"]), {"NotAction": ["ecr:ListTagsForResource", null], "Resource": array.concat(iam_denial.Resource, [registry_listing])})],
+	] {
+		msgs := messages_for(input_with(replaced(valid, c[0], c[1])))
+		fixture.has(listing_denied_message(c[0]), msgs)
+	}
+	every x in [
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ECR:Describe*", "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "NotResource": "arn:aws:s3:::itsb*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "repository/tabp-*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:sqs:*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "NotAction": "ecr:DescribeRepositories", "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": registry_listing, "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
+	] {
+		msgs := messages_for(input_with(array.concat(valid, [x])))
+		fixture.has(listing_denied_message("Extra"), msgs)
+	}
+}
+
+test_pass_other_deny_spares_listing if {
+	every x in [
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:Describe*", "ecr:ListTagsForResource"], "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:ListTagsForResource", "ECR:DescribeRepositories"], "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"},
+	] {
+		count(messages_for(input_with(array.concat(valid, [x])))) == 0
+	}
+}
+
+registry_resource_message(r) := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が", [policy_address, r])
+
+test_pass_repository_listing_is_not_resident_reach if {
+	count(messages_for(input_with_registry(page_3))) == 0
+	every a in [["ecr:DescribeRepositories"], "ECR:describeREPOSITORIES", ["ECR:DESCRIBEREPOSITORIES"]] {
+		x := object.union(list_repositories, {"Action": a})
+		count(messages_for(input_with_registry(replaced(page_3, "ListRepositories", x)))) == 0
+	}
+}
+
+test_violation_repository_listing_with_extra_action if {
+	every extra in ["ecr:ListTagsForResource", "ecr:BatchGetImage", "ecr:DeleteRepository", "ecr:PutImage", "ecr:DescribeRepositories", null] {
+		x := object.union(list_repositories, {"Action": ["ecr:DescribeRepositories", extra]})
+		fixture.has(registry_resource_message(registry_listing), messages_for(input_with_registry(replaced(page_3, "ListRepositories", x))))
+	}
+}
+
+test_violation_repository_listing_other_action if {
+	every a in ["ecr:ListTagsForResource", "ecr:Describe*", []] {
+		x := object.union(list_repositories, {"Action": a})
+		fixture.has(registry_resource_message(registry_listing), messages_for(input_with_registry(replaced(page_3, "ListRepositories", x))))
+	}
+}
+
+test_violation_repository_listing_conditioned if {
+	x := object.union(list_repositories, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}})
+	fixture.has(registry_resource_message(registry_listing), messages_for(input_with_registry(replaced(page_3, "ListRepositories", x))))
+}
+
+test_violation_repository_listing_other_region if {
+	every r in ["arn:aws:ecr:us-east-1:111111111111:repository/*", "arn:aws:ecr:*:111111111111:repository/*", "arn:aws:ecr:ap-northeast-1:111111111111:*"] {
+		x := object.union(list_repositories, {"Resource": r})
+		fixture.has(registry_resource_message(r), messages_for(input_with_registry(replaced(page_3, "ListRepositories", x))))
+	}
+}
+
+test_violation_repository_listing_with_second_resource if {
+	second := "arn:aws:ecr:ap-northeast-1:111111111111:repository/tabp-sandbox/app"
+	msgs := messages_for(input_with_registry(replaced(page_3, "ListRepositories", object.union(list_repositories, {"Resource": [registry_listing, second]}))))
+	fixture.has(registry_resource_message(registry_listing), msgs)
+	fixture.has(registry_resource_message(second), msgs)
+}
+
+test_violation_repository_probe_reaches_resident if {
+	every r in [registry_listing, "arn:aws:ecr:ap-northeast-1:111111111111:repository/tabp-sandbox/*", "arn:aws:ecr:ap-northeast-1:111111111111:repository/*-sandbox/*"] {
+		x := object.union(probe_repositories, {"Resource": r})
+		fixture.has(registry_resource_message(r), messages_for(input_with_registry(replaced(page_3, "ProbeImageReplicaRepositoryDeny", x))))
+	}
+}
+
+test_violation_repository_manage_reaches_resident if {
+	x := object.union(manage_repositories, {"Resource": registry_listing})
+	fixture.has(registry_resource_message(registry_listing), messages_for(input_with_registry(replaced(page_3, "ManageImageReplicaRepositories", x))))
+}
+
+registry_page_message(n) := sprintf("[PLAN-INTEG-%s] %s: 検証の role の usecase image-registry の 1 枚目", [n, registry_address])
+
+test_violation_registry_role_write_unbounded if {
+	msgs := messages_for(input_with_registry(replaced(page_3, "WriteImageReplicaRoles", object.remove(write_registry_roles, ["Condition"]))))
+	fixture.has(registry_page_message("07"), msgs)
+	fixture.has("[PLAN-INTEG-05]", msgs)
+}
+
+# iam:CreateRole を持たない文は 05 が見ない。inline policy の書き込みを条件の無い別の文へ出す形は、頁の完全一致が落とす。
+test_violation_registry_put_role_policy_in_unconditioned_statement if {
+	moved := [
+		object.union(write_registry_roles, {"Action": ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy"]}),
+		{"Sid": "PutImageReplicaRolePolicies", "Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": registry_roles},
+	]
+	msgs := messages_for(input_with_registry(array.concat(without(page_3, "WriteImageReplicaRoles"), moved)))
+	fixture.has(registry_page_message("07"), msgs)
+	fixture.has(registry_page_message("08"), msgs)
+}
+
+test_violation_registry_page_extra_action if {
+	every pair in [
+		["ManageImageReplicaRepositories", "ecr:PutRegistryScanningConfiguration"],
+		["ManageImageReplicaRepositories", "ecr:InitiateLayerUpload"],
+		["ReadImageReplicaRoles", "iam:PassRole"],
+		["WriteImageReplicaRoles", "iam:AttachRolePolicy"],
+		["WriteImageReplicaRoles", "iam:PutRolePermissionsBoundary"],
+		["ListKeyGrants", "kms:CreateGrant"],
+		["ListKeyGrants", "kms:RetireGrant"],
+	] {
+		some s in page_3
+		s.Sid == pair[0]
+		x := object.union(s, {"Action": array.concat(lib_array(s.Action), [pair[1]])})
+		fixture.has(registry_page_message("07"), messages_for(input_with_registry(replaced(page_3, pair[0], x))))
+	}
+}
+
+lib_array(x) := x if is_array(x)
+
+lib_array(x) := [x] if is_string(x)
+
+test_violation_registry_page_statement_missing if {
+	{s.Sid | some s in page_3} == {"ManageImageReplicaRepositories", "ListRepositories", "ProbeImageReplicaRepositoryDeny", "WriteImageReplicaRoles", "ReadImageReplicaRoles", "ManageImageReplicaKeyAlias", "ListKeyGrants"}
+	count(page_3) == 7
+	every s in page_3 {
+		fixture.has(registry_page_message("08"), messages_for(input_with_registry(without(page_3, s.Sid))))
+	}
+}
+
+test_violation_registry_page_statement_moved_inline if {
+	msgs := messages_for(fixture.plan(array.concat(base(array.concat(valid, [list_grants])), pages_with_registry(without(page_3, "ListKeyGrants")))))
+	fixture.has("[PLAN-INTEG-07]", msgs)
+	fixture.has(registry_page_message("08"), msgs)
+}
+
+test_violation_registry_page_holds_deny if {
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyResidentRepositories）が在ります", [registry_address]), messages_for(input_with_registry(array.concat(page_3, [ecr_denial]))))
+	count(messages_for(input_with_registry(page_3))) == 0
+}
+
+# 常駐の repository の Deny を inline policy から頁へ移すと、頁の Deny（09）と、inline policy に Deny が無いこと（01）の両方で落ちる。
+test_violation_ecr_deny_moved_to_page if {
+	msgs := messages_for(fixture.plan(array.concat(base(without(valid, "DenyResidentRepositories")), pages_with_registry(array.concat(page_3, [ecr_denial])))))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyResidentRepositories）が在ります", [registry_address]), msgs)
+	fixture.has(resident_message("ECR"), msgs)
+}
+
+test_real_declaration_replica_usecases if {
+	u := data.policy_plan.deployment_identity.replica_usecases
+	object.keys(u) == {"state-backend", "audit-evidence", "account-baseline", "private-aws-access", "image-registry"}
+	u["image-registry"].prefix == "itir"
+	u["image-registry"].integration_policies == ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"]
+	not "cleanup_policies" in object.keys(u["image-registry"])
+}
+
 # --- private-aws-access（01 の Topic と EC2 の Deny、04 の tag で限る service、頁の 07・08） ---
 
 access_page_message(n, i) := sprintf("[PLAN-INTEG-%s] %s: 検証の role の usecase private-aws-access の %d 枚目", [n, access_page_addresses[i], i + 1])
 
-all_attachments := [attachment(0, integration_name), attachment(1, integration_name), attachment(2, integration_name), attachment(3, integration_name), exclusive(integration_name, page_arns)]
+all_attachments := [attachment(0, integration_name), attachment(1, integration_name), attachment(2, integration_name), attachment(3, integration_name), attachment(4, integration_name), exclusive(integration_name, page_arns)]
 
-access_input(first, second) := fixture.plan(array.concat(base(valid), array.concat([page(0, page_1), page(1, page_2), page(2, first), page(3, second)], all_attachments)))
+access_input(first, second) := fixture.plan(array.concat(base(valid), array.concat([page(0, page_1), page(1, page_2), page(2, first), page(3, second), page(4, page_3)], all_attachments)))
 
 by_sid(statements, sid) := s if {
 	some s in statements
@@ -1228,7 +1520,7 @@ test_violation_topic_deny if {
 		fixture.has(resident_message("topic"), msgs)
 		not fixture.has(resident_message("alarm"), msgs)
 	}
-	in_page := messages_for(fixture.plan(array.concat(base(without(valid, "DenyResidentTopics")), array.concat([page(0, page_1), page(1, page_2), page(2, access_page_1), page(3, array.concat(access_page_2, [topic_denial]))], all_attachments))))
+	in_page := messages_for(fixture.plan(array.concat(base(without(valid, "DenyResidentTopics")), array.concat([page(0, page_1), page(1, page_2), page(2, access_page_1), page(3, array.concat(access_page_2, [topic_denial])), page(4, page_3)], all_attachments))))
 	fixture.has(resident_message("topic"), in_page)
 }
 
@@ -1322,7 +1614,7 @@ test_violation_foreign_ec2_change_deny_split if {
 
 # 頁にだけ置いた Deny は数えない（外せる policy に置くと、policy を外したときに Deny も消える）。頁の側は 09 で落ちる。
 test_violation_foreign_ec2_change_deny_only_in_page if {
-	msgs := messages_for(fixture.plan(array.concat(base(without(valid, "DenyForeignEc2Change")), array.concat([page(0, page_1), page(1, page_2), page(2, array.concat(access_page_1, [ec2_denial])), page(3, access_page_2)], all_attachments))))
+	msgs := messages_for(fixture.plan(array.concat(base(without(valid, "DenyForeignEc2Change")), array.concat([page(0, page_1), page(1, page_2), page(2, array.concat(access_page_1, [ec2_denial])), page(3, access_page_2), page(4, page_3)], all_attachments))))
 	ec2_deny_only(msgs)
 	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyForeignEc2Change）", [access_page_addresses[0]]), msgs)
 }
@@ -1504,7 +1796,7 @@ not_literal := [
 test_violation_resource_of_unlisted_service if {
 	every r in [
 		"arn:aws:lambda:ap-northeast-1:111111111111:function:itpa*",
-		"arn:aws:ecr:ap-northeast-1:111111111111:repository/*",
+		"arn:aws:sqs:ap-northeast-1:111111111111:itpa*",
 		"arn:aws:e*:ap-northeast-1:111111111111:vpc/*",
 		"arn:aws:*:ap-northeast-1:111111111111:vpc/*",
 		"arn:aws:ec?:ap-northeast-1:111111111111:vpc/*",
@@ -1652,11 +1944,11 @@ test_violation_access_page_statement_moved if {
 	fixture.has(access_page_message("07", 0), whole)
 	fixture.has(access_page_message("08", 1), whole)
 
-	to_other_usecase := messages_for(fixture.plan(array.concat(base(valid), array.concat([page(0, page_1), page(1, array.concat(page_2, [manage_network])), page(2, without(access_page_1, manage_network.Sid)), page(3, access_page_2)], all_attachments))))
+	to_other_usecase := messages_for(fixture.plan(array.concat(base(valid), array.concat([page(0, page_1), page(1, array.concat(page_2, [manage_network])), page(2, without(access_page_1, manage_network.Sid)), page(3, access_page_2), page(4, page_3)], all_attachments))))
 	fixture.has(page_message("07", 1), to_other_usecase)
 	fixture.has(access_page_message("08", 0), to_other_usecase)
 
-	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [manage_network])), array.concat([page(0, page_1), page(1, page_2), page(2, without(access_page_1, manage_network.Sid)), page(3, access_page_2)], all_attachments))))
+	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [manage_network])), array.concat([page(0, page_1), page(1, page_2), page(2, without(access_page_1, manage_network.Sid)), page(3, access_page_2), page(4, page_3)], all_attachments))))
 	fixture.has(listed_message(manage_network.Sid), to_inline)
 	fixture.has(access_page_message("08", 0), to_inline)
 }
@@ -1764,10 +2056,10 @@ plan_with_attachments(attachments) := fixture.plan(array.concat(base(valid), arr
 # 付与の欠け・重なり。
 test_violation_access_page_attachment_count if {
 	every i in [2, 3] {
-		kept := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3]; k != i], [exclusive(integration_name, page_arns)])
+		kept := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3, 4]; k != i], [exclusive(integration_name, page_arns)])
 		msgs := messages_for(plan_with_attachments(kept))
 		fixture.has(attach_missing_message(i), msgs)
-		every k in [n | some n in [0, 1, 2, 3]; n != i] {
+		every k in [n | some n in [0, 1, 2, 3, 4]; n != i] {
 			not fixture.has(attach_missing_message(k), msgs)
 		}
 		dup := messages_for(plan_with_attachments(array.concat(all_attachments, [extra_attachment("dup", {"role": integration_name, "policy_arn": page_arns[i]})])))
@@ -1797,9 +2089,9 @@ test_violation_access_page_attached_elsewhere if {
 
 # 排他の付与の集合に、足した usecase の頁を足し忘れた形。
 test_violation_integration_exclusive_without_access_pages if {
-	four := [attachment(k, integration_name) | some k in [0, 1, 2, 3]]
+	five := [attachment(k, integration_name) | some k in [0, 1, 2, 3, 4]]
 	every arns in [array.slice(page_arns, 0, 2), array.slice(page_arns, 0, 3), array.slice(page_arns, 2, 4)] {
-		msgs := messages_for(plan_with_attachments(array.concat(four, [exclusive(integration_name, arns)])))
+		msgs := messages_for(plan_with_attachments(array.concat(five, [exclusive(integration_name, arns)])))
 		fixture.has(exclusive_message, msgs)
 		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
 	}

@@ -16,7 +16,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -73,7 +73,7 @@ run "integration_role_in_sandbox" {
       sort(tolist(aws_iam_role_policies_exclusive.this["integration"].policy_names)),
       aws_iam_role_policy_attachments_exclusive.this["integration"].role_name,
       sort(tolist(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns)),
-    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", [for n in ["audit-evidence", "audit-evidence-2", "private-aws-access", "private-aws-access-2"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"]])
+    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", [for n in ["audit-evidence", "audit-evidence-2", "image-registry", "private-aws-access", "private-aws-access-2"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"]])
     error_message = "検証の role が、inline policy の integration と、usecase ごとの customer managed policy だけを持つ排他になっていません。"
   }
 
@@ -171,6 +171,7 @@ run "integration_role_in_sandbox" {
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:*:111111111111:${t}/*"]
           Condition = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
         },
+        { Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" },
       ]
     }
     error_message = "検証の role の inline policy が、決定23 の文の並びになっていません。"
@@ -218,18 +219,19 @@ run "integration_role_in_sandbox" {
     condition = {
       for st in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : st.Sid => try(st.Condition, null) if st.Effect == "Deny"
       } == {
-      DenyResidentBuckets     = null
-      DenyResidentKeyChange   = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-*" } }
-      DenyResidentAliasChange = null
-      DenyLockoutSafetyBypass = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } }
-      DenyResidentIam         = null
-      DenyResidentLogs        = null
-      DenyResidentAlarms      = null
-      DenyResidentTrails      = null
-      DenyResidentTopics      = null
-      DenyForeignEc2Change    = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+      DenyResidentBuckets      = null
+      DenyResidentKeyChange    = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-*" } }
+      DenyResidentAliasChange  = null
+      DenyLockoutSafetyBypass  = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } }
+      DenyResidentIam          = null
+      DenyResidentLogs         = null
+      DenyResidentAlarms       = null
+      DenyResidentTrails       = null
+      DenyResidentTopics       = null
+      DenyForeignEc2Change     = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+      DenyResidentRepositories = null
     }
-    error_message = "検証の role の Deny の条件が、S3・IAM・Logs・alarm・trail・Topic・常駐の alias は条件なし、常駐の鍵は kms:ResourceAliases の ForAnyValue:StringLike、EC2 の変更は usecase の tag の値の StringNotEquals になっていません。"
+    error_message = "検証の role の Deny の条件が、S3・IAM・Logs・alarm・trail・Topic・repository・常駐の alias は条件なし、常駐の鍵は kms:ResourceAliases の ForAnyValue:StringLike、EC2 の変更は usecase の tag の値の StringNotEquals になっていません。"
   }
 
   assert {
@@ -429,7 +431,7 @@ run "replica_prefix_follows_input" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itzz", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itzz", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   override_data {
@@ -487,7 +489,7 @@ run "rejects_overlapping_replica_prefixes" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsbx", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsbx", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -497,7 +499,7 @@ run "rejects_equal_replica_prefixes" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsb", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsb", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -507,7 +509,7 @@ run "rejects_malformed_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb1", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb1", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -517,7 +519,7 @@ run "rejects_one_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "i", audit-evidence = "aeit", account-baseline = "itab", private-aws-access = "pait" }
+    replica_prefixes = { state-backend = "i", audit-evidence = "aeit", account-baseline = "itab", private-aws-access = "pait", image-registry = "zzir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -527,7 +529,7 @@ run "rejects_nine_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsbitsbx", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsbitsbx", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -537,7 +539,7 @@ run "rejects_uppercase_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "ITSB", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "ITSB", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -547,7 +549,7 @@ run "rejects_malformed_replica_usecase" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", "Other" = "itzz", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", "Other" = "itzz", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -557,7 +559,7 @@ run "rejects_replica_prefixes_without_state_backend" {
   command = plan
 
   variables {
-    replica_prefixes = { audit-evidence = "itae", other = "itzz", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { audit-evidence = "itae", other = "itzz", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -567,7 +569,7 @@ run "rejects_replica_prefixes_without_audit_evidence" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", other = "itzz", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb", other = "itzz", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -577,7 +579,7 @@ run "rejects_replica_prefixes_without_account_baseline" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", private-aws-access = "itpa", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -587,7 +589,17 @@ run "rejects_replica_prefixes_without_private_aws_access" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", other = "itzz", image-registry = "itir" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_image_registry" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", account-baseline = "itab", private-aws-access = "itpa" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -597,7 +609,7 @@ run "accepts_two_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "it", audit-evidence = "aeit", account-baseline = "abit", private-aws-access = "pait" }
+    replica_prefixes = { state-backend = "it", audit-evidence = "aeit", account-baseline = "abit", private-aws-access = "pait", image-registry = "irit" }
   }
 
   override_data {
@@ -615,7 +627,7 @@ run "accepts_eight_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsbitsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsbitsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   override_data {
@@ -633,7 +645,7 @@ run "rejects_replica_prefix_without_statements" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", account-baseline = "itab", private-aws-access = "itpa" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   }
 
   expect_failures = [aws_iam_role_policy.this]

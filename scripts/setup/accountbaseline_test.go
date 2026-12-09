@@ -244,7 +244,11 @@ func Test_readConfigShape(t *testing.T) {
 		src, err := os.ReadFile(filepath.Join(root, "modules", "default-regions", moduleOutputsFile))
 		require.NoError(t, err)
 
-		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(string(src), -1)
+		// 数えるのは by_partition の output の中の literal だけ（ほかの output も us-east-1 を書く）。
+		block := regexp.MustCompile(`(?s)output "by_partition" \{.*?\n\}`).FindString(string(src))
+		require.NotEmpty(t, block)
+
+		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(block, -1)
 		require.NotEmpty(t, literals)
 
 		for _, env := range []string{"admin", "security", "log-archive", "sandbox", "dev", "stg", "prd"} {
@@ -278,6 +282,29 @@ func Test_configRecorderModule(t *testing.T) {
 			t.Parallel()
 
 			_, err := configRecorderModule(parseBody(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_moduleBySource(t *testing.T) {
+	t.Parallel()
+
+	src := `module "a" { source = "./x" }` + "\n" + `module "b" { source = "./y" }` + "\n" + `module "c" { source = "./y" }`
+
+	t.Run("source が一致する module をただ1つ返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := moduleBySource(parseBody(t, src), "./x")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, got.Labels)
+	})
+
+	for name, source := range map[string]string{"無ければ": "./z", "2つなら": "./y"} {
+		t.Run(name+" errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := moduleBySource(parseBody(t, src), source)
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
@@ -332,7 +359,7 @@ func Test_moduleCount(t *testing.T) {
 	}
 }
 
-func Test_recorderRegions(t *testing.T) {
+func Test_moduleRegions(t *testing.T) {
 	t.Parallel()
 
 	recorder := func(t *testing.T, body *hclsyntax.Body) *hclsyntax.Block {
@@ -348,7 +375,7 @@ func Test_recorderRegions(t *testing.T) {
 		t.Parallel()
 
 		body := parseBody(t, abMainTF)
-		got, err := recorderRegions(abOptions(abFiles()), body, recorder(t, body))
+		got, err := moduleRegions(abOptions(abFiles()), body, recorder(t, body), "regions")
 		require.NoError(t, err)
 		assert.Equal(t, map[string][]string{"aws": {"ap-northeast-1", "us-east-1"}}, got)
 	})
@@ -367,7 +394,7 @@ func Test_recorderRegions(t *testing.T) {
 			t.Parallel()
 
 			body := parseBody(t, src)
-			_, err := recorderRegions(abOptions(abFiles()), body, recorder(t, body))
+			_, err := moduleRegions(abOptions(abFiles()), body, recorder(t, body), "regions")
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
@@ -382,7 +409,7 @@ func Test_recorderRegions(t *testing.T) {
 			files := abFiles()
 			files[abRegionsPath] = outputs
 			body := parseBody(t, abMainTF)
-			_, err := recorderRegions(abOptions(files), body, recorder(t, body))
+			_, err := moduleRegions(abOptions(files), body, recorder(t, body), "regions")
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
@@ -393,7 +420,7 @@ func Test_recorderRegions(t *testing.T) {
 		files := abFiles()
 		delete(files, abRegionsPath)
 		body := parseBody(t, abMainTF)
-		_, err := recorderRegions(abOptions(files), body, recorder(t, body))
+		_, err := moduleRegions(abOptions(files), body, recorder(t, body), "regions")
 		require.ErrorIs(t, err, errHCL)
 	})
 
@@ -403,7 +430,7 @@ func Test_recorderRegions(t *testing.T) {
 		files := abFiles()
 		files[abRegionsPath] = "output \"by_partition\" {\n\tvalue = {\n"
 		body := parseBody(t, abMainTF)
-		_, err := recorderRegions(abOptions(files), body, recorder(t, body))
+		_, err := moduleRegions(abOptions(files), body, recorder(t, body), "regions")
 		require.ErrorIs(t, err, errHCL)
 	})
 }

@@ -21,3 +21,48 @@ run "aws_default_regions" {
     error_message = "aws の集合に opt-in のリージョンがあります。"
   }
 }
+
+run "used_regions_without_home" {
+  command = plan
+
+  assert {
+    condition     = length(output.used_by_partition) == 0
+    error_message = "home_region を渡さないのに、使うリージョンの集合が key を持ちます。"
+  }
+}
+
+run "used_regions" {
+  command = plan
+
+  variables {
+    home_region = "ap-northeast-1"
+  }
+
+  assert {
+    condition     = keys(output.used_by_partition) == tolist(["aws"]) && output.used_by_partition["aws"] == toset(["ap-northeast-1", "us-east-1"])
+    error_message = "使うリージョンの集合が、home_region と us-east-1 ではありません。"
+  }
+}
+
+run "used_regions_home_is_us_east_1" {
+  command = plan
+
+  variables {
+    home_region = "us-east-1"
+  }
+
+  assert {
+    condition     = keys(output.used_by_partition) == tolist(["aws"]) && output.used_by_partition["aws"] == toset(["us-east-1"])
+    error_message = "home_region が us-east-1 のとき、使うリージョンの集合が us-east-1 だけではありません。"
+  }
+}
+
+run "used_regions_reject_non_region_home" {
+  command = plan
+
+  variables {
+    home_region = "tokyo"
+  }
+
+  expect_failures = [var.home_region]
+}

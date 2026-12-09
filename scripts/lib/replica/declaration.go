@@ -52,6 +52,11 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
+// ValidUsecase は、name が宣言の usecase の名前の形かを返します。
+func ValidUsecase(name string) bool {
+	return usecasePattern.MatchString(name)
+}
+
 // CommonSteps は、検証の driver が名前を持つ段（apply・present・drift・destroy の2つ・empty-versions・residue）を返します。destroy が
 // clean だけの宣言は、このうち版を消す2つを持たない（Declaration.Steps）。
 func CommonSteps() []string {
@@ -71,6 +76,8 @@ type Declaration struct {
 	Residue []Residue           `json:"residue"`
 	// Probes は、この usecase の検証の段。verdict が行を出す順に書く。
 	Probes []string `json:"probes"`
+	// PostProbes は、最後の destroy と residue の間に走る検証の段。持たない usecase は欄を書かない。
+	PostProbes []string `json:"post_probes,omitempty"`
 	// Destroy は、destroy の段。版の残る Bucket を持つ usecase は3段、ほかは clean だけ。
 	Destroy []string `json:"destroy"`
 }
@@ -170,7 +177,28 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
+	if emptyPostProbes(raw, d) {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": post_probes（持たない usecase は欄を書かない）")
+	}
+
 	return d, nil
+}
+
+// emptyPostProbes は、宣言の file raw が post_probes の欄を持つのに、読めた宣言 d の段が0件か（空の配列か null）を返します。
+// 欄の名前は、encoding/json の構造体への読み取りと同じく、大文字小文字を畳んで比べる。
+func emptyPostProbes(raw []byte, d Declaration) bool {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return true
+	}
+
+	written := false
+
+	for k := range keys {
+		written = written || strings.EqualFold(k, "post_probes")
+	}
+
+	return written && len(d.PostProbes) == 0
 }
 
 // DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
@@ -701,8 +729,19 @@ func (d Declaration) invalidSteps() string {
 	}
 
 	for _, p := range d.Probes {
-		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "probes（形の外か、共通の段と同じ名前）"
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
+		}
+	}
+
+	// 段の結果は名前ごとに1つの file なので、2つの一覧をまたいで重なりを拒む。
+	if duplicated(slices.Concat(d.Probes, d.PostProbes)) {
+		return "post_probes（重なりなしで、probes とも重ならない）"
+	}
+
+	for _, p := range d.PostProbes {
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "post_probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
 		}
 	}
 
@@ -713,7 +752,7 @@ func (d Declaration) invalidSteps() string {
 	return ""
 }
 
-// Steps は、verdict が結果を読む段の名前を、make が起動する順に返します。
+// Steps は、verdict が結果を読む段の名前を、検証の入口（scripts/replica-run）が起動する順に返します。
 func (d Declaration) Steps() []string {
 	steps := append([]string{StepApply, StepPresent, StepDrift}, d.Probes...)
 
@@ -721,7 +760,14 @@ func (d Declaration) Steps() []string {
 		steps = append(steps, StepDestroyNotEmpty, StepEmptyVersions)
 	}
 
-	return append(steps, StepDestroyClean, StepResidue)
+	steps = append(steps, StepDestroyClean)
+
+	return append(append(steps, d.PostProbes...), StepResidue)
+}
+
+// ProbeSteps は、宣言の検証の段を、probes、post_probes の順に返します。
+func (d Declaration) ProbeSteps() []string {
+	return slices.Concat(d.Probes, d.PostProbes)
 }
 
 // DestroysVersions は、destroy が、版の残る Bucket で止まる段と版を消す段を持つかを返します。

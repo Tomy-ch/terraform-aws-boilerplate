@@ -21,6 +21,7 @@
       "cloudwatch:ListMetrics",
       "config:DeleteDeliveryChannel",
       "config:DeleteRetentionConfiguration",
+      "config:DescribeConfigurationAggregators",
       "config:DescribeDeliveryChannels",
       "config:DescribeRetentionConfigurations",
       "config:ListConfigurationRecorders",
@@ -413,7 +414,8 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"
         ]
       },
       "integration_role": {
@@ -450,6 +452,12 @@
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
+          ]
+        },
+        "image-registry": {
+          "prefix": "itir",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"
           ]
         }
       },
@@ -520,8 +528,14 @@
           "security-tooling": {
             "prefix": "sec-",
             "passed_to_services": [
-              "cloudtrail.amazonaws.com"
-            ]
+              "cloudtrail.amazonaws.com",
+              "config.amazonaws.com"
+            ],
+            "passed_roles": {
+              "config.amazonaws.com": [
+                "config-org"
+              ]
+            }
           },
           "audit-evidence": {
             "prefix": "audit-",
@@ -930,7 +944,7 @@
         },
         "sandbox": {
           "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
-          "ou": "Sandbox"
+          "ou": "PolicyStaging"
         }
       },
       "policies": {
@@ -948,7 +962,8 @@
         "data-perimeter-prod-resources": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-resources\"]",
         "data-perimeter-org-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-org-principals\"]",
         "data-perimeter-prod-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-principals\"]",
-        "ec2-defaults": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"ec2-defaults\"]"
+        "ec2-defaults": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"ec2-defaults\"]",
+        "deny-unused-regions": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-unused-regions\"]"
       },
       "attachments": {
         "deny-leave-and-close": [
@@ -972,6 +987,9 @@
           "PolicyStaging"
         ],
         "deny-detection-stop": [
+          "PolicyStaging"
+        ],
+        "deny-unused-regions": [
           "PolicyStaging"
         ],
         "deny-root-user": [
@@ -1018,6 +1036,56 @@
           "Workloads",
           "Sandbox",
           "PolicyStaging"
+        ]
+      },
+      "unused_regions": {
+        "used_regions": [
+          "ap-northeast-1",
+          "us-east-1"
+        ],
+        "not_actions": [
+          "a4b:*",
+          "acm:*",
+          "aws-marketplace-management:*",
+          "aws-marketplace:*",
+          "aws-portal:*",
+          "budgets:*",
+          "ce:*",
+          "chime:*",
+          "cloudfront:*",
+          "config:*",
+          "cur:*",
+          "directconnect:*",
+          "ec2:DescribeRegions",
+          "ec2:DescribeTransitGateways",
+          "ec2:DescribeVpnGateways",
+          "fms:*",
+          "globalaccelerator:*",
+          "health:*",
+          "iam:*",
+          "importexport:*",
+          "kms:*",
+          "mobileanalytics:*",
+          "networkmanager:*",
+          "organizations:*",
+          "pricing:*",
+          "route53:*",
+          "route53domains:*",
+          "route53-recovery-cluster:*",
+          "route53-recovery-control-config:*",
+          "route53-recovery-readiness:*",
+          "s3:GetAccountPublic*",
+          "s3:ListAllMyBuckets",
+          "s3:ListMultiRegionAccessPoints",
+          "s3:PutAccountPublic*",
+          "shield:*",
+          "sts:*",
+          "support:*",
+          "trustedadvisor:*",
+          "waf-regional:*",
+          "waf:*",
+          "wafv2:*",
+          "wellarchitected:*"
         ]
       },
       "assume_root_task_actions": [

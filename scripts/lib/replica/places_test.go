@@ -749,7 +749,7 @@ func TestRecord_At_partition(t *testing.T) {
 	}, got)
 }
 
-// 名前に `/` を持てるかは、種類ごとに固定する（表の欄から対象を選ぶと、欄を誤った種類が検査から外れる）。
+// 名前に `/` を持てるか、持たなければならないかは、種類ごとに固定する（表の欄から対象を選ぶと、欄を誤った種類が検査から外れる）。
 func TestKinds_nameGrammar(t *testing.T) {
 	t.Parallel()
 
@@ -757,7 +757,9 @@ func TestKinds_nameGrammar(t *testing.T) {
 		"s3-bucket": true, "kms-alias": true, "iam-role": true, "log-group": true, "log-delivery-source": true, "log-delivery-destination": true,
 		"metric-alarm": true, "cloudtrail-trail": true,
 		"sns-topic": false, "iam-policy": false, "scheduler-schedule-group": false, "scheduler-schedule": false, "chatbot-slack-channel": false,
+		"ecr-repository": true,
 	}
+	required := map[string]bool{"ecr-repository": true}
 
 	var named []string
 
@@ -775,7 +777,7 @@ func TestKinds_nameGrammar(t *testing.T) {
 		assert.Equal(t, allowed, reason == "", k.Name)
 
 		_, reason = KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, Delete: DeleteNone}.invalid(k)
-		assert.Empty(t, reason, k.Name)
+		assert.Equal(t, !required[k.Name], reason == "", k.Name)
 	}
 
 	assert.Len(t, named, len(slash))
