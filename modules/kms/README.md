@@ -118,11 +118,13 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
   - lockout の安全チェックが、委任の文と、検証の role の IAM で通ること（複製の apply）
   - apply の直後の plan に差分が出ないこと（複製の apply の後の `terraform plan -detailed-exitcode`。単一の ARN を配列で宣言した Key Policy の Principal を含む。AWS の応答と宣言を直接は比べない）
   - `via = "s3"` の暗号化コンテキストの固定値の限定の下で、名指した state と lock file を書け、その object が指定の鍵の SSE-KMS で暗号化されること（複製の backend への書き込みと、書いた object の暗号化の読み取り。復号しての読み出しは直接確かめない）
+- `via = "ecr"` の鍵は、`image-registry` の複製の検証が sandbox で作って壊す。見るのは次で、何をどう見るかは [`usecases/image-registry/README.md`](../../usecases/image-registry/README.md) の検証方法が持つ
+  - `RolesViaEcrGrant` と `RolesViaEcr` の文で、ECR が repository の作成で grant を作れること。作り手の IAM の側に `kms:CreateGrant` は無い（`grants`）
+  - Key Policy に `kms:RetireGrant` が無く、repository を消す主体の IAM の側に ECR 経由の `kms:RetireGrant` が在るとき、ECR が repository の削除で grant を廃止すること（`grants-retired`）
 - 実際の AWS に対して、次はどのテストも確かめていない
   - lockout の安全チェックが、鍵を管理する CI の role の IAM で通ること。常駐の Key Policy を更新する identity root の CI の apply は、安全チェックに拒まれれば失敗する。更新の無い apply では、このチェックは走らない
   - role の作り直しで Key Policy の principal が一意 ID に置き換わったときの、読み戻しと drift の差分
   - `via = "s3"` の2つの Action と暗号化コンテキストの object の限定で、名指した object の外の読み書きが拒まれること。接頭辞の pattern の `StringLike` が S3 の暗号化コンテキストに期待どおり当たることと、`*` と `?` を含まない値が完全一致になること
-  - `via = "ecr"` の3つの Action で、ECR が repository の作成で grant を作り、削除で廃止できること（`image-registry` の Integration）
   - 鍵を管理する role が、Provider が鍵・Key Policy・alias の作成・読み取りで呼ぶ API を、委任の21 Action と IAM で持てること。削除で呼ぶ API は、最初の消費者の管理 role が持たないので（deployment-identity/ADR-0201 の「与えないもの」）、その経路では確かめない
 - SQS の文は、実際の AWS で確かめていない。確かめる消費者は、まだ居ない
   - `SqsSenderEvents` か `SqsSenderEventsBySource` の条件で、EventBridge から暗号化した dead-letter queue への書き込みが通ること。EventBridge が `aws:SourceAccount` か `aws:SourceArn` を載せると述べる文書は見つかっていない。どちらも載らなければ、書き込みは失敗する
