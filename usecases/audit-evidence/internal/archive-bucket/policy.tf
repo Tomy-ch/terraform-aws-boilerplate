@@ -129,10 +129,26 @@ locals {
   ]
 }
 
-# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の Allow 2文。例の暗号化の
-# header の Deny 2文は置かない（audit-evidence/ADR-0102 決定5）。
+# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の4文。Deny は Principal を
+# GuardDuty に限るので、CloudTrail の書き込みに当たらない（audit-evidence/ADR-0102 決定5）。
 locals {
-  guardduty_statements = local.guardduty == null ? [] : [
+  guardduty_statements = flatten([for g in local.guardduty == null ? [] : [local.guardduty] : [
+    {
+      Sid       = "DenyGuardDutyUnencryptedObjectUploads"
+      Effect    = "Deny"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = local.objects
+      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+    },
+    {
+      Sid       = "DenyGuardDutyIncorrectEncryptionHeader"
+      Effect    = "Deny"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = local.objects
+      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } }
+    },
     {
       Sid       = "AWSGuardDutyGetBucketLocation"
       Effect    = "Allow"
@@ -140,7 +156,7 @@ locals {
       Action    = "s3:GetBucketLocation"
       Resource  = local.bucket_arn
       Condition = { StringEquals = {
-        "aws:SourceAccount" = local.guardduty.account_id
+        "aws:SourceAccount" = g.account_id
         "aws:SourceArn"     = local.detector_arns
       } }
     },
@@ -149,13 +165,13 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "guardduty.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${local.bucket_arn}/AWSLogs/${local.guardduty.account_id}/GuardDuty/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${g.account_id}/GuardDuty/*"
       Condition = { StringEquals = {
-        "aws:SourceAccount" = local.guardduty.account_id
+        "aws:SourceAccount" = g.account_id
         "aws:SourceArn"     = local.detector_arns
       } }
     },
-  ]
+  ]])
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -168,4 +184,17 @@ resource "aws_s3_bucket_policy" "this" {
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
   depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
+
+  lifecycle {
+    # opt-in のリージョンの GuardDuty は Regional の service principal で書く（GuardDuty User Guide「Exporting generated
+    # findings to Amazon S3」）。文はその principal を組まないので受けない。
+    precondition {
+      condition     = alltrue([for r, _ in local.guardduty == null ? {} : local.guardduty.detectors : contains(module.default_regions.by_partition[data.aws_partition.current.partition], r)])
+      error_message = "writers.guardduty.detectors は、既定で有効なリージョン（modules/default-regions。opt-in でないもの）だけにしてください。"
+    }
+  }
+}
+
+module "default_regions" {
+  source = "../../../../modules/default-regions"
 }

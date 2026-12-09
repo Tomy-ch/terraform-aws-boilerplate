@@ -257,6 +257,22 @@ run "with_guardduty" {
       Version = "2012-10-17"
       Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements, [
         {
+          Sid       = "DenyGuardDutyUnencryptedObjectUploads"
+          Effect    = "Deny"
+          Principal = { Service = "guardduty.amazonaws.com" }
+          Action    = "s3:PutObject"
+          Resource  = "${var.bucket}/*"
+          Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+        },
+        {
+          Sid       = "DenyGuardDutyIncorrectEncryptionHeader"
+          Effect    = "Deny"
+          Principal = { Service = "guardduty.amazonaws.com" }
+          Action    = "s3:PutObject"
+          Resource  = "${var.bucket}/*"
+          Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } }
+        },
+        {
           Sid       = "AWSGuardDutyGetBucketLocation"
           Effect    = "Allow"
           Principal = { Service = "guardduty.amazonaws.com" }
@@ -286,6 +302,6 @@ run "with_guardduty" {
         },
       ])
     }
-    error_message = "detector を渡したときの Bucket Policy が、trail の3文の後に GuardDuty の2文（Bucket の位置の読み取りと、detector のアカウントの GuardDuty の prefix への書き込み）を持つ形になっていません。"
+    error_message = "detector を渡したときの Bucket Policy が、trail の3文の後に GuardDuty の4文（保管庫の鍵の SSE-KMS でない書き込みを拒む2文、Bucket の位置の読み取り、detector のアカウントの GuardDuty の prefix への書き込み）を持つ形になっていません。"
   }
 }

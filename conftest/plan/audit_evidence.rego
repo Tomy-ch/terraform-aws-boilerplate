@@ -293,13 +293,85 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が暗号化を許すアカウント %v が一致しません", [address("landing_bucket_policy"), landing_config, address("key_policy"), key_config])
 }
 
+# GuardDuty は Bucket の位置の読み取り・書き込み・鍵の生成の3つが揃って書き出せるので、detector を Action ごとに比べる。
+guardduty_allows(body) := [s |
+	some s in lib.statements(body)
+	s.Effect == "Allow"
+	is_object(s.Principal)
+	"guardduty.amazonaws.com" in lib.as_array(object.get(s.Principal, "Service", []))
+]
+
+guardduty_sources(body, action) := {v |
+	some s in guardduty_allows(body)
+	action in lib.lower_all(lib.as_array(object.get(s, "Action", [])))
+	some v in lib.limiting_values(s, "aws:sourcearn")
+}
+
 deny contains msg if {
 	bucket_policy
 	key_policy
-	bucket_detectors := service_sources(bucket_policy, "guardduty.amazonaws.com", "aws:sourcearn")
-	key_detectors := service_sources(key_policy, "guardduty.amazonaws.com", "aws:sourcearn")
-	bucket_detectors != key_detectors
-	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す GuardDuty の detector %v と、%s が暗号化を許す detector %v が一致しません", [address("bucket_policy"), bucket_detectors, address("key_policy"), key_detectors])
+	bucket_write := guardduty_sources(bucket_policy, "s3:putobject")
+	key_write := guardduty_sources(key_policy, "kms:generatedatakey")
+	bucket_write != key_write
+	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す GuardDuty の detector %v と、%s が暗号化を許す detector %v が一致しません", [address("bucket_policy"), bucket_write, address("key_policy"), key_write])
+}
+
+deny contains msg if {
+	bucket_policy
+	location := guardduty_sources(bucket_policy, "s3:getbucketlocation")
+	write := guardduty_sources(bucket_policy, "s3:putobject")
+	location != write
+	msg := sprintf("[PLAN-AUDIT-05] %s が Bucket の位置の読み取りを許す GuardDuty の detector %v と、書き込みを許す detector %v が一致しません", [address("bucket_policy"), location, write])
+}
+
+deny contains msg if {
+	some key in ["bucket_policy", "key_policy"]
+	body := {"bucket_policy": bucket_policy, "key_policy": key_policy}[key]
+	some s in guardduty_allows(body)
+	count(lib.limiting_values(s, "aws:sourcearn")) == 0
+	msg := sprintf("[PLAN-AUDIT-05] %s の GuardDuty の Allow %v が、aws:SourceArn で detector を名指していません", [address(key), object.get(s, "Sid", "")])
+}
+
+# 保管庫の鍵の SSE-KMS でない GuardDuty の書き込みを拒む2文（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例）。
+# 書き込みを許すときだけ要る。
+expected_guardduty_denies := {
+	"DenyGuardDutyUnencryptedObjectUploads": {"s3:x-amz-server-side-encryption": "aws:kms"},
+	"DenyGuardDutyIncorrectEncryptionHeader": "key",
+}
+
+guardduty_deny_condition(want, cond) if {
+	is_string(want)
+	want == "key"
+	object.keys(cond) == {"StringNotEquals"}
+	object.keys(cond.StringNotEquals) == {"s3:x-amz-server-side-encryption-aws-kms-key-id"}
+	regex.match(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`, cond.StringNotEquals["s3:x-amz-server-side-encryption-aws-kms-key-id"])
+}
+
+guardduty_deny_condition(want, cond) if {
+	is_object(want)
+	cond == {"StringNotEquals": want}
+}
+
+matches_guardduty_deny(sid) if {
+	some s in statements
+	s.Sid == sid
+	s.Effect == "Deny"
+	s.Principal == {"Service": "guardduty.amazonaws.com"}
+	not s.NotPrincipal
+	not s.NotAction
+	not s.NotResource
+	as_set(s.Action) == {"s3:PutObject"}
+	as_set(s.Resource) == {objects}
+	guardduty_deny_condition(expected_guardduty_denies[sid], object.get(s, "Condition", {}))
+}
+
+deny contains msg if {
+	bucket_policy
+	bucket_arn
+	count(guardduty_sources(bucket_policy, "s3:putobject")) > 0
+	some sid, _ in expected_guardduty_denies
+	not matches_guardduty_deny(sid)
+	msg := sprintf("[PLAN-AUDIT-03] %s の Deny %s が、Principal guardduty.amazonaws.com と期待の Action・Resource・Condition を持ちません", [address("bucket_policy"), sid])
 }
 
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する

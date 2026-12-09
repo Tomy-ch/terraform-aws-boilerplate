@@ -287,3 +287,11 @@ run "rejects_guardduty_bad_region" {
   }
   expect_failures = [var.writers]
 }
+
+run "rejects_guardduty_null_detectors" {
+  command = plan
+  variables {
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, guardduty = { account_id = "444444444444", detectors = null } }
+  }
+  expect_failures = [var.writers]
+}

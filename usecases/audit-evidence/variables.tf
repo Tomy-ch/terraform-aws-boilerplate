@@ -80,13 +80,13 @@ variable "writers" {
   }
 
   validation {
-    condition     = var.writers.guardduty == null || can(regex("^[0-9]{12}$", var.writers.guardduty.account_id))
+    condition     = alltrue([for g in var.writers.guardduty == null ? [] : [var.writers.guardduty] : can(regex("^[0-9]{12}$", g.account_id))])
     error_message = "writers.guardduty.account_id は12桁のアカウントの ID にしてください。"
   }
 
   # detector の ID の長さは GuardDuty API Reference「GetDetector」の DetectorId の制約。
   validation {
-    condition     = var.writers.guardduty == null || (length(var.writers.guardduty.detectors) > 0 && alltrue([for r, id in var.writers.guardduty.detectors : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))]))
+    condition     = alltrue([for g in var.writers.guardduty == null ? [] : [var.writers.guardduty] : try(length(g.detectors), 0) > 0 && alltrue([for r, id in coalesce(g.detectors, {}) : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))])])
     error_message = "writers.guardduty.detectors は、リージョンの名前（例: ap-northeast-1）から detector の ID（英数字の 1-300 文字）への1件以上の map にしてください。"
   }
 }

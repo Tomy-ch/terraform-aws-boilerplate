@@ -277,3 +277,15 @@ run "rejects_guardduty_301_character_detector" {
   }
   expect_failures = [var.writers]
 }
+
+# opt-in のリージョンの GuardDuty は Regional の service principal で書く（GuardDuty User Guide「Exporting generated findings to Amazon S3」）。
+run "rejects_guardduty_opt_in_region" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "me-south-1" = "aaaa" } }
+    }
+  }
+  expect_failures = [aws_s3_bucket_policy.this]
+}
