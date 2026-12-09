@@ -150,7 +150,8 @@ locals {
         StringLike   = { "kms:EncryptionContext:aws:s3:arn" = local.replication_writers[arn] }
       }
     }],
-    # ECR は repository の作成者の権限で grant を作り、削除で廃止する（Amazon ECR User Guide「Encryption at rest」）。
+    # ECR は repository の作成者の権限で grant を作る（Amazon ECR User Guide「Encryption at rest」）。grant の廃止の kms:RetireGrant は
+    # Key Policy では効かないので置かない。repository を消す主体の IAM の側に要る（AWS KMS Developer Guide「Retiring and revoking grants」）。
     # 管理の委任は CreateGrant を含まないので、作成者の role を名指す。
     # kms:GrantIsForAWSResource は CreateGrant にだけ効く条件キーなので、grant の作成を別の文にする（ADR-0301 案D）。
     length(local.ecr_roles) == 0 ? [] : [{
@@ -168,7 +169,7 @@ locals {
       Sid       = "RolesViaEcr"
       Effect    = "Allow"
       Principal = { AWS = local.ecr_roles }
-      Action    = ["kms:DescribeKey", "kms:RetireGrant"]
+      Action    = "kms:DescribeKey"
       Resource  = "*"
       Condition = { StringEquals = { "kms:ViaService" = "ecr.${local.region}.amazonaws.com" } }
     }],

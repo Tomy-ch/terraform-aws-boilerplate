@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +42,7 @@ func grants(s *replica.Stage) error {
 	owned := map[string]int{}
 
 	for _, g := range list {
-		owned[g]++
+		owned[g.owner]++
 	}
 
 	count := publicdiag.Field{Name: "count", Value: strconv.Itoa(len(list))}
@@ -82,12 +84,14 @@ func grantsRetired(c clock) func(*replica.Stage) error {
 			}
 		}
 
+		var list []grant
+
 		for i := range retireAttempts {
 			if i > 0 {
 				c.sleep(retireInterval)
 			}
 
-			list, err := listGrants(s, r)
+			list, err = listGrants(s, r)
 			if err != nil {
 				return err
 			}
@@ -99,16 +103,65 @@ func grantsRetired(c clock) func(*replica.Stage) error {
 			}
 		}
 
-		s.Report.Fail("repository の削除の後、待っても鍵の grant が残っている")
+		s.Report.Fail("repository の削除の後、待っても鍵の grant が残っている", publicdiag.Field{Name: "count", Value: strconv.Itoa(len(list))})
+		reportRemaining(s, list)
 
 		return nil
 	}
 }
 
-// listGrants は、記録の鍵の grant を、それぞれの帰属（暗号化コンテキストの repository の ARN）で返します。要求が拒まれた、
+// grantOperations は、KMS の grant が許せる操作の閉じた語彙（AWS KMS API Reference の CreateGrant の Operations）。
+// 診断の行に操作の名前を出すのは、この語彙に当たる値だけにする。
+var grantOperations = []string{
+	"CreateGrant", "Decapsulate", "Decrypt", "DeriveSharedSecret", "DescribeKey", "Encapsulate", "Encrypt", "GenerateDataKey",
+	"GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext", "GenerateDataKeyWithoutPlaintext", "GenerateMac", "GetPublicKey",
+	"ReEncryptFrom", "ReEncryptTo", "RetireGrant", "Sign", "Verify", "VerifyMac",
+}
+
+// reportRemaining は、残った grant の操作ごとの件数と、retiring principal の欄を持つ grant の件数を診断の行に出します。
+// 全部が残ったのか一部かを、次の run のログで読めるようにする。廃止が拒まれた理由は、この行ではなく CloudTrail で読む。
+// 語彙に無い操作の名前は出さず、その件数だけを数える。
+func reportRemaining(s *replica.Stage, list []grant) {
+	ops := map[string]int{}
+	retiring, unknown := 0, 0
+
+	for _, g := range list {
+		for _, op := range g.operations {
+			if slices.Contains(grantOperations, op) {
+				ops[op]++
+			} else {
+				unknown++
+			}
+		}
+
+		if g.retiring {
+			retiring++
+		}
+	}
+
+	for _, op := range slices.Sorted(maps.Keys(ops)) {
+		s.Report.Line("残った grant が許す操作", []publicdiag.Field{{Name: "operation", Value: op}, {Name: "count", Value: strconv.Itoa(ops[op])}})
+	}
+
+	if unknown > 0 {
+		s.Report.Line("残った grant の操作のうち、語彙に無いもの", []publicdiag.Field{{Name: "masked", Value: strconv.Itoa(unknown)}})
+	}
+
+	s.Report.Line("残った grant のうち、retiring principal の欄を持つもの", []publicdiag.Field{{Name: "count", Value: strconv.Itoa(retiring)}})
+}
+
+// grant は、list-grants の grant の1つ。owner は帰属（暗号化コンテキストの repository の ARN）。
+type grant struct {
+	owner      string
+	operations []string
+	retiring   bool
+}
+
+// listGrants は、記録の鍵の grant を、それぞれの帰属（暗号化コンテキストの repository の ARN）と操作と retiring principal の
+// 有無で返します。要求が拒まれた、
 // 応答を読めない、Grants の欄が無い、続きの頁が在る（Truncated が false でない値で在るか、NextMarker が null でも在る）、帰属の
 // 欄の無い grant が在る、のどれも ErrResponse にする。
-func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
+func listGrants(s *replica.Stage, r replicaSet) ([]grant, error) {
 	out, ae, err := replica.Try(s.Env.AWS, "kms", "list-grants", "--key-id", r.keyID, "--region", r.region, "--output", "json")
 
 	switch {
@@ -127,7 +180,9 @@ func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
 
 	var body struct {
 		Grants *[]struct {
-			Constraints *context `json:"Constraints"`
+			Constraints       *context `json:"Constraints"`
+			Operations        []string `json:"Operations"`
+			RetiringPrincipal string   `json:"RetiringPrincipal"`
 		} `json:"Grants"`
 		Truncated  json.RawMessage `json:"Truncated"`
 		NextMarker json.RawMessage `json:"NextMarker"`
@@ -137,7 +192,7 @@ func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
 		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-grants")
 	}
 
-	list := make([]string, 0, len(*body.Grants))
+	list := make([]grant, 0, len(*body.Grants))
 
 	for _, g := range *body.Grants {
 		var owner string
@@ -152,7 +207,7 @@ func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
 			return nil, xerrors.Wrap(replica.ErrResponse, "kms list-grants の grant が、repository の帰属の欄を持たない")
 		}
 
-		list = append(list, owner)
+		list = append(list, grant{owner: owner, operations: g.Operations, retiring: g.RetiringPrincipal != ""})
 	}
 
 	return list, nil

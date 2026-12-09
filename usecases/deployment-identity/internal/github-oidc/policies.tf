@@ -1753,6 +1753,15 @@ locals {
     { Sid = "ManageImageReplicaKeyAlias", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = [local.image_registry_replica_alias_arn, local.replica_key_arn] },
     # repository の作成と削除で ECR が鍵の grant を作り、廃止することを読む。
     { Sid = "ListKeyGrants", Effect = "Allow", Action = "kms:ListGrants", Resource = local.replica_key_arn },
+    # ECR は repository を消した主体の資格で grant を廃止する。kms:RetireGrant は Key Policy では効かないので、IAM の側に置く
+    # （Amazon ECR User Guide「Encryption at rest」、AWS KMS Developer Guide「Retiring and revoking grants」）。
+    {
+      Sid       = "RetireImageReplicaKeyGrants"
+      Effect    = "Allow"
+      Action    = "kms:RetireGrant"
+      Resource  = local.replica_key_arn
+      Condition = { StringEquals = { "kms:ViaService" = "ecr.${data.aws_region.current.region}.amazonaws.com" } }
+    },
   ]]
 
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
