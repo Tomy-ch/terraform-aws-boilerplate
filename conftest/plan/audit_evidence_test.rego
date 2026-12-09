@@ -165,7 +165,7 @@ replication_rule := {
 
 replication(rules) := change(decl.replication_configuration, {"role": "arn:aws:iam::111111111111:role/r", "rule": rules})
 
-key_policy(statements) := change(decl.key_policy, {"policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
+key_policy(statements) := change(decl.key_policy, {"key_id": "k", "policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
 
 valid := [
 	bucket(true),
@@ -755,4 +755,234 @@ test_violation_without_landing_key_open_to_config if {
 test_violation_without_landing_extra_describe_key if {
 	rcs := replace(without_landing, key_policy([key_admin, key_trail, describe_key(["222222222222", "333333333333"])]))
 	said(rcs, "組織の trail を作る鍵の外の1つのアカウントに限られていません")
+}
+
+detector := "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa"
+
+guardduty_write(detectors) := {
+	"Sid": "AWSGuardDutyWrite",
+	"Effect": "Allow",
+	"Principal": {"Service": "guardduty.amazonaws.com"},
+	"Action": "s3:PutObject",
+	"Resource": sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn]),
+	"Condition": {"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": detectors}},
+}
+
+key_guardduty(detectors) := {
+	"Sid": "GuardDutyEncrypt",
+	"Effect": "Allow",
+	"Principal": {"Service": "guardduty.amazonaws.com"},
+	"Action": "kms:GenerateDataKey",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"aws:SourceAccount": ["444444444444"], "aws:SourceArn": detectors}},
+}
+
+guardduty_location(detectors) := json.patch(guardduty_write(detectors), [
+	{"op": "replace", "path": "/Sid", "value": "AWSGuardDutyGetBucketLocation"},
+	{"op": "replace", "path": "/Action", "value": "s3:GetBucketLocation"},
+	{"op": "replace", "path": "/Resource", "value": bucket_arn},
+])
+
+vault_key := "arn:aws:kms:ap-northeast-1:123456789012:key/k"
+
+guardduty_deny(sid, key, value) := {
+	"Sid": sid,
+	"Effect": "Deny",
+	"Principal": {"Service": "guardduty.amazonaws.com"},
+	"Action": "s3:PutObject",
+	"Resource": sprintf("%s/*", [bucket_arn]),
+	"Condition": {"StringNotEquals": {key: value}},
+}
+
+guardduty_denies := [
+	guardduty_deny("DenyGuardDutyUnencryptedObjectUploads", "s3:x-amz-server-side-encryption", "aws:kms"),
+	guardduty_deny("DenyGuardDutyIncorrectEncryptionHeader", "s3:x-amz-server-side-encryption-aws-kms-key-id", vault_key),
+]
+
+guardduty_bucket(location, write) := vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_location(location), guardduty_write(write)])))
+
+with_guardduty_parts(location, write, key_detectors) := replace(
+	replace(valid, guardduty_bucket(location, write)),
+	key_policy([key_admin, key_trail, key_config, key_guardduty(key_detectors), describe_key(["222222222222"])]),
+)
+
+with_guardduty(bucket_detectors, key_detectors) := with_guardduty_parts(bucket_detectors, bucket_detectors, key_detectors)
+
+test_pass_guardduty_match if {
+	count(msgs(with_guardduty([detector], [detector]))) == 0
+}
+
+test_violation_guardduty_bucket_without_key if {
+	said(replace(valid, guardduty_bucket([detector], [detector])), "が書き込みを許す GuardDuty の detector")
+}
+
+other_detector := "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb"
+
+test_violation_guardduty_location_wider_than_write if {
+	said(with_guardduty_parts([detector, other_detector], [detector], [detector, other_detector]), "が書き込みを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_write_wider_than_location if {
+	said(with_guardduty_parts([detector], [detector, other_detector], [detector, other_detector]), "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+no_arn(st) := json.patch(st, [{"op": "remove", "path": "/Condition/StringEquals/aws:SourceArn"}])
+
+test_violation_guardduty_without_source_arn if {
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [no_arn(guardduty_location([detector])), no_arn(guardduty_write([detector]))])))),
+		key_policy([key_admin, key_trail, key_config, no_arn(key_guardduty([detector])), describe_key(["222222222222"])]),
+	)
+	said(rcs, "が、aws:SourceArn で detector を名指していません")
+}
+
+test_violation_guardduty_without_encryption_denies if {
+	every sid in ["DenyGuardDutyUnencryptedObjectUploads", "DenyGuardDutyIncorrectEncryptionHeader"] {
+		rcs := replace(
+			replace(valid, vault_policy(array.concat([trail_write], array.concat([d | some d in guardduty_denies; d.Sid != sid], [guardduty_location([detector]), guardduty_write([detector])])))),
+			key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+		)
+		said(rcs, sprintf("の Deny %s が", [sid]))
+	}
+}
+
+test_violation_guardduty_encryption_deny_widened if {
+	widened := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "*"}])
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], [guardduty_denies[0], widened, guardduty_location([detector]), guardduty_write([detector])]))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+}
+
+test_violation_guardduty_key_without_bucket if {
+	said(replace(valid, key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])])), "が書き込みを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_mismatch if {
+	said(with_guardduty([detector], ["arn:aws:guardduty:us-east-1:444444444444:detector/bbbb"]), "が書き込みを許す GuardDuty の detector")
+}
+
+guardduty_with_denies(denies) := replace(
+	replace(valid, vault_policy(array.concat([trail_write], array.concat(denies, [guardduty_location([detector]), guardduty_write([detector])])))),
+	key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+)
+
+test_violation_guardduty_deny_shape if {
+	every patch in [
+		[{"op": "replace", "path": "/Principal", "value": "*"}],
+		[{"op": "replace", "path": "/Resource", "value": sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn])}],
+		[{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:PutObjectRetention"]}],
+		[{"op": "replace", "path": "/Effect", "value": "Allow"}],
+	] {
+		every k in [0, 1] {
+			broken := json.patch(guardduty_denies[k], patch)
+			rest := [d | some j, d in guardduty_denies; j != k]
+			said(guardduty_with_denies(array.concat(rest, [broken])), sprintf("の Deny %s が", [guardduty_denies[k].Sid]))
+		}
+	}
+}
+
+test_violation_guardduty_deny_condition if {
+	every cond in [
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "AES256"}},
+		{"StringNotEqualsIfExists": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms", "s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}},
+	] {
+		broken := json.patch(guardduty_denies[0], [{"op": "replace", "path": "/Condition", "value": cond}])
+		said(guardduty_with_denies([broken, guardduty_denies[1]]), "の Deny DenyGuardDutyUnencryptedObjectUploads が")
+	}
+	every cond in [
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit"}},
+		{"StringNotEqualsIfExists": {"s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": [vault_key]}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}, "StringLike": {"aws:SourceArn": "*"}},
+	] {
+		broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition", "value": cond}])
+		said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+	}
+}
+
+test_violation_guardduty_location_wider_than_write_alone if {
+	said(with_guardduty_parts([detector, other_detector], [detector], [detector]), "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_location_missing if {
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_write([detector])])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_one_statement_without_source_arn if {
+	bucket_cases := [
+		[no_arn(guardduty_location([detector])), guardduty_write([detector])],
+		[guardduty_location([detector]), no_arn(guardduty_write([detector]))],
+	]
+	every i, allows in bucket_cases {
+		rcs := replace(
+			replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, allows)))),
+			key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+		)
+		said(rcs, sprintf("%s の GuardDuty の Allow %s が、aws:SourceArn", [decl.bucket_policy, allows[i].Sid]))
+	}
+	key_only := replace(
+		replace(valid, guardduty_bucket([detector], [detector])),
+		key_policy([key_admin, key_trail, key_config, no_arn(key_guardduty([detector])), describe_key(["222222222222"])]),
+	)
+	said(key_only, sprintf("%s の GuardDuty の Allow GuardDutyEncrypt が、aws:SourceArn", [decl.key_policy]))
+}
+
+test_violation_guardduty_denies_with_two_detectors if {
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], [guardduty_denies[1], guardduty_location([detector, other_detector]), guardduty_write([detector, other_detector])]))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector, other_detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "の Deny DenyGuardDutyUnencryptedObjectUploads が")
+}
+
+test_pass_guardduty_two_detectors if {
+	count(msgs(with_guardduty([detector, other_detector], [detector, other_detector]))) == 0
+}
+
+test_violation_guardduty_allow_with_wildcard_action if {
+	extra := json.patch(guardduty_write([other_detector]), [
+		{"op": "replace", "path": "/Sid", "value": "Extra"},
+		{"op": "replace", "path": "/Action", "value": "s3:Put*"},
+	])
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_location([detector]), guardduty_write([detector]), extra])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow Extra の Action", [decl.bucket_policy]))
+}
+
+test_violation_guardduty_key_allow_with_other_action if {
+	widened := json.patch(key_guardduty([detector]), [{"op": "replace", "path": "/Action", "value": ["kms:GenerateDataKey", "kms:Decrypt"]}])
+	rcs := replace(
+		replace(valid, guardduty_bucket([detector], [detector])),
+		key_policy([key_admin, key_trail, key_config, widened, describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow GuardDutyEncrypt の Action", [decl.key_policy]))
+}
+
+test_violation_guardduty_deny_names_other_key if {
+	broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "arn:aws:kms:ap-northeast-1:111111111111:key/other"}])
+	said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+}
+
+test_violation_guardduty_deny_names_key_in_other_region if {
+	broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "arn:aws:kms:us-east-1:123456789012:key/k"}])
+	said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+}
+
+test_violation_guardduty_allow_with_non_string_action if {
+	odd := json.patch(guardduty_write([detector]), [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", 42]}])
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_location([detector]), odd])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow AWSGuardDutyWrite の Action", [decl.bucket_policy]))
 }
