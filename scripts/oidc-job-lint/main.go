@@ -1804,7 +1804,7 @@ func eventsAllowed(keys []string, k cientry.Kind) bool {
 
 // entryCredential は、入口 make ci-<kind>-<envRoot> の envRoot を末尾の -identity か -workload で切り、
 // 資格情報が取るべき env と role を返します（ADR-0604 決定3・4・8）。use case を対象とする種別（[cientry.Kind.Usecase]）では、
-// envRoot を種別が対象とする env（[cientry.Kind.Envs]）のうち最も長く前に当たるもので切り、種別の use case の role を返す。
+// envRoot を種別が対象とする env（[cientry.Kind.Envs]）のうち最も長く前に当たるもので切り、残りの use case の role（[cientry.Kind.UsecaseRoleFor]）を返す。
 // どちらの接尾辞でもないか、env が空か、use case を対象とする種別で当たる env が無いか use case の名前が空か、種別が登録簿に
 // 無ければ ok を偽にする。
 func entryCredential(kind, envRoot string) (env, role string, ok bool) {
@@ -1821,7 +1821,7 @@ func entryCredential(kind, envRoot string) (env, role string, ok bool) {
 		if env == "" {
 			return "", "", false
 		}
-		return env, k.UsecaseRole, true
+		return env, k.UsecaseRoleFor(strings.TrimPrefix(envRoot, env+"-")), true
 	}
 	env, root, ok := cientry.SplitEnvRoot(envRoot)
 	if !ok {

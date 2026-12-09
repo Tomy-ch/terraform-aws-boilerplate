@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab" }
   name_prefix                  = "tabp-admin"
   env                          = "admin"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -156,6 +156,20 @@ run "policies" {
   override_resource {
     target = aws_iam_policy.manage
     values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage" }
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   assert {
@@ -2931,7 +2945,7 @@ run "policy_length_image_registry" {
     env                          = "sandbox"
     bootstrap_read_role          = null
     bootstrap_member_account_ids = {}
-    name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789a-sandbox"
+    name_prefix                  = "abcdefghijklmnopqrstuvwxyz01234567-sandbox"
     state_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 1)
     state_key_arn                = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn               = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
@@ -2994,8 +3008,8 @@ run "policy_length_image_registry" {
   }
 
   assert {
-    condition     = length(aws_iam_role.this["unlock_identity"].name) == 64
-    error_message = "境界の入力で、最も長い role 名が IAM の上限の 64 文字になっていません。"
+    condition     = length(aws_iam_role.this["integration_config"].name) == 64 && alltrue([for r in values(aws_iam_role.this) : length(r.name) <= 64])
+    error_message = "境界の入力で、sandbox の最も長い role 名（Config の検証の role）が IAM の上限の 64 文字になっていません。"
   }
 
   assert {
@@ -3004,8 +3018,8 @@ run "policy_length_image_registry" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.this) == 6
-    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role を含む）の inline policy の数が6つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_role_policy.this) == 7
+    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role と Config の検証の role を含む）の inline policy の数が7つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -3075,7 +3089,7 @@ run "policy_length_image_registry_aws" {
     env                          = "sandbox"
     bootstrap_read_role          = null
     bootstrap_member_account_ids = {}
-    name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789a-sandbox"
+    name_prefix                  = "abcdefghijklmnopqrstuvwxyz01234567-sandbox"
     state_bucket_arn             = format("arn:aws:s3:::%063d", 1)
     state_key_arn                = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn               = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
@@ -3137,8 +3151,8 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_role.this["unlock_identity"].name) == 64
-    error_message = "境界の入力で、最も長い role 名が IAM の上限の 64 文字になっていません。"
+    condition     = length(aws_iam_role.this["integration_config"].name) == 64 && alltrue([for r in values(aws_iam_role.this) : length(r.name) <= 64])
+    error_message = "境界の入力で、sandbox の最も長い role 名（Config の検証の role）が IAM の上限の 64 文字になっていません。"
   }
 
   assert {
@@ -3147,8 +3161,8 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.this) == 6
-    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role を含む）の inline policy の数が6つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_role_policy.this) == 7
+    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role と Config の検証の role を含む）の inline policy の数が7つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -3172,7 +3186,7 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = one([for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st.Resource if st.Sid == "PublishTopics"]) == ["arn:aws:sns:ap-southeast-5:123456789012:abcdefghijklmnopqrstuvwxyz0123456789a-sandbox-ops-*", "arn:aws:sns:us-east-1:123456789012:abcdefghijklmnopqrstuvwxyz0123456789a-sandbox-ops-*"]
+    condition     = one([for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st.Resource if st.Sid == "PublishTopics"]) == ["arn:aws:sns:ap-southeast-5:123456789012:abcdefghijklmnopqrstuvwxyz01234567-sandbox-ops-*", "arn:aws:sns:us-east-1:123456789012:abcdefghijklmnopqrstuvwxyz01234567-sandbox-ops-*"]
     error_message = "aws の partition の境界の入力で、us-east-1 の ARN が足されていません。"
   }
 
@@ -3544,6 +3558,20 @@ run "no_governance_in_dev" {
   }
 
   assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
+  }
+
+  assert {
     condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
     error_message = "dev の plan の role に、統制の構成物の読み取りが入っています。"
   }
@@ -3687,6 +3715,49 @@ run "no_governance_in_dev" {
 
 # security だけが security-tooling の policy と boundary を持ち、共有の workload の policy の文書は env で変えない
 # （deployment-identity/ADR-0201 決定13・14・15・17・18）。
+run "finding_notification_in_us_east_1" {
+  command   = apply
+  state_key = "finding_notification_in_us_east_1"
+
+  variables {
+    name_prefix                  = "tabp-security"
+    env                          = "security"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+    log_archive_account_id       = "333333333333"
+    state_key_arn                = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:us-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-east-1" }
+  }
+
+  assert {
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Effect, flatten([st.Action]), st.Resource, try(st.Condition, null)] if length([for a in flatten([st.Action]) : a if startswith(lower(a), "events:") || startswith(lower(a), "sqs:")]) > 0]] == [
+      [
+        ["ManageFindingNotificationRule", "Allow", ["events:DeleteRule", "events:PutRule", "events:RemoveTargets"], "arn:aws:events:us-east-1:123456789012:rule/tabp-security-sec-guardduty", null],
+        ["PutFindingNotificationTarget", "Allow", ["events:PutTargets"], "arn:aws:events:us-east-1:123456789012:rule/tabp-security-sec-guardduty", { "ForAllValues:ArnEquals" = { "events:TargetArn" = ["arn:aws:sns:us-east-1:123456789012:tabp-security-ops-notification"] }, Null = { "events:TargetArn" = "false" } }],
+        ["ManageFindingNotificationQueue", "Allow", ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], "arn:aws:sqs:us-east-1:123456789012:tabp-security-sec-guardduty-dlq", null],
+      ],
+      [
+        ["ReadFindingNotificationRule", "Allow", ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], "arn:aws:events:us-east-1:123456789012:rule/tabp-security-sec-guardduty", null],
+        ["ReadFindingNotificationQueue", "Allow", ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], "arn:aws:sqs:us-east-1:123456789012:tabp-security-sec-guardduty-dlq", null],
+      ],
+    ]
+    error_message = "provider の region が us-east-1 のとき、events と sqs の Action を持つ文が、us-east-1 の rule・dead-letter queue・Topic を名指す5つの文のちょうどではありません。"
+  }
+
+  assert {
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue"],
+      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue"],
+    ]
+    error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
+  }
+}
+
 run "security_tooling_in_security" {
   command = apply
 
@@ -3762,16 +3833,54 @@ run "security_tooling_in_security" {
         Resource  = ["arn:aws:iam::123456789012:role/tabp-security-sec-*"]
         Condition = { StringEquals = { "iam:PassedToService" = ["cloudtrail.amazonaws.com"] } }
       },
+      { Sid = "ManageFindingNotificationRule", Effect = "Allow", Action = ["events:DeleteRule", "events:PutRule", "events:RemoveTargets"], Resource = "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty" },
+      {
+        Sid      = "PutFindingNotificationTarget"
+        Effect   = "Allow"
+        Action   = "events:PutTargets"
+        Resource = "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty"
+        Condition = {
+          "ForAllValues:ArnEquals" = { "events:TargetArn" = ["arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification"] }
+          Null                     = { "events:TargetArn" = "false" }
+        }
+      },
+      { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq" },
     ] && aws_iam_policy.security_tooling[0].name == "tabp-security-ci-apply-security-tooling"
-    error_message = "security-tooling の管理の policy が、組織の trail の作成・logging の開始・更新と、組織の trail を作る主体の組織と CloudTrail の SLR の読みと、security-tooling の接頭辞と boundary に限った role の書き込みと CloudTrail への PassRole になっていません。"
+    error_message = "security-tooling の管理の policy が、組織の trail の作成・logging の開始・更新と、組織の trail を作る主体の組織と CloudTrail の SLR の読みと、security-tooling の接頭辞と boundary に限った role の書き込みと CloudTrail への PassRole と、finding の通知の rule・target・dead-letter queue の管理になっていません。"
   }
 
   assert {
     condition = jsondecode(aws_iam_policy.security_tooling_read[0].policy).Statement == [
       { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = "arn:aws:cloudtrail:ap-northeast-1:*:trail/tabp-organization" },
       { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
+      { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty" },
+      { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq" },
     ] && aws_iam_policy.security_tooling_read[0].name == "tabp-security-ci-apply-security-tooling-read"
-    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails になっていません。"
+    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りになっていません。"
+  }
+
+  # IAM は Action の大文字と小文字を区別しないので、小文字にそろえて比べる。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ])
+    error_message = "security で、events か sqs の Action が、security-tooling の2つの policy のほかの policy に在ります。"
+  }
+
+  # sort は list を返すので、右辺の型を揃える。
+  assert {
+    condition = sort(distinct(flatten([for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [for a in flatten([st.Action]) : a if startswith(a, "events:") || startswith(a, "sqs:")]]]))) == tolist([
+      "events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
+      "sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes",
+    ])
+    error_message = "security-tooling の2つの policy の events と sqs の Action が、finding の通知に要る 12 のちょうどではありません（message の読み・削除・移動・送信、queue の権限と tag の書き込みなどを与えない）。"
   }
 
   assert {
@@ -3848,6 +3957,20 @@ run "no_governance_in_log_archive" {
     bootstrap_member_account_ids = {}
     break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
     management_account_id        = "444444444444"
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   # メンバーは管理アカウントが共有する account-ids の parameter を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
@@ -4225,6 +4348,20 @@ run "image_registry_in_stg" {
   }
 
   assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
+  }
+
+  assert {
     condition = [
       aws_iam_policy.image_registry[*].name,
       aws_iam_policy.image_registry_read[*].name,
@@ -4248,6 +4385,20 @@ run "image_registry_in_prd" {
     bootstrap_member_account_ids = {}
     break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
     log_archive_account_id       = "333333333333"
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   assert {
@@ -4482,6 +4633,20 @@ run "storage_permissions_in_sandbox" {
   override_data {
     target = data.aws_caller_identity.current
     values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   assert {
@@ -5874,6 +6039,20 @@ run "ec2_report_with_identity_center" {
       role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
       key_alias_name = "alias/tabp-ec2-report"
     }
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   assert {

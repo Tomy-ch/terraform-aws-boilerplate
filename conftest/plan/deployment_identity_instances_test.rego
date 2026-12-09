@@ -47,7 +47,8 @@ direct(inp) := msgs if {
 	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	integration := data.plan.deployment_identity_integration_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	cleanup := data.plan.deployment_identity_cleanup_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
-	all := (((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration) | cleanup
+	integration_config := data.plan.deployment_identity_integration_config_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	all := ((((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration) | cleanup) | integration_config
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
 
@@ -129,6 +130,14 @@ test_violation_member_integration_role if {
 	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTEG-06]", messages(member_input([])))
 }
 
+# Config の検証の role も宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、Config を常駐させるアカウントで Config を止められる role になる。
+test_violation_member_integration_config_role if {
+	address := data.policy_plan.deployment_identity.integration_config_role.role
+	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-integration-config"}, "after_unknown": {}}}
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-INTCFG-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTCFG-06]", messages(member_input([])))
+}
+
 # 掃除の role も宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、その instance の違反として報告する。
 test_violation_member_cleanup_role if {
 	address := data.policy_plan.deployment_identity.cleanup_role.role
@@ -168,6 +177,16 @@ test_pass_member_cleanup_role_reads_canonical_management_account if {
 
 	without_canonical := [file("sb.json", []), file("di.json", array.concat([sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")], [sandbox_cleanup_policy]))]
 	fixture.has(management_message, p.deny) with input as without_canonical with data.policy_plan as sandbox_decl
+}
+
+# sandbox の instance は、Config の検証の role の規則を、その instance の env（sandbox）で受ける。role と inline policy が無ければ、
+# その instance の違反として報告する。
+test_violation_sandbox_member_without_integration_config_role if {
+	inp := [file("sb.json", []), file("di.json", [sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")])]
+	msgs := p.deny with input as inp with data.policy_plan as sandbox_decl
+	every a in [data.policy_plan.deployment_identity.integration_config_role.role, data.policy_plan.deployment_identity.integration_config_role.policy] {
+		sprintf("[PLAN-DIM-01] instance s: [PLAN-INTCFG-00] env sandbox の instance に、Config の検証の role の宣言の %s がありません", [a]) in msgs
+	}
 }
 
 test_violation_member_form_requirement_governance_not_declared if {
