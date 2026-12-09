@@ -18,7 +18,7 @@ const (
 
 	httpKey   = "s3api list-objects-v2 " + bucket + " " + httpEndpoint
 	httpsKey  = "s3api list-objects-v2 " + bucket
-	listKey   = "s3api list-objects-v2 " + bucket + " " + prefix
+	listKey   = "s3api list-objects-v2 " + bucket + " " + objKey
 	headKey   = "s3api head-object " + bucket + " " + objKey
 	listed    = `{"Contents":[{"Key":"` + objKey + `"}]}`
 	encrypted = `{"ServerSideEncryption":"aws:kms","SSEKMSKeyId":"` + keyARN + `"}`
@@ -76,7 +76,7 @@ func Test_deliverTo(t *testing.T) {
 		assert.Equal(t, []string{
 			"s3api list-objects-v2 --bucket " + bucket + " --max-keys 1 --endpoint-url " + httpEndpoint + s3Tail,
 			"s3api list-objects-v2 --bucket " + bucket + " --max-keys 1" + s3Tail,
-			"s3api list-objects-v2 --bucket " + bucket + " --prefix " + prefix + " --max-keys 1" + s3Tail,
+			"s3api list-objects-v2 --bucket " + bucket + " --prefix " + objKey + " --max-keys 1 --no-paginate" + s3Tail,
 			"s3api head-object --bucket " + bucket + " --key " + objKey + s3Tail,
 		}, h.aws.Calls)
 		assert.Empty(t, clk.slept)
@@ -151,22 +151,33 @@ func Test_deliverTo(t *testing.T) {
 	})
 }
 
-func Test_awaitObject(t *testing.T) {
+func Test_awaitCheckFile(t *testing.T) {
 	t.Parallel()
 
-	t.Run("届くまで間隔を空けて読み、最初の object の key を返す", func(t *testing.T) {
+	t.Run("届くまで間隔を空けて一覧を読み、見つけたら head-object の応答を返す", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, nil)
+		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: encrypted}})
 		h.aws.Queue[listKey] = []replicatest.Result{{Out: "{}"}, {Out: `{"Contents":[]}`}, {Out: listed}}
 		s, _ := newStage(t, h)
 		clk := &fakeClock{}
 
-		key, err := awaitObject(s, clk.clock(), testTarget())
+		head, err := awaitCheckFile(s, clk.clock(), testTarget())
 		require.NoError(t, err)
-		assert.Equal(t, objKey, key)
+		assert.Equal(t, encrypted, string(head))
 		assert.Equal(t, []time.Duration{deliveryInterval, deliveryInterval}, clk.slept)
-		assert.Len(t, h.aws.Calls, 3)
+		assert.Len(t, h.aws.Calls, 4)
+	})
+
+	t.Run("prefix に当たるほかの key は、確かめの object として受けない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: `{"Contents":[{"Key":"` + objKey + `-other"}]}`}})
+		s, _ := newStage(t, h)
+
+		_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
+		require.ErrorIs(t, err, errNotDelivered)
+		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "head-object")
 	})
 
 	t.Run("上限の回数まで届かなければ、判定できないことを返す", func(t *testing.T) {
@@ -176,34 +187,36 @@ func Test_awaitObject(t *testing.T) {
 		s, _ := newStage(t, h)
 		clk := &fakeClock{}
 
-		_, err := awaitObject(s, clk.clock(), testTarget())
+		_, err := awaitCheckFile(s, clk.clock(), testTarget())
 		require.ErrorIs(t, err, errNotDelivered)
 		assert.Len(t, h.aws.Calls, deliveryAttempts)
 		assert.Len(t, clk.slept, deliveryAttempts-1)
 	})
 
-	for name, body := range map[string]string{"JSON でない応答": "x", "Key の無い object": `{"Contents":[{"Size":1}]}`} {
-		t.Run(name+"は、読めない応答にする", func(t *testing.T) {
-			t.Parallel()
-
-			h := newHarness(t, map[string]replicatest.Result{listKey: {Out: body}})
-			s, _ := newStage(t, h)
-
-			_, err := awaitObject(s, (&fakeClock{}).clock(), testTarget())
-			require.ErrorIs(t, err, replica.ErrResponse)
-		})
-	}
-
-	t.Run("aws の失敗はそのまま返す", func(t *testing.T) {
+	t.Run("JSON でない一覧は、読めない応答にする", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{listKey: {Err: replica.ErrAWS}})
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "x"}})
 		s, _ := newStage(t, h)
 
-		_, err := awaitObject(s, (&fakeClock{}).clock(), testTarget())
-		require.ErrorIs(t, err, replica.ErrAWS)
-		assert.Len(t, h.aws.Calls, 1)
+		_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
+		require.ErrorIs(t, err, replica.ErrResponse)
 	})
+
+	for name, r := range map[string]map[string]replicatest.Result{
+		"一覧":          {listKey: {Err: replica.ErrAWS}},
+		"head-object": {listKey: {Out: listed}, headKey: {Err: replica.ErrAWS}},
+	} {
+		t.Run(name+"の aws の失敗はそのまま返す", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, r)
+			s, _ := newStage(t, h)
+
+			_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
+			require.ErrorIs(t, err, replica.ErrAWS)
+		})
+	}
 }
 
 func Test_checkEncryption(t *testing.T) {
@@ -212,12 +225,11 @@ func Test_checkEncryption(t *testing.T) {
 	t.Run("この run の鍵の SSE-KMS なら合格", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: encrypted}})
-		s, out := newStage(t, h)
+		s, out := newStage(t, newHarness(t, nil))
 
-		require.NoError(t, checkEncryption(s, testTarget(), objKey))
+		require.NoError(t, checkEncryption(s, testTarget(), []byte(encrypted)))
 		require.NoError(t, s.Report.Result())
-		assert.Contains(t, out.String(), "✅ Config が書いた object は、この run の配信先の鍵で暗号化されている")
+		assert.Contains(t, out.String(), "✅ Config の書き込みの確かめの object は、この run の配信先の鍵で暗号化されている")
 	})
 
 	for name, body := range map[string]string{
@@ -228,12 +240,11 @@ func Test_checkEncryption(t *testing.T) {
 		t.Run(name+"なら不合格", func(t *testing.T) {
 			t.Parallel()
 
-			h := newHarness(t, map[string]replicatest.Result{headKey: {Out: body}})
-			s, out := newStage(t, h)
+			s, out := newStage(t, newHarness(t, nil))
 
-			require.NoError(t, checkEncryption(s, testTarget(), objKey))
+			require.NoError(t, checkEncryption(s, testTarget(), []byte(body)))
 			require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
-			assert.Contains(t, out.String(), "❌ Config が書いた object が、この run の配信先の鍵で暗号化されていない")
+			assert.Contains(t, out.String(), "❌ Config の書き込みの確かめの object が、この run の配信先の鍵で暗号化されていない")
 			assertPublic(t, out.String())
 		})
 	}
@@ -241,9 +252,8 @@ func Test_checkEncryption(t *testing.T) {
 	t.Run("JSON でない応答は、読めない応答にする", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: "x"}})
-		s, _ := newStage(t, h)
+		s, _ := newStage(t, newHarness(t, nil))
 
-		require.ErrorIs(t, checkEncryption(s, testTarget(), objKey), replica.ErrResponse)
+		require.ErrorIs(t, checkEncryption(s, testTarget(), []byte("x")), replica.ErrResponse)
 	})
 }
