@@ -1331,6 +1331,15 @@ func Test_absentProbe(t *testing.T) {
 		assert.Empty(t, skip)
 	})
 
+	t.Run("code が notFound を接頭辞に持つだけの別の code は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ThingNotFoundExtra) when calling the GetThing operation: x")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
 	t.Run("別の操作の失敗の code は、無いと読まずにその失敗を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -1406,6 +1415,41 @@ func Test_findingAggregatorPre(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Contains(t, err.Error(), "DescribeHub")
 		assert.Empty(t, skip)
+	})
+
+	// Security Hub が有効でないこと以外の理由の InvalidAccessException は、集約が無いことの根拠にならない。
+	t.Run("describe-hub の InvalidAccessException の message が未購読を示さなければ、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: fail(t, "An error occurred (InvalidAccessException) when calling the DescribeHub operation: x"),
+		})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "DescribeHub")
+		assert.Empty(t, skip)
+	})
+
+	t.Run("describe-hub の未購読の失敗でも、別の操作の名前を載せていれば、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: notSubscribed("GetHub")})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("集約の読み取りの code が合っても操作の名前が違えば、describe-hub を読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, res := range []awsResult{
+			fail(t, "An error occurred (ResourceNotFoundException) when calling the GetOther operation: x"),
+			notSubscribed("GetOther"),
+		} {
+			skip, f, err := pre(t, map[string]awsResult{get: res})
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.Empty(t, skip)
+			assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
+		}
 	})
 
 	t.Run("集約の読み取りが別の code で失敗すれば、describe-hub を読まずにその失敗を返す", func(t *testing.T) {

@@ -30,8 +30,10 @@ const (
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
-	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
-	securityHubNotEnabled = "InvalidAccessException"
+	// securityHubNotEnabled と securityHubNotSubscribed は、Security Hub が有効でないアカウントで Security Hub の API が返す
+	// error code と、message の文言。
+	securityHubNotEnabled    = "InvalidAccessException"
+	securityHubNotSubscribed = "is not subscribed to AWS Security Hub"
 )
 
 // errNothingStaged は、PolicyStaging に付く SCP の文がどれも試さない理由を持つ（SCP が付かないときを含む）ので、試す要求が
@@ -653,7 +655,8 @@ func absentProbe(p stagingProbe, notFound, operation string, read func(n staging
 
 // findingAggregatorPre は、DenySecurityHubChange の要求の前提: sandbox に Security Hub の集約 stagingAggregatorID が無いこと。
 // 集約の読み取りが ResourceNotFoundException なら無い。InvalidAccessException なら describe-hub を読み、それも
-// InvalidAccessException（Security Hub が有効でない）なら、集約は在りえないので無いと読む。Security Hub が有効なのに集約を
+// InvalidAccessException で message が securityHubNotSubscribed を含む（Security Hub が有効でない）なら、集約は在りえない
+// ので無いと読む。Security Hub が有効なのに集約を
 // 読めないときと、それ以外の失敗は、集約の読み取りの失敗を返す。
 func findingAggregatorPre(c *client, n stagingNames) (string, error) {
 	err := c.read(&struct{}{}, "securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n))
@@ -672,7 +675,7 @@ func findingAggregatorPre(c *client, n stagingNames) (string, error) {
 	switch {
 	case hubErr == nil:
 		return "", err
-	case failedWithCode(hubErr, securityHubNotEnabled, "DescribeHub"):
+	case failedWithCode(hubErr, securityHubNotEnabled, "DescribeHub") && strings.Contains(hubErr.Error(), securityHubNotSubscribed):
 		return "", nil
 	default:
 		return "", hubErr
