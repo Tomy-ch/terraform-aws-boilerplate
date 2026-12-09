@@ -20,6 +20,9 @@ decl := {
 		"log-archive": {"address": "module.o.aws_organizations_account.this[\"log-archive\"]", "ou": "PolicyStaging"},
 		"security": {"address": security_account, "ou": "Security"},
 		"sandbox": {"address": sandbox_address, "ou": "Sandbox"},
+		"dev": {"address": "module.o.aws_organizations_account.this[\"dev\"]", "ou": "NonProd"},
+		"stg": {"address": "module.o.aws_organizations_account.this[\"stg\"]", "ou": "NonProd"},
+		"prd": {"address": "module.o.aws_organizations_account.this[\"prd\"]", "ou": "Prod"},
 	},
 	"policies": {k: sprintf("module.o.aws_organizations_policy.this[%q]", [k]) | some k in policy_keys},
 	"attachments": {
@@ -52,7 +55,12 @@ policy_keys := [
 
 unused_not_actions := ["iam:*", "organizations:*", "sts:*"]
 
-unused_exceptions := [sprintf("arn:aws:iam::*:role/tabp-%s-ci-%s", [env, suffix]) |
+unused_account_ids := {
+	"security": "123456789012", "log-archive": "222222222222", "sandbox": "444444444444",
+	"dev": "818181818181", "stg": "828282828282", "prd": "838383838383",
+}
+
+unused_exceptions := [sprintf("arn:aws:iam::%s:role/tabp-%s-ci-%s", [unused_account_ids[env], env, suffix]) |
 	some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]
 	some suffix in ["plan", "apply"]
 ]
@@ -181,6 +189,9 @@ base := [
 	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
 	change(security_account, "aws_organizations_account", {"id": "123456789012", "parent_id": "ou-exam-security"}),
 	change(sandbox_address, "aws_organizations_account", {"id": "444444444444", "parent_id": "ou-exam-sandboxx"}),
+	change("module.o.aws_organizations_account.this[\"dev\"]", "aws_organizations_account", {"id": "818181818181", "parent_id": "ou-exam-nonprodx"}),
+	change("module.o.aws_organizations_account.this[\"stg\"]", "aws_organizations_account", {"id": "828282828282", "parent_id": "ou-exam-nonprodx"}),
+	change("module.o.aws_organizations_account.this[\"prd\"]", "aws_organizations_account", {"id": "838383838383", "parent_id": "ou-exam-prodprod"}),
 	# declarative policy の文書は Statement を持たないので、valid_docs に置かない。
 	change("module.o.aws_organizations_policy.this[\"ec2-defaults\"]", "aws_organizations_policy", {
 		"id": "p-ec2-defaults",
@@ -508,7 +519,7 @@ unused_with(patch) := with_doc("deny-unused-regions", json.patch(unused_statemen
 
 test_violation_unused_regions_shape if {
 	cases := {
-		"[PLAN-ORG-15] deny-unused-regions の文が、Action を持たず": [{"op": "add", "path": "/Action", "value": "s3:*"}],
+		"[PLAN-ORG-15] deny-unused-regions の文が、Sid・Effect": [{"op": "add", "path": "/Principal", "value": "*"}],
 		"[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います": [{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
 		"[PLAN-ORG-15] deny-unused-regions の条件の演算子": [{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "x"}}],
 		"[PLAN-ORG-15] deny-unused-regions の条件が、aws:RequestedRegion": [{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
@@ -524,8 +535,9 @@ test_violation_unused_regions_exceptions if {
 	cases := {
 		"1つ欠ける": array.slice(unused_exceptions, 1, 12),
 		"同じ role の重複で12": array.concat(array.slice(unused_exceptions, 1, 12), [unused_exceptions[1]]),
-		"project が2つ": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/other-security-ci-plan"]),
-		"identity の role": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-apply-identity"]),
+		"project が2つ": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/other-security-ci-plan"]),
+		"identity の role": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/tabp-security-ci-apply-identity"]),
+		"アカウントが *": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-plan"]),
 	}
 	every _, v in cases {
 		fixture.has("[PLAN-ORG-15] deny-unused-regions の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
@@ -537,6 +549,13 @@ test_violation_unused_regions_exceptions_other_project if {
 	others := [replace(v, "role/tabp-", "role/other-") | some v in unused_exceptions]
 	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": others}])
 	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外の role の project other が、policy の名前の project tabp と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 例外の ARN のアカウントが、その env のアカウントでなければ落とす（dev の role を sandbox のアカウントで名指す）。
+test_violation_unused_regions_exception_other_account if {
+	swapped := [replace(v, "818181818181:role/tabp-dev", "444444444444:role/tabp-dev") | some v in unused_exceptions]
+	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": swapped}])
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::444444444444:role/tabp-dev-ci-plan のアカウントが、宣言の dev のアカウントの ID ではない", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_unused_regions_two_statements if {
@@ -553,6 +572,17 @@ test_violation_unused_regions_declaration if {
 	every want, u in cases {
 		fixture.has(want, p.deny) with input as valid with data.policy_plan as {"organization_baseline": json.patch(decl, [{"op": "replace", "path": "/unused_regions", "value": u}])}
 	}
+}
+
+# 集合が同じでも、重複した要素で件数が宣言と違えば落とす。
+test_violation_unused_regions_not_action_duplicate if {
+	docs := unused_with([{"op": "add", "path": "/NotAction/-", "value": "iam:*"}])
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_unused_regions_undeclared if {
+	d := json.patch(decl, [{"op": "remove", "path": "/policies/deny-unused-regions"}])
+	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-unused-regions がありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
 }
 
 test_violation_unused_regions_policy_missing if {
@@ -815,7 +845,10 @@ test_pass_baseline_stop_exception_order if {
 
 test_pass_baseline_stop_follows_sandbox_id if {
 	statements := swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), ["arn:aws:iam::555555555555:role/tabp-sandbox-ci-integration-config"])))
-	baseline_clean(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})))
+	# deny-unused-regions の例外も sandbox のアカウントの ID で名指すので、同じ ID に揃える。
+	unused := json.patch(unused_statement, [{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": [replace(v, "444444444444:", "555555555555:") | some v in unused_exceptions]}])
+	rcs := replace_rc(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})), policy("deny-unused-regions", {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused]}))
+	baseline_clean(rcs)
 }
 
 test_pass_baseline_stop_follows_project if {
