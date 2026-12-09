@@ -52,6 +52,11 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
+// ValidUsecase は、name が宣言の usecase の名前の形かを返します。
+func ValidUsecase(name string) bool {
+	return usecasePattern.MatchString(name)
+}
+
 // CommonSteps は、検証の driver が名前を持つ段（apply・present・drift・destroy の2つ・empty-versions・residue）を返します。destroy が
 // clean だけの宣言は、このうち版を消す2つを持たない（Declaration.Steps）。
 func CommonSteps() []string {
@@ -724,8 +729,8 @@ func (d Declaration) invalidSteps() string {
 	}
 
 	for _, p := range d.Probes {
-		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "probes（形の外か、共通の段と同じ名前）"
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
 		}
 	}
 
@@ -735,8 +740,8 @@ func (d Declaration) invalidSteps() string {
 	}
 
 	for _, p := range d.PostProbes {
-		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "post_probes（形の外か、共通の段と同じ名前）"
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "post_probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
 		}
 	}
 
@@ -747,7 +752,7 @@ func (d Declaration) invalidSteps() string {
 	return ""
 }
 
-// Steps は、verdict が結果を読む段の名前を、make が起動する順に返します。
+// Steps は、verdict が結果を読む段の名前を、検証の入口（scripts/replica-run）が起動する順に返します。
 func (d Declaration) Steps() []string {
 	steps := append([]string{StepApply, StepPresent, StepDrift}, d.Probes...)
 
