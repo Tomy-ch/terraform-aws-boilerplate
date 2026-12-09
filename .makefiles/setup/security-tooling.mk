@@ -14,6 +14,10 @@ endef
 setup-security-tooling-notification-check:
 	$(call SETUP_SECTOOL_RUN,sectool-notification-check)
 
+.PHONY: setup-security-tooling-aggregator-check ## 3.4: Config の組織の aggregator の構成・source の状態・集まったデータの範囲を、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-aggregator-check:
+	$(call SETUP_SECTOOL_RUN,sectool-aggregator-check)
+
 .PHONY: setup-security-tooling-sample-findings ## 3.2: sample finding を1つ作り、Slack に届くことを人が見る（PROFILE=<security の break-glass の role の profile>）
 setup-security-tooling-sample-findings:
 	$(call SETUP_SECTOOL_RUN,sectool-sample-findings)
