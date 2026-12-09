@@ -58,26 +58,7 @@ type configShape struct {
 // その module の regions が引くリージョンの集合（module の output の partition ごとの toset([...])）を読む。
 // -env が variable "env" の許す env でなければ errEnvName。
 func readConfigShape(o options) (configShape, error) {
-	variables, err := parseFile(o.readFile, path.Join(o.usecase, abVariablesFile))
-	if err != nil {
-		return configShape{}, err
-	}
-
-	if err := requireEnv(variables, o.env); err != nil {
-		return configShape{}, err
-	}
-
-	body, err := parseFile(o.readFile, path.Join(o.usecase, abMainFile))
-	if err != nil {
-		return configShape{}, err
-	}
-
-	recorder, err := configRecorderModule(body)
-	if err != nil {
-		return configShape{}, err
-	}
-
-	placed, err := moduleCount(recorder, o.env)
+	placed, body, recorder, err := readConfigPlacement(o)
 	if err != nil {
 		return configShape{}, err
 	}
@@ -88,6 +69,36 @@ func readConfigShape(o options) (configShape, error) {
 	}
 
 	return configShape{placed: placed, regions: regions}, nil
+}
+
+// readConfigPlacement は、-env で Config を置くか（module config_recorder の count）を、リージョンを読まずに返す。読んだ
+// main.tf と module config_recorder も返す。-env が variable "env" の許す env でなければ errEnvName。
+func readConfigPlacement(o options) (bool, *hclsyntax.Body, *hclsyntax.Block, error) {
+	variables, err := parseFile(o.readFile, path.Join(o.usecase, abVariablesFile))
+	if err != nil {
+		return false, nil, nil, err
+	}
+
+	if err := requireEnv(variables, o.env); err != nil {
+		return false, nil, nil, err
+	}
+
+	body, err := parseFile(o.readFile, path.Join(o.usecase, abMainFile))
+	if err != nil {
+		return false, nil, nil, err
+	}
+
+	recorder, err := configRecorderModule(body)
+	if err != nil {
+		return false, nil, nil, err
+	}
+
+	placed, err := moduleCount(recorder, o.env)
+	if err != nil {
+		return false, nil, nil, err
+	}
+
+	return placed, body, recorder, nil
 }
 
 // configRecorderModule は、body の module のうち、source が configRecorderSource であるただ1つ。
@@ -173,6 +184,10 @@ func usedRegions(o options, module *hclsyntax.Block, outputs *hclsyntax.Body) (m
 		return nil, xerrors.Wrap(errDeclShape, "module "+module.Labels[0]+" の home_region が data.aws_region.<name>.region ではありません")
 	}
 
+	if !usedOutputShape(outputs) {
+		return nil, xerrors.Wrap(errDeclShape, "module "+module.Labels[0]+" の output "+usedRegionsOutput+" が { aws = toset([var.home_region, \"us-east-1\"]) } ではありません")
+	}
+
 	var value []*hclsyntax.Attribute
 
 	for _, b := range outputs.Blocks {
@@ -204,6 +219,65 @@ func usedRegions(o options, module *hclsyntax.Block, outputs *hclsyntax.Body) (m
 	slices.Sort(regions)
 
 	return map[string][]string{"aws": regions}, nil
+}
+
+// usedOutputShape は、outputs が output usedRegionsOutput をちょうど1つ持ち、その value が
+// { aws = toset([var.home_region, "us-east-1"]) } の形か。usedRegions は値を評価せずにこの形から組むので、形が変われば読まない。
+func usedOutputShape(outputs *hclsyntax.Body) bool {
+	var value []*hclsyntax.Attribute
+
+	for _, b := range outputs.Blocks {
+		if b.Type == "output" && len(b.Labels) == 1 && b.Labels[0] == usedRegionsOutput {
+			a, ok := b.Body.Attributes["value"]
+			if !ok {
+				return false
+			}
+
+			value = append(value, a)
+		}
+	}
+
+	if len(value) != 1 {
+		return false
+	}
+
+	obj, ok := value[0].Expr.(*hclsyntax.ObjectConsExpr)
+	if !ok || len(obj.Items) != 1 {
+		return false
+	}
+
+	key, ok := obj.Items[0].KeyExpr.(*hclsyntax.ObjectConsKeyExpr)
+	if !ok || hcl.ExprAsKeyword(key) != "aws" {
+		return false
+	}
+
+	call, ok := obj.Items[0].ValueExpr.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "toset" || len(call.Args) != 1 {
+		return false
+	}
+
+	tuple, ok := call.Args[0].(*hclsyntax.TupleConsExpr)
+	if !ok || len(tuple.Exprs) != 2 {
+		return false
+	}
+
+	home, ok := tuple.Exprs[0].(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(home.Traversal) != 2 || home.Traversal.RootName() != "var" {
+		return false
+	}
+
+	if a, ok := home.Traversal[1].(hcl.TraverseAttr); !ok || a.Name != "home_region" {
+		return false
+	}
+
+	east, ok := tuple.Exprs[1].(*hclsyntax.TemplateExpr)
+	if !ok || !east.IsStringLiteral() {
+		return false
+	}
+
+	v, diags := east.Value(nil)
+
+	return !diags.HasErrors() && v.AsString() == "us-east-1"
 }
 
 // isRegionRef は、attr が data.aws_region.<name>.region か。

@@ -288,6 +288,20 @@ func Test_expectedAggregation(t *testing.T) {
 		assert.Equal(t, []string{"us-east-1"}, regions)
 	})
 
+	t.Run("記録を置かない sandbox の root の providers.tf は読まない（無くても通る）", func(t *testing.T) {
+		t.Parallel()
+
+		files := aggFiles()
+		delete(files, path.Join(testUsecase, envRootsFromSectool, sandboxEnv, "providers.tf"))
+
+		o := aggOptions()
+		o.readFile = readFiles(files)
+
+		_, regions, err := expectedAggregation(o, aggIDs(), "aws")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, regions)
+	})
+
 	t.Run("env の root の provider のリージョンが env によって違えば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 

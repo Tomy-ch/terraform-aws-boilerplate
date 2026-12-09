@@ -104,21 +104,26 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	)
 
 	for _, env := range slices.Sorted(slices.Values(envs)) {
-		region, err := envProviderRegion(o, env)
+		ab.env = env
+
+		// 記録を置かない env（sandbox）の root は読まない。
+		placed, _, _, err := readConfigPlacement(ab)
 		if err != nil {
 			return nil, nil, err
 		}
 
+		if !placed {
+			continue
+		}
+
 		// 使うリージョンは、その env の root の provider のリージョンから組む（repository-wide/ADR-0209 決定8）。
-		ab.env, ab.region = env, region
+		if ab.region, err = envProviderRegion(o, env); err != nil {
+			return nil, nil, err
+		}
 
 		shape, err := readConfigShape(ab)
 		if err != nil {
 			return nil, nil, err
-		}
-
-		if !shape.placed {
-			continue
 		}
 
 		got := slices.Sorted(slices.Values(shape.regions[partition]))

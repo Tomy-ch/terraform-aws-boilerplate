@@ -77,6 +77,12 @@ module "config_recorder" {
 		aws = toset(["ap-northeast-1", "us-east-1"])
 	}
 }
+
+output "used_by_partition" {
+	value = {
+		aws = toset([var.home_region, "us-east-1"])
+	}
+}
 `
 	getConfigRole      = "iam get-role --role-name " + configRole
 	describeRecorder   = "configservice describe-configuration-recorders"
@@ -414,10 +420,16 @@ func Test_usedRegions(t *testing.T) {
 		})
 	}
 
+	used := "output \"used_by_partition\" {\n\tvalue = { aws = toset([var.home_region, \"us-east-1\"]) }\n}\n"
+	byPartition := "output \"by_partition\" {\n\tvalue = { aws = toset([\"ap-northeast-1\", \"us-east-1\"]) }\n}\n"
+
+	// used_by_partition の形を満たしたうえで、by_partition の読み取りの分岐に届かせる。
 	for name, outputs := range map[string]string{
-		"by_partition が無ければ":   "output \"other\" {\n\tvalue = {}\n}\n",
-		"by_partition が2つなら":   abRegionsTF + abRegionsTF,
-		"by_partition が読めなければ": "output \"by_partition\" {\n\tvalue = local.x\n}\n",
+		"used_by_partition が無ければ":  byPartition,
+		"used_by_partition の形が違えば": byPartition + "output \"used_by_partition\" {\n\tvalue = { aws = toset([\"ap-northeast-1\", \"us-east-1\"]) }\n}\n",
+		"by_partition が無ければ":       used,
+		"by_partition が2つなら":       used + byPartition + byPartition,
+		"by_partition が読めなければ":     used + "output \"by_partition\" {\n\tvalue = local.x\n}\n",
 	} {
 		t.Run(name+" errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -1661,5 +1673,97 @@ func Test_containsValue(t *testing.T) {
 	t.Run("含まなければ false", func(t *testing.T) {
 		t.Parallel()
 		assert.False(t, containsValue("bad", "a@example.com"))
+	})
+}
+
+func Test_usedOutputShape(t *testing.T) {
+	t.Parallel()
+
+	output := func(value string) string {
+		return "output \"used_by_partition\" {\n\tvalue = " + value + "\n}\n"
+	}
+
+	t.Run("{ aws = toset([var.home_region, \"us-east-1\"]) } を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, usedOutputShape(parseBody(t, abRegionsTF)))
+	})
+
+	t.Run("output が無いか2つ在るか value が無ければ受けない", func(t *testing.T) {
+		t.Parallel()
+
+		ok := output(`{ aws = toset([var.home_region, "us-east-1"]) }`)
+
+		for name, src := range map[string]string{
+			"無い":        "output \"by_partition\" {\n\tvalue = {}\n}\n",
+			"2つ":        ok + ok,
+			"value が無い": "output \"used_by_partition\" {\n\tdescription = \"x\"\n}\n",
+		} {
+			assert.False(t, usedOutputShape(parseBody(t, src)), name)
+		}
+	})
+
+	t.Run("値の形が違えば受けない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, value := range []string{
+			`{ aws = toset(["ap-northeast-1", "us-east-1"]) }`,
+			`{ aws = toset([var.home_region]) }`,
+			`{ aws = toset([var.home_region, "us-east-1", "us-west-2"]) }`,
+			`{ aws = toset([var.other, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-west-2"]) }`,
+			`{ aws = toset([var.home_region, "${var.x}"]) }`,
+			`{ aws = tolist([var.home_region, "us-east-1"]) }`,
+			`{ aws = [var.home_region, "us-east-1"] }`,
+			`{ aws-us-gov = toset([var.home_region, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-east-1"]), aws-cn = toset([var.home_region, "us-east-1"]) }`,
+			`var.used`,
+		} {
+			assert.False(t, usedOutputShape(parseBody(t, output(value))), value)
+		}
+	})
+}
+
+func Test_readConfigPlacement(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sandbox では置かず、ほかの env では置き、リージョンを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		files := abFiles()
+		// リージョンの読み取りに届けば落ちる形にして、置くかの判定がリージョンに依らないことを確かめる。
+		delete(files, abRegionsPath)
+
+		for env, want := range map[string]bool{"sandbox": false, "dev": true, "admin": true} {
+			o := abOptions(files)
+			o.env = env
+
+			placed, body, recorder, err := readConfigPlacement(o)
+			require.NoError(t, err, env)
+			assert.Equal(t, want, placed, env)
+			require.NotNil(t, body, env)
+			require.NotNil(t, recorder, env)
+			assert.Equal(t, "config_recorder", recorder.Labels[0], env)
+		}
+	})
+
+	t.Run("宣言に無い env は errEnvName", func(t *testing.T) {
+		t.Parallel()
+
+		o := abOptions(abFiles())
+		o.env = "qa"
+
+		_, _, _, err := readConfigPlacement(o)
+		require.ErrorIs(t, err, errEnvName)
+	})
+
+	t.Run("config_recorder の module が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := abFiles()
+		files[path.Join(testUsecase, abMainFile)] = "module \"default_regions\" {\n\tsource = \"../../modules/default-regions\"\n}\n"
+
+		_, _, _, err := readConfigPlacement(abOptions(files))
+		require.ErrorIs(t, err, errDeclShape)
 	})
 }
