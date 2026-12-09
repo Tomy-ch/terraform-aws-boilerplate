@@ -424,7 +424,8 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 照らし、消す。手順は `make ci-test-sandbox-<use-case>`（`ci-test-<env>-<use-case>`）が持ち、検証の fixture
 （`usecases/<use-case>/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が apply し、destroy し、残りを
 期待残存の宣言と照らす。apply と destroy の間に、use case の検証の中身（`scripts/replica-probe-<use-case>`）が、宣言の
-`probes` の段を実行する。use case ごとの job は並んで走る。複製の接頭辞が use case ごとに違うので、複製は重ならない。
+`probes` の段を実行する。段の順と引数は、検証の入口（`scripts/replica-run`）が宣言と検証の中身の段の登録から組み、
+make の入口はそれを1回呼ぶ。use case ごとの job は並んで走る。複製の接頭辞が use case ごとに違うので、複製は重ならない。
 audit-evidence と private-aws-access は、掃除の job を持たない。期待残存の宣言が、複製を消す種類を持たないからである。
 打ち切りや失敗で残った複製は、次の run の残存の照合が余剰として数えて赤にし、人が消す（audit-evidence は、記録中の trail が残ると、消すまで保管庫への配信が続くことがある）。
 

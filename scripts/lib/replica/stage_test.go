@@ -57,7 +57,12 @@ func toolProbes(name string, flags []string, tool replica.Tool, run func(*replic
 		}}
 	}
 
-	steps[name] = replica.Step{Flags: flags, Tool: tool, Run: run}
+	step := replica.Step{Flags: flags, Tool: tool, Run: run}
+	if slices.Contains(flags, "fixture") {
+		step.Fixture = name
+	}
+
+	steps[name] = step
 
 	return steps
 }
@@ -1203,25 +1208,30 @@ func Test_registered(t *testing.T) {
 		t.Parallel()
 
 		assert.True(t, replica.Registered(map[string]replica.Step{
-			"backend-write": {Flags: []string{"fixture"}, Tool: terraform, Run: ok},
+			"backend-write": {Flags: []string{"fixture"}, Fixture: "backend-write", Tool: terraform, Run: ok},
 			"deny":          {Flags: []string{"region", "resident"}, Tool: aws, Run: ok}, "e2e": {Tool: aws, Run: ok},
 		}))
 		assert.True(t, replica.Registered(nil))
 	})
 
 	for name, steps := range map[string]map[string]replica.Step{
-		"path の区切りを含む名前":       {"../x": {Tool: aws, Run: ok}},
-		"大文字の名前":               {"E2E": {Tool: aws, Run: ok}},
-		"空の名前":                 {"": {Tool: aws, Run: ok}},
-		"検証の driver の段と同じ名前":   {"residue": {Tool: aws, Run: ok}},
-		"Run が無い":              {"e2e": {Tool: aws}},
-		"知らない flag":            {"e2e": {Flags: []string{"zone"}, Tool: aws, Run: ok}},
-		"共通の flag を Flags に書く": {"e2e": {Flags: []string{"work"}, Tool: aws, Run: ok}},
-		"正しい段と、形の外の段":          {"e2e": {Tool: aws, Run: ok}, "x/y": {Tool: aws, Run: ok}},
-		"道具が無い":                {"e2e": {Run: ok}},
-		"道具が2つの値のどちらでもない":      {"e2e": {Tool: "terraform,aws", Run: ok}},
-		"道具が大文字":               {"e2e": {Tool: "AWS", Run: ok}},
-		"正しい段と、道具の無い段":         {"e2e": {Tool: terraform, Run: ok}, "deny": {Run: ok}},
+		"path の区切りを含む名前":                     {"../x": {Tool: aws, Run: ok}},
+		"大文字の名前":                             {"E2E": {Tool: aws, Run: ok}},
+		"空の名前":                               {"": {Tool: aws, Run: ok}},
+		"検証の driver の段と同じ名前":                 {"residue": {Tool: aws, Run: ok}},
+		"Run が無い":                            {"e2e": {Tool: aws}},
+		"知らない flag":                          {"e2e": {Flags: []string{"zone"}, Tool: aws, Run: ok}},
+		"共通の flag を Flags に書く":               {"e2e": {Flags: []string{"work"}, Tool: aws, Run: ok}},
+		"正しい段と、形の外の段":                        {"e2e": {Tool: aws, Run: ok}, "x/y": {Tool: aws, Run: ok}},
+		"道具が無い":                              {"e2e": {Run: ok}},
+		"道具が2つの値のどちらでもない":                    {"e2e": {Tool: "terraform,aws", Run: ok}},
+		"道具が大文字":                             {"e2e": {Tool: "AWS", Run: ok}},
+		"正しい段と、道具の無い段":                       {"e2e": {Tool: terraform, Run: ok}, "deny": {Run: ok}},
+		"段の登録を出す目的と同じ名前":                     {"steps": {Tool: aws, Run: ok}},
+		"flag の重なり":                          {"e2e": {Flags: []string{"region", "region"}, Tool: aws, Run: ok}},
+		"fixture の flag に directory が無い":     {"oob": {Flags: []string{"fixture"}, Tool: terraform, Run: ok}},
+		"fixture の flag が無いのに directory を書く": {"oob": {Fixture: "replica", Tool: terraform, Run: ok}},
+		"fixture の directory が path を含む":     {"oob": {Flags: []string{"fixture"}, Fixture: "../replica", Tool: terraform, Run: ok}},
 	} {
 		t.Run(name+"は false", func(t *testing.T) {
 			t.Parallel()
