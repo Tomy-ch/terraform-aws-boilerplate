@@ -176,7 +176,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging に EC2 の declarative policy が付いているときは、移すと sandbox にその値が置かれるので、昇格の前に sandbox について account status report を見る（3.15）。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging で試している policy（`local.attachments` の PolicyStaging の一覧）に EC2 の declarative policy が在るときは、移すと sandbox にその値が新しく置かれるので、昇格の前に sandbox について account status report を見る（3.15）。最終の付け先に Sandbox を含む policy の写しは、sandbox に既に効いているので当たらない。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
 
    ```sh
    make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
