@@ -70,17 +70,22 @@ make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の pe
 
 ### 3.4 使うリージョンの外の GuardDuty と Security Hub を止める
 
-GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリージョン（provider の region と us-east-1。repository-wide/ADR-0209 決定1・8）へ絞る変更（#1024）の昇格の apply の後に、1回だけ行う。指定を外したリージョンにも、security のアカウントの detector と hub は残るので、人が止める。`deny-detection-stop` を Security の OU へ広げる変更の昇格より前に行う（広げた後は、break-glass の role も止められない。security-tooling/ADR-0201）。break-glass の role を使うので、使った日と目的を記録する。
+GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリージョン（provider の region と us-east-1。repository-wide/ADR-0209 決定1・8）へ絞る変更（#1024）の昇格の apply の後に、1回だけ行う。指定を外したリージョンにも、security のアカウントの detector と hub は残るので、人が止める。次の2つの変更の昇格より前に行う。どちらも、Security の OU に付いた後は break-glass の role にも効く。
+
+- `deny-detection-stop` を Security の OU へ広げる変更（GuardDuty と Security Hub を止める操作を拒む。security-tooling/ADR-0201）
+- 使うリージョンの外への要求の拒否を Security の OU へ広げる変更（そのリージョンの読み取りから拒む。organization-baseline/ADR-0101 決定12）
+
+break-glass の role を使うので、使った日と目的を記録する。
 
 ```sh
 make setup-security-tooling-retired-regions-disable PROFILE=<security の break-glass の role の profile>
 ```
 
-- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
-- 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる
-- project の名前の入力を求めてから、finding の無い detector を消し（finding と設定は戻せない。GuardDuty User Guide）、有効な hub を無効にする。**finding の在る detector は消さずに `❌` を出す。** その finding を GuardDuty のコンソールで読んでから、消すかを決める
-- 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。直した後に打ち直してよい（止まったものは読み直して飛ばす）
-- 止めた後の状態は、読み取りだけの入口で確かめる。すべて `✅` になるまで繰り返す
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる。資格情報の role が break-glass の role であることは確かめない。出した主体の名前を、打ち込みの前に人が見る
+- 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる。どこにも detector も hub も無ければ、打ち込みも書き込みもせずに通る
+- project の名前の入力を求めてから、detector を消す直前にその finding の数を読み直し、0 件のときだけ消す（finding と設定は戻せない。GuardDuty User Guide）。有効な hub は無効にする。**finding の在る detector と、finding の数を読み直せない detector は消さずに `❌` を出す。** その finding を GuardDuty のコンソールで読んでから、消すかを決める。読み直してから消すまでの間に出た finding は防げない
+- 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。最後に、止めたリージョンを読み直し、残っていれば `❌` を出す。すべて `✅` になるまで打ち直してよい
+- 読み取りだけで状態を見るときは、次の入口を使う
 
 ```sh
 make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
@@ -93,4 +98,5 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 - EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
 
-- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。hub が無効でないリージョンの `describe-hub` が `InvalidAccessException` を返すこと（3.4 の入口はこの code を「無い」と読む。違う code なら読み取りの失敗として止まる）
+- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.4 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
+- `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）

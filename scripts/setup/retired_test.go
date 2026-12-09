@@ -68,8 +68,44 @@ func retiredWorld(t *testing.T, findings string, hub *awsResult) *fakeAWS {
 
 	f := newFakeAWS(t, m)
 	maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+	// 止めた後の読み直しは、止めたものが無くなった応答を返す。
+	f.onWrite(deleteRetiredDet, map[string]awsResult{listRetiredDetectors: ok(`{"DetectorIds":[]}`)})
+	f.onWrite(disableRetiredHub, map[string]awsResult{describeRetiredHub: hubMissing(t)})
 
 	return f
+}
+
+// calledRegionsOf は、op の呼び出しが渡した --region の値を、呼ばれた順に返す。
+func calledRegionsOf(f *fakeAWS, operation string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var out []string
+
+	for _, c := range f.calls {
+		if strings.Join(stripCommon(c), " ") == operation {
+			out = append(out, c[len(c)-1])
+		}
+	}
+
+	return out
+}
+
+// threeRegionsTF は、使うリージョンのほかに eu-west-1・eu-west-2・eu-west-3 を持つ fixture。
+const threeRegionsTF = `output "by_partition" {
+	value = {
+		aws = toset(["ap-northeast-1", "eu-west-1", "eu-west-2", "eu-west-3", "us-east-1"])
+	}
+}
+`
+
+func threeRegionOptions() options {
+	files := retiredFiles()
+	files[path.Join(testUsecase, defaultRegionsOutputs)] = threeRegionsTF
+	o := retiredOptions()
+	o.readFile = readFiles(files)
+
+	return o
 }
 
 func Test_retiredRegions(t *testing.T) {
@@ -169,8 +205,11 @@ func Test_readRetiredRegion(t *testing.T) {
 	})
 
 	degenerate := map[string]map[string]awsResult{
-		"DetectorIds の無い応答":       {listRetiredDetectors: ok(`{}`)},
-		"FindingStatistics の無い応答": {retiredStats: ok(`{}`)},
+		"DetectorIds の無い応答":            {listRetiredDetectors: ok(`{}`)},
+		"FindingStatistics の無い応答":      {retiredStats: ok(`{}`)},
+		"CountBySeverity の無い応答":        {retiredStats: ok(`{"FindingStatistics":{}}`)},
+		"CountBySeverity が null の応答":   {retiredStats: ok(`{"FindingStatistics":{"CountBySeverity":null}}`)},
+		"describe-hub の成功が object でない": {describeRetiredHub: ok(`[]`)},
 	}
 
 	for name, over := range degenerate {
@@ -183,6 +222,15 @@ func Test_readRetiredRegion(t *testing.T) {
 			require.ErrorIs(t, err, errAWSResponse)
 		})
 	}
+
+	// code が完全に一致しない失敗は「有効でない」と読まない。
+	t.Run("message に InvalidAccessException を含む別の code の失敗は、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		other := fail(t, "An error occurred (AccessDeniedException) when calling the DescribeHub operation: not InvalidAccessException")
+		_, err := readRetiredRegion(testClient(retiredWorld(t, `{}`, &other)), "eu-west-1")
+		require.ErrorIs(t, err, errAWSFailed)
+	})
 
 	t.Run("hub の読み取りが拒まれれば、その失敗を返す", func(t *testing.T) {
 		t.Parallel()
@@ -263,6 +311,63 @@ func Test_disableRetiredRegions(t *testing.T) {
 		assert.ElementsMatch(t, []string{deleteRetiredDet, disableRetiredHub}, f.writes())
 		assert.Contains(t, out, "✅ eu-west-1: GuardDuty の detector を消した")
 		assert.Contains(t, out, "✅ eu-west-1: Security Hub を無効にした")
+	})
+
+	t.Run("書き込みを、使うリージョンの外の各リージョンへ打つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.after = nil
+		term, _ := tty("tabp\n")
+		err := disableRetiredRegions(threeRegionOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, []string{"eu-west-1", "eu-west-2", "eu-west-3"}, calledRegionsOf(f, deleteRetiredDet))
+	})
+
+	t.Run("後のリージョンが読めなければ、先のリージョンが読めていても何も書かない", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.seq = map[string][]awsResult{listRetiredDetectors: {
+			ok(`{"DetectorIds":["d1"]}`), ok(`{"DetectorIds":["d1"]}`),
+			fail(t, "An error occurred (AccessDeniedException) when calling the ListDetectors operation: x"),
+		}}
+		term, _ := tty("tabp\n")
+		err := disableRetiredRegions(threeRegionOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("消す直前に finding が増えていれば消さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.seq = map[string][]awsResult{retiredStats: {ok(`{"FindingStatistics":{"CountBySeverity":{}}}`), ok(`{"FindingStatistics":{"CountBySeverity":{"LOW":1}}}`)}}
+		out, err := run(t, f, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.Empty(t, f.writes())
+		assert.Contains(t, out, "❌ eu-west-1: GuardDuty の detector を消していない（finding 1 件")
+	})
+
+	t.Run("すでにすべて止まっていれば、確認も書き込みもせずに通す", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.responses[listRetiredDetectors] = ok(`{"DetectorIds":[]}`)
+		out, err := run(t, f, "")
+		require.NoError(t, err)
+		assert.Empty(t, f.writes())
+		assert.Contains(t, out, "止めるものはありません")
+	})
+
+	t.Run("止めた後に読み直して残っていれば errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.after = nil
+		out, err := run(t, f, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 止めた後: eu-west-1: GuardDuty の detector（finding 0 件）")
 	})
 
 	t.Run("finding の在る detector は消さずに errNG", func(t *testing.T) {
