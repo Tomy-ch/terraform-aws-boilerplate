@@ -102,7 +102,7 @@ Config.1 の SLR の検査で外れる。`audit-evidence` はアカウントご�
   - cost: 15 リージョンの記録の料金が掛からない
 - Config.1 と AWS SRA との関係:
   - Config.1 は、Security Hub を使うリージョンで Config を求め、Security Hub も使うリージョンに置くので外れない
-  - AWS SRA の「each member account and AWS Region that contains the resources」は、資源を持つリージョンを使うリージョンに限ることで満たす
+  - AWS SRA の「each member account and AWS Region that contains the resources」は、資源を持つリージョンを使うリージョンに限ることで満たす。SCP の例外の主体（repository-wide/ADR-0209 決定9）が使うリージョンの外に作った資源は記録せず、その資源については満たさない
 - 代替案: 案E
 - 見直し条件: repository-wide/ADR-0209 の見直し条件のいずれか
 

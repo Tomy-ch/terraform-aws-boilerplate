@@ -7,7 +7,7 @@
 
 ## Context
 
-AWS Config の記録（recorder と配信）は、sandbox のほかのアカウントの、既定で有効な 17 リージョンに `account-baseline` が置く（account-baseline/ADR-0102 (config-recorder-except-sandbox)）。記録した構成を規則で評価するもの（Config のルール）は、このリポジトリに無い。
+AWS Config の記録（recorder と配信）は、sandbox のほかのアカウントの、使うリージョン（repository-wide/ADR-0209 決定8）に `account-baseline` が置く（account-baseline/ADR-0102 (config-recorder-except-sandbox)）。記録した構成を規則で評価するもの（Config のルール）は、このリポジトリに無い。
 
 AWS は、評価を組織に配る形を2つ持つ。組織のルールと、組織の conformance pack である。どちらも、Config の委任管理者から、リージョンごとに配る。AWS Security Reference Architecture（SRA）の Security Tooling のアカウントの節は "The AWS Config delegated administrator SHOULD deploy a common set of organization Config rules to all accounts. Exclusions MAY be specified and SHOULD be documented." と書き、SRA の checklist は "AWS Config conformance packs SHOULD be deployed uniformly to all member accounts from the delegated administrator account." と書く。
 
