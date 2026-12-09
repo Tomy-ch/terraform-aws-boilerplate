@@ -44,7 +44,6 @@ const versionsDecl = `{"usecase":"state-backend","name_prefix":"itsb","project_m
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"}],"delete":"nuke"}},
 "residue":[],"probes":["backend-write","e2e","deny"],"destroy":["not-empty","empty-versions","clean"]}`
 
-// postDecl は、destroy が clean だけで、後の段を持つ宣言。
 const postDecl = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,"fixture_vars":[],
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"}],"delete":"none"}},
 "residue":[],"probes":["e2e"],"post_probes":["after"],"destroy":["clean"]}`
@@ -77,7 +76,6 @@ func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.dir }
 func (i fakeInfo) Sys() any           { return nil }
 
-// call は、起動した子の binary の path と引数。
 type call struct {
 	path string
 	args []string
@@ -166,7 +164,6 @@ func (h *harness) run(argv []string) int {
 	return run(argv, h.deps())
 }
 
-// launched は、起動した子を、binary の path と引数の組のまま返す。
 func (h *harness) launched() []call {
 	var out []call
 	for _, c := range h.calls {
@@ -448,7 +445,6 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
-	// 段の登録を起動する前の前提。
 	for name, setup := range map[string]func(h *harness){
 		"CI_ACCOUNT_ID が無い":         func(h *harness) { h.environ = h.environ[:3] },
 		"CI_ACCOUNT_ID が12桁でない":     func(h *harness) { h.environ[3] = "CI_ACCOUNT_ID=11111111111" },
@@ -503,7 +499,6 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
-	// 段の登録を起動した後の前提。
 	for name, setup := range map[string]func(h *harness){
 		"段の登録を出す目的が 2 で終わる":    func(h *harness) { h.stepCode["steps"] = 2 },
 		"段の登録を出す目的を起動できない":     func(h *harness) { h.stepErr["steps"] = true },

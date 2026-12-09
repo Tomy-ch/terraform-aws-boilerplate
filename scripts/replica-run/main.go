@@ -87,7 +87,6 @@ type options struct {
 	profile  string
 }
 
-// plan は、前提を確かめた後の、段を組むのに要る値。
 type plan struct {
 	o       options
 	decl    replica.Declaration
@@ -105,7 +104,7 @@ func main() {
 	os.Exit(run(os.Args[1:], d))
 }
 
-// hostExec は、子を起動します。stderr は親の stderr へ流す。
+// stderr は親の stderr へ流す。
 func hostExec(c child) ([]byte, int, error) {
 	cmd := exec.CommandContext(context.Background(), c.path, c.args...) //nolint:gosec // path は -bin の下の決まった名前の binary、引数は閉じた集合から組む。
 	cmd.Env = c.env
@@ -132,7 +131,6 @@ func hostExec(c child) ([]byte, int, error) {
 	return nil, 0, xerrors.Wrap(errLaunch, filepath.Base(c.path))
 }
 
-// run は、段を順に起動し、入口の終了コードを返します。
 func run(argv []string, d deps) int {
 	p, err := prepare(argv, d)
 	if err != nil {
@@ -379,7 +377,6 @@ func (p plan) project(d deps) (string, error) {
 	return name, nil
 }
 
-// stepArgs は、段 step を起動する binary と引数を返します。
 func (p plan) stepArgs(step, runName string) (string, []string) {
 	common := []string{"-decl", p.o.decl, "-run", runName, "-work", p.o.work}
 	region := []string{"-region", p.o.region}

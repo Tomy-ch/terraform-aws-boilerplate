@@ -149,7 +149,6 @@ func (j *job) checkDeclaration(d declaration) {
 	}
 }
 
-// checkProbeBinary は、検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在ることを確かめます。
 func (j *job) checkProbeBinary(d declaration) {
 	if _, err := j.d.readDir(filepath.Join(j.o.repo, "scripts", "replica-probe-"+d.Usecase)); err != nil {
 		j.r.Fail("usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: " + d.Usecase)
