@@ -319,7 +319,7 @@ var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-
 // recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面かを返します。stray は、本文の外で
 // CI_TEST の名前が `$(call CI_TEST,` の字面のほかに現れる行の番号（make は後の定義・解除・代入を使う）。make のコメントと継続は
 // 読まず、コメントの中の名前も数える。読み分けると、読み違えた所が見落としになる。定義の行の直前の行が `\` で終われば、make は
-// 定義の行を前の行の続きと読むので、字面が同じでも偽にする。
+// 定義の行を前の行の続きと読みうるので、字面が同じでも偽にする（`\` の本数は数えない。偶数本で終わる行の次の定義も偽にする）。
 func recipeFixed(mk string) (fixed bool, stray []int) {
 	var body []string
 
