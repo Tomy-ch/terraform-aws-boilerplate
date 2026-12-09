@@ -65,7 +65,7 @@ opt-in のリージョンを含む。SCP の効かない管理アカウントで
 
 ## 意図的に捨てるもの
 
-- 使うリージョンの外の、費用の掛かる検知と記録。SCP の例外の主体（CI の plan・apply の role）、service-linked role、管理アカウントの主体が使うリージョンの外で動いても、検知しない
+- 使うリージョンの外の、費用の掛かる検知と記録。SCP の例外の主体（CI の plan・apply の role）、`sts:AssumeRoot` の特権のセッション、service-linked role、管理アカウントの主体が使うリージョンの外で動いても、AWS の例の SCP の `NotAction` の Action（`config:*`・`kms:*` ほか）が使うリージョンの外で打たれても、検知しない
 - opt-in のリージョンを使うこと
 - 集合を持たない partition で、リージョンごとの安全側の設定を置くこと
 - CI の role の Allow を、リージョンを含む完全な ARN の列挙だけで読めること（範囲は Deny と合わせて読む）
@@ -88,6 +88,7 @@ Config.1（"Config.1 requires that AWS Config is enabled in all Regions in which
 
 ## 保証範囲
 
+- 保証しないこと: 使うリージョンの写し（`decl.json` の `organization_baseline.unused_regions.used_regions`）が実環境の provider のリージョンと一致すること。Policy Test は、reference の plan（provider のリージョンは東京）の SCP の条件とだけ照らす
 - 保証すること: module を呼ぶ Terraform の消費者が同じ集合を使うこと（同じ module の出力）。写しが Terraform の集合とずれないこと（`decl.json` は Policy Test、`region_set` は集合に置く root を実行する job があるときの `make egress-check`）。CI の role の、ARN のリージョンを `*` にした Allow の Action が、同じ role の inline policy の集合の外を拒む Deny に含まれ、その Deny の集合が宣言と一致すること（Policy Test）。resource-level 権限を持たないリージョンごとの Action が Deny に含まれること（Unit Test）。`region = each.key` の集合を解けない構成が、CI の root と reference の root で落ちること
 - 保証しないこと: 消費者が module を呼ばずに同じ集合を literal で書くことを拒むこと。レビューだけが見る
 - 保証しないこと: 実際の AWS で Deny が集合の外の要求を拒むこと（sandbox の Integration Test の経路が無い間は確かめない）。集合のすべてのリージョンでサービスが提供されること（決定7 は、置く usecase が着手のときに確かめる）
