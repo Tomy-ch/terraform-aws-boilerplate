@@ -159,9 +159,9 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, want expe
 // 拒まれること、この run の Security Group への、tag の対を付けた ingress の規則の追加が権限の検査を通ること。
 //
 // 常駐の名前の Topic と alarm の読み取りは、拒まれることを求める（noteResponse）。次の2つは、どの応答も注記に出す。
-//   - tag の無い ingress の規則の追加。EC2 は、要求が tag を持たないと規則の型を認可に掛けず、要求の tag は親の Security
-//     Group の認可に載らないので、IAM の条件では拒めない（deployment-identity/ADR-0201 決定23）。規則を足せる範囲は、親の
-//     Security Group の tag の対が限る。
+//   - tag の無い ingress の規則の追加。要求が tag を持たないことだけでは拒まれない —— EC2 は、要求が tag を持たないと規則の
+//     型を認可に掛けず、要求の tag は親の Security Group の認可に載らない（deployment-identity/ADR-0201 決定23）。追加先は、
+//     親の Security Group の tag の対が限る。
 //   - 既定の Security Group の egress の規則の削除。既定の Security Group が複製の tag を継ぐかで、正しい結果が変わる。
 func deny(s *replica.Stage) error {
 	rec, err := s.Record()
