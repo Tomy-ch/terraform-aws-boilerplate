@@ -5,6 +5,9 @@ import data.plan.fixture
 
 default_regions := {"aws": ["ap-northeast-1", "us-east-1"]}
 
+# Config の記録の使うリージョンの写し（organization-baseline の SCP の条件と同じもの）。
+ob_decl := {"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"]}}
+
 decl := {
 	"regional": {
 		"ebs_encryption": "aws_ebs_encryption_by_default",
@@ -47,7 +50,7 @@ ab(rcs) := plan_of("tmp/tf-policy/account-baseline.json", rcs)
 org_baseline := plan_of("tmp/tf-policy/organization-baseline.json", [password_policy("ob.module.break_glass", 14)])
 
 denies(rcs) := msgs if {
-	msgs := p.deny with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	msgs := p.deny with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 }
 
 # 期待する ID だけが出たこと。ほかの規則が同時に落ちた入力を、目当ての分岐のテストとして数えない。
@@ -130,21 +133,21 @@ test_pass_deleted_unsafe_setting_is_not_read if {
 }
 
 test_violation_no_declaration if {
-	fixture.has("[PLAN-ACB-00]", p.deny) with input as array.concat(ab(ok), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as null
+	fixture.has("[PLAN-ACB-00]", p.deny) with input as array.concat(ab(ok), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as null
 }
 
 test_violation_each_declaration_key_missing if {
 	every k in ["regional", "config", "public_access_block", "password_policy_keys"] {
-		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as object.remove(decl, [k])
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as object.remove(decl, [k])
 	}
 }
 
 test_violation_declaration_inner_key_missing if {
 	every k in ["recorder", "status", "delivery", "retention"] {
-		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as set_key(decl, "config", object.remove(decl.config, [k]))
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as set_key(decl, "config", object.remove(decl.config, [k]))
 	}
 	every k in ["ebs_encryption", "analyzer", "emr_block_public_access", "ssm_service_setting", "vpc_block_public_access"] {
-		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as set_key(decl, "regional", object.remove(decl.regional, [k]))
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as set_key(decl, "regional", object.remove(decl.regional, [k]))
 	}
 }
 
@@ -153,7 +156,7 @@ test_violation_declaration_values_malformed if {
 		["public_access_block", 1], ["password_policy_keys", []], ["password_policy_keys", [1]],
 		["password_policy_keys", [""]], ["password_policy_keys", ["minimum_password_length", "minimum_password_length"]],
 	] {
-		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as set_key(decl, bad[0], bad[1])
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as set_key(decl, bad[0], bad[1])
 	}
 }
 
@@ -169,7 +172,7 @@ test_violation_each_required_type_absent if {
 
 test_violation_settings_only_in_another_usecase if {
 	other := plan_of("tmp/tf-policy/state-backend.json", ok)
-	fixture.has("[PLAN-ACB-00]", p.deny) with input as other with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	fixture.has("[PLAN-ACB-00]", p.deny) with input as other with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 }
 
 test_violation_region_missing if {
@@ -277,14 +280,14 @@ test_violation_public_access_block_off if {
 
 test_violation_password_policy_owners_not_declared if {
 	every bad in [null, {}, {"singletons": {}}, {"singletons": singletons_with([])}, {"singletons": singletons_with("account-baseline")}, {"singletons": singletons_with([""])}, {"singletons": singletons_with([1])}] {
-		msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as bad with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+		msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as bad with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 		only("[PLAN-ACB-00]", msgs)
 	}
 }
 
 test_violation_password_policy_of_layer_declared_owner_missing if {
 	three := {"singletons": singletons_with(["account-baseline", "organization-baseline", "finops"])}
-	msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as three with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as three with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 	only("[PLAN-ACB-06]", msgs)
 	some m in msgs
 	contains(m, "finops")
@@ -293,7 +296,7 @@ test_violation_password_policy_of_layer_declared_owner_missing if {
 # 持ち主の外に置くこと自体は層の検査（LY401）が落とす。
 test_violation_password_policy_in_third_usecase_differs if {
 	other := plan_of("tmp/tf-policy/finops.json", [password_policy("finops", 8)])
-	msgs := p.deny with input as array.concat(array.concat(ab(ok), org_baseline), other) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	msgs := p.deny with input as array.concat(array.concat(ab(ok), org_baseline), other) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 	only("[PLAN-ACB-06]", msgs)
 }
 
@@ -302,25 +305,25 @@ test_violation_password_policy_values_differ if {
 }
 
 test_violation_password_policy_without_counterpart if {
-	msgs := p.deny with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	msgs := p.deny with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 	only("[PLAN-ACB-06]", msgs)
 }
 
 test_violation_password_policy_keys_not_attributes if {
 	d := set_key(decl, "password_policy_keys", ["minimum_length_of_password"])
-	msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as d
+	msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as d
 	only("[PLAN-ACB-06]", msgs)
 }
 
 test_pass_singleton_types_exclude_analyzer_and_status if {
-	p.singleton_types == baseline_singletons with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+	p.singleton_types == baseline_singletons with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 }
 
 test_violation_singleton_type_not_owned_by_account_baseline if {
 	every t in baseline_singletons {
 		every owners in [null, ["finops"]] {
 			ld := {"singletons": object.union(layer_decl.singletons, {t: owners})}
-			msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as ld with data.policy_plan.default_regions as default_regions with data.policy_plan.account_baseline as decl
+			msgs := p.deny with input as array.concat(ab(ok), org_baseline) with data.layer_decl as ld with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 			msgs == {sprintf("[PLAN-ACB-00] 宣言 account_baseline の %s が、層の宣言 data.layer_decl.singletons（conftest/hcl/layer/decl.json）に持ち主 account-baseline として在りません", [t])}
 		}
 	}
@@ -336,6 +339,74 @@ test_pass_declared_singleton_types_owned_by_account_baseline if {
 
 test_violation_default_regions_malformed if {
 	every bad in [null, {}, {"aws": []}, {"aws": "ap-northeast-1"}, {"aws": [1]}] {
-		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as bad with data.policy_plan.account_baseline as decl
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as bad with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 	}
+}
+
+test_violation_used_regions_malformed if {
+	every bad in [
+		{},
+		{"unused_regions": {}},
+		{"unused_regions": {"used_regions": []}},
+		{"unused_regions": {"used_regions": "ap-northeast-1"}},
+		{"unused_regions": {"used_regions": [1]}},
+		{"unused_regions": {"used_regions": ["ap-northeast-1"]}},
+		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-east-1"]}},
+		{"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}},
+	] {
+		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as bad with data.policy_plan.account_baseline as decl
+	}
+}
+
+# 使うリージョンが既定で有効な集合より狭いとき、Config は使うリージョンで、リージョンごとの設定は既定で有効な集合で照らす。
+wide_regions := {"aws": ["ap-northeast-1", "eu-west-1", "us-east-1"]}
+
+denies_wide(rcs) := msgs if {
+	msgs := p.deny with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
+}
+
+wide_instance := array.concat(ok, regional("dev", "eu-west-1"))
+
+test_pass_config_only_in_used_regions if {
+	count(denies_wide(wide_instance)) == 0
+}
+
+test_violation_config_outside_used_regions if {
+	msgs := denies_wide(array.concat(wide_instance, config("dev", "eu-west-1", false)))
+	only("[PLAN-ACB-01]", msgs)
+	every type in ["aws_config_configuration_recorder", "aws_config_delivery_channel", "aws_config_configuration_recorder_status", "aws_config_retention_configuration"] {
+		some m in msgs
+		contains(m, type)
+		contains(m, "余る {\"eu-west-1\"}")
+	}
+	count(msgs) == 4
+}
+
+test_violation_regional_follows_default_regions_not_used if {
+	msgs := denies_wide(ok)
+	only("[PLAN-ACB-01]", msgs)
+	every m in msgs {
+		contains(m, "足りない {\"eu-west-1\"}")
+		not contains(m, "aws_config_")
+	}
+}
+
+# home が東京でないときも、Config は宣言の使うリージョンで照らす。
+test_pass_config_follows_declared_home if {
+	west := {"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}}
+	rcs := array.concat(array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "eu-west-1")), regional("dev", "us-east-1")), array.concat(array.concat(config("dev", "eu-west-1", true), config("dev", "us-east-1", false)), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
+	count(p.deny) == 0 with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as west with data.policy_plan.account_baseline as decl
+}
+
+# home が us-east-1 なら、使うリージョンは1つだけになる。
+test_pass_used_regions_single_when_home_is_us_east_1 if {
+	only_east := {"unused_regions": {"used_regions": ["us-east-1"]}}
+	rcs := array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "us-east-1")), array.concat(config("dev", "us-east-1", true), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
+	count(p.deny) == 0 with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as only_east with data.policy_plan.account_baseline as decl
+}
+
+# 集合の中の、重複の無い、us-east-1 を含む3つは、上限だけで落ちる。
+test_violation_used_regions_more_than_two if {
+	three := {"unused_regions": {"used_regions": ["ap-northeast-1", "eu-west-1", "us-east-1"]}}
+	fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(wide_instance) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as three with data.policy_plan.account_baseline as decl
 }

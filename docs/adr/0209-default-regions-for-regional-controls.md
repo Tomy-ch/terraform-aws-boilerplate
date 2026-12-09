@@ -74,7 +74,7 @@ opt-in のリージョンを含む。SCP の効かない管理アカウントで
 
 repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
-- 外れる公式推奨: AWS SRA の checklist の "GuardDuty detector MUST be enabled for all Regions."、AWS Security Hub の GuardDuty.1 の "It is highly recommended that you enable GuardDuty in all supported AWS Regions. Doing so allows GuardDuty to generate findings about unauthorized or unusual activity, even in Regions that you do not actively use."
+- 外れる公式推奨: AWS SRA の checklist の "GuardDuty detector MUST be enabled for all Regions."、AWS Security Hub の GuardDuty.1 の "It is highly recommended that you enable GuardDuty in all supported AWS Regions. Doing so allows GuardDuty to generate findings about unauthorized or unusual activity, even in Regions that you do not actively use."、CIS AWS Foundations Benchmark v3.0.0・v5.0.0 の 3.3（全リージョンで AWS Config を有効にする）
 - 外れる理由: 推奨の理由は、使わないリージョンでの不正な活動を見ることである。このリポジトリは、その活動そのものを拒む（決定9）
 - ユースケース上の制約: 使うリージョンは provider のリージョンと us-east-1 だけである
 - 影響

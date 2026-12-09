@@ -47,7 +47,7 @@ module "config_recorder" {
   count  = var.env == "sandbox" ? 0 : 1
 
   name_prefix    = local.name_prefix
-  regions        = module.default_regions.by_partition[data.aws_partition.current.partition]
+  regions        = module.default_regions.used_by_partition[data.aws_partition.current.partition]
   delivery       = var.config_delivery
   retention_days = var.config_history_retention_days
 }
