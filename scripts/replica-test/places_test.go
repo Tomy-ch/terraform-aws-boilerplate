@@ -1793,11 +1793,18 @@ func Test_job_leftoversReport_exit(t *testing.T) {
 	h, dir := reportHarness(t, map[string]replicatest.Result{
 		topicsKeyIn(east): topicsIn(t, east, eastTopic), subscriptionsKeyIn(east): subscriptionsIn(t, east, eastTopic),
 	})
+	h.d.readFile = func(path string) ([]byte, error) {
+		if path == "decl.json" {
+			return []byte(eastOnlyJSON), nil
+		}
+
+		return os.ReadFile(path)
+	}
 
 	var out bytes.Buffer
 
-	j := newJob(options{mode: "leftovers-report", decl: "decl.json", region: east, out: dir, resident: residentName}, eastOnlyDecl(t), h.d, &out)
-
-	// 消さない余剰が在る報告は、入口の結果が NG（終了コード 1）になる。
-	require.ErrorIs(t, j.r.Conclude(j.leftoversReport()), replica.ErrNG)
+	// 消さない余剰が在る報告は、入口の終了コードが 1 になる。
+	args := []string{"leftovers-report", "-decl", "decl.json", "-region", east, "-out", dir, "-resident", residentName}
+	assert.Equal(t, 1, execute(args, &out, h.d), out.String())
+	assert.Contains(t, out.String(), "❌ 消さない余剰（識別子と理由は報告にある）\n診断: kind=residue; resource=sns-subscription; count=1\n")
 }
