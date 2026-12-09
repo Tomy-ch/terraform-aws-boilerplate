@@ -669,7 +669,7 @@ func Test_checkAggregator(t *testing.T) {
 		require.NotEmpty(t, f.calls)
 
 		for _, call := range f.calls {
-			assert.True(t, isRead(call), call)
+			assert.True(t, isRead(entries["sectool-aggregator-check"].namedReads, call), call)
 			require.GreaterOrEqual(t, len(call), 2)
 			assert.Equal(t, []string{"--region", testRegion}, call[len(call)-2:], call)
 		}

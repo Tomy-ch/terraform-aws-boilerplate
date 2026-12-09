@@ -137,16 +137,16 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	return sources, regions, nil
 }
 
-type organizationSource struct {
+type aggregatorOrgSource struct {
 	AllAwsRegions bool     `json:"AllAwsRegions"`
 	AwsRegions    []string `json:"AwsRegions"`
 	RoleArn       string   `json:"RoleArn"`
 }
 
 type configAggregator struct {
-	Name     string              `json:"ConfigurationAggregatorName"`
-	Accounts []map[string]any    `json:"AccountAggregationSources"`
-	Org      *organizationSource `json:"OrganizationAggregationSource"`
+	Name     string               `json:"ConfigurationAggregatorName"`
+	Accounts []map[string]any     `json:"AccountAggregationSources"`
+	Org      *aggregatorOrgSource `json:"OrganizationAggregationSource"`
 }
 
 // checkAggregatorShape は、宣言の名前の aggregator がちょうど1つ在り、組織の source がすべてのリージョンを集め、宣言の role を
