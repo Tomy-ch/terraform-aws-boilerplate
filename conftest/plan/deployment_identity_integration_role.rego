@@ -418,6 +418,18 @@ reaches_resident(r) if {
 	may_start_with(concat(":", array.slice(f, 5, count(f))), sprintf(form, [project]))
 }
 
+# schedule の ARN は schedule/<group の名前>/<schedule の名前>。group が複製の名前でも、schedule の名前が常駐の名前に当たりうれば
+# 届く（常駐の Deny の schedule/*/<project>-* に当たる）。
+reaches_resident(r) if {
+	f := split(r, ":")
+	arn_shaped(f)
+	lib.iam_match(f[2], "scheduler")
+	parts := split(concat(":", array.slice(f, 5, count(f))), "/")
+	count(parts) >= 3
+	may_start_with(parts[0], "schedule")
+	may_start_with(concat("/", array.slice(parts, 2, count(parts))), sprintf("%s-", [project]))
+}
+
 # ARN の形でない Resource（"*" を除く）は、どこへ届くかを読めないので届くと読む。"*" は resource 型を持たない Action に
 # 限られる（plan.iam_action_wildcard）。
 reaches_resident(r) if {

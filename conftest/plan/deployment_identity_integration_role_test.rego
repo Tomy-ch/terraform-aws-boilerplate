@@ -2168,18 +2168,26 @@ test_pass_access_pages_follow_nondefault_prefix_and_tag_keys if {
 
 # --- 10: private-aws-access の頁の付与 ---
 
-plan_with_attachments(attachments) := fixture.plan(array.concat(base(valid), array.concat(reference_pages, attachments)))
+plan_with_attachments(attachments) := fixture.plan(array.concat(base(valid), array.concat(raw_pages, attachments)))
+
+# 7枚の頁を、検証の role にそれぞれ1つずつ付け、排他の集合も7枚にした付与。
+full_attachments := array.concat(raw_attachments, [exclusive(integration_name, page_arns)])
+
+# 7枚それぞれの付与の欠けの診断。0〜4 は page_addresses、5・6 は ops-notification の2枚。
+any_attach_missing_message(i) := attach_missing_message(i) if i < 5
+
+any_attach_missing_message(i) := sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [ops_addresses[i - 5], ops_arns[i - 5], integration_name]) if i >= 5
 
 # 付与の欠け・重なり。
 test_violation_access_page_attachment_count if {
 	every i in [2, 3] {
-		kept := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3, 4]; k != i], [exclusive(integration_name, page_arns)])
+		kept := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3, 4]; k != i], [ops_attachment(0), ops_attachment(1), exclusive(integration_name, page_arns)])
 		msgs := messages_for(plan_with_attachments(kept))
 		fixture.has(attach_missing_message(i), msgs)
-		every k in [n | some n in [0, 1, 2, 3, 4]; n != i] {
-			not fixture.has(attach_missing_message(k), msgs)
+		every k in [n | some n in numbers.range(0, 6); n != i] {
+			not fixture.has(any_attach_missing_message(k), msgs)
 		}
-		dup := messages_for(plan_with_attachments(array.concat(all_attachments, [extra_attachment("dup", {"role": integration_name, "policy_arn": page_arns[i]})])))
+		dup := messages_for(plan_with_attachments(array.concat(full_attachments, [extra_attachment("dup", {"role": integration_name, "policy_arn": page_arns[i]})])))
 		fixture.has(attach_missing_message(i), dup)
 	}
 }
@@ -2187,7 +2195,7 @@ test_violation_access_page_attachment_count if {
 # 頁を、掃除の role・apply の role に付ける、user・group へ配る、ほかの role の排他の集合に入れる。
 test_violation_access_page_attached_elsewhere if {
 	every after in [{"role": cleanup_name, "policy_arn": page_arns[2]}, {"role": "tabp-sandbox-ci-apply", "policy_arn": page_arns[3]}] {
-		msgs := messages_for(plan_with_attachments(array.concat(all_attachments, [extra_attachment("x", after)])))
+		msgs := messages_for(plan_with_attachments(array.concat(full_attachments, [extra_attachment("x", after)])))
 		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、検証の role の頁（%s）を", [prefix, after.policy_arn]), msgs)
 		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
 	}
@@ -2197,11 +2205,11 @@ test_violation_access_page_attached_elsewhere if {
 		["aws_iam_group_policy_attachment", {"group": "x", "policy_arn": page_arns[2]}],
 	] {
 		address := sprintf("%s%s.x", [prefix, c[0]])
-		msgs := messages_for(plan_with_attachments(array.concat(all_attachments, [change(address, c[0], c[1])])))
+		msgs := messages_for(plan_with_attachments(array.concat(full_attachments, [change(address, c[0], c[1])])))
 		fixture.has(sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%s）か", [address, c[1].policy_arn]), msgs)
 	}
 	other := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.x"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name, "policy_arns": [page_arns[3]]})
-	fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachments_exclusive.x が、検証の role の頁（%s）を", [prefix, page_arns[3]]), messages_for(plan_with_attachments(array.concat(all_attachments, [other]))))
+	fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachments_exclusive.x が、検証の role の頁（%s）を", [prefix, page_arns[3]]), messages_for(plan_with_attachments(array.concat(full_attachments, [other]))))
 }
 
 # 排他の付与の集合に、足した usecase の頁を足し忘れた形。
@@ -2268,6 +2276,8 @@ test_violation_ops_page_reaches_resident if {
 		"arn:aws:sns:us-east-1:111111111111:tabp-sandbox-ops-notification-us-east-1",
 		"arn:aws:scheduler:ap-northeast-1:111111111111:schedule-group/*",
 		"arn:aws:scheduler:us-east-1:111111111111:schedule/tabp-sandbox-ops-us-east-1/*",
+		"arn:aws:scheduler:ap-northeast-1:111111111111:schedule/iton*-sandbox-ops-heartbeat/tabp-sandbox-ops-heartbeat",
+		"arn:aws:scheduler:ap-northeast-1:111111111111:schedule/iton*-sandbox-ops-heartbeat/*",
 		"arn:aws:chatbot::111111111111:chat-configuration/slack-channel/*",
 	] {
 		x := object.union(ops_page_1[0], {"Resource": r})
@@ -2387,9 +2397,8 @@ test_violation_two_exclusives_each_complete if {
 
 test_violation_no_attachments_at_all if {
 	msgs := messages_for(raw_input([raw_exclusive(all_arns)]))
-	every i in [0, 1] {
-		fixture.has(attach_missing_message(i), msgs)
-		fixture.has(sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [ops_addresses[i], ops_arns[i], integration_name]), msgs)
+	every i in numbers.range(0, 6) {
+		fixture.has(any_attach_missing_message(i), msgs)
 	}
 }
 
