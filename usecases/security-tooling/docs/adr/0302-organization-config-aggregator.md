@@ -96,7 +96,7 @@ SRA の checklist の MUST と、本文の SHOULD から外れる。Security Hub
   | 1 | aggregator の名前、組織の source が1つ、`all_regions`、リージョンの列挙・アカウントの source・tag が無いこと。usecase が組む名前（`<project>-organization`） | `PLAN-SECTOOL-15`: 宣言した aggregator の存在、source の形、tag が無いこと、宣言の外の aggregator が入力に無いこと。aggregator が渡す role の ARN が、宣言した role の名前と、boundary の ARN のアカウントを持つこと（作成の plan で role の ARN が決まらないときは、参照先を見られない） | 実際に集まる範囲は、人の確かめ |
   | 2 | role の名前・boundary・信頼の文書の完全一致。`project` が 35 文字のときの名前。別のアカウントと partition の boundary を拒むこと | `PLAN-SECTOOL-15`: 信頼が `config.amazonaws.com` だけを、boundary の ARN のアカウントに限って許す文1つ。`plan.workload_role_boundary`: role の boundary | Config が引き受けられることは、人の確かめ |
   | 3 | inline policy の文書の完全一致。排他の一覧の2つ | `PLAN-SECTOOL-15`: inline policy が、4つの読み取りのちょうどを、Action ごとの Allow の文で持つ。排他の一覧が、その inline policy の1つと、managed policy 無し。宣言のほかの inline policy と managed policy を、この role に付ける resource が入力に無い | — |
-  | 4 | — | — | `depends_on` の宣言（検査は無い）。実際の AWS での作成の順は、見ない |
+  | 4 | — | — | `depends_on` の宣言を、HCL の規則（`conftest/hcl/resource_order` の `RO005`）が見る: aggregator が、inline policy と排他の一覧2つを `depends_on` に持つ。実際の AWS での作成の順は、見ない |
   | 5 | — | `plan.stateful_protection` の保護の型の宣言。CI の role が削除を持たないことは、deployment-identity の Unit Test が見る | — |
   | 6 | — | — | — |
 
