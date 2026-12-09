@@ -411,3 +411,124 @@ func Test_disableRetiredRegions(t *testing.T) {
 		assert.Empty(t, f.writes())
 	})
 }
+
+func Test_readFindingCount(t *testing.T) {
+	t.Parallel()
+
+	t.Run("severity ごとの数を足す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readFindingCount(testClient(retiredWorld(t, `{"HIGH":2,"MEDIUM":3}`, nil)), "eu-west-1", "d1")
+		require.NoError(t, err)
+		assert.Equal(t, 5, got)
+	})
+
+	t.Run("空の集計は 0 件", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readFindingCount(testClient(retiredWorld(t, `{}`, nil)), "eu-west-1", "d1")
+		require.NoError(t, err)
+		assert.Zero(t, got)
+	})
+
+	t.Run("集計の欄が無ければ 0 件と読まずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.responses[retiredStats] = ok(`{"FindingStatistics":{}}`)
+		_, err := readFindingCount(testClient(f), "eu-west-1", "d1")
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_readHub(t *testing.T) {
+	t.Parallel()
+
+	t.Run("describe-hub が object を返せば有効", func(t *testing.T) {
+		t.Parallel()
+
+		hub := ok(`{"HubArn":"x"}`)
+		got, err := readHub(testClient(retiredWorld(t, `{}`, &hub)), "eu-west-1")
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("code が InvalidAccessException なら有効でない", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readHub(testClient(retiredWorld(t, `{}`, nil)), "eu-west-1")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("ほかの code の失敗は、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		other := fail(t, "An error occurred (ThrottlingException) when calling the DescribeHub operation: InvalidAccessException")
+		_, err := readHub(testClient(retiredWorld(t, `{}`, &other)), "eu-west-1")
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_readAllRetired(t *testing.T) {
+	t.Parallel()
+
+	t.Run("すべてのリージョンを順に読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		got, err := readAllRetired(testClient(f), []string{"eu-west-1", "eu-west-2"})
+		require.NoError(t, err)
+		assert.Len(t, got, 2)
+		assert.Equal(t, []string{"eu-west-1", "eu-west-2"}, calledRegionsOf(f, listRetiredDetectors))
+	})
+
+	t.Run("1つでも読めなければ、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.seq = map[string][]awsResult{listRetiredDetectors: {ok(`{"DetectorIds":[]}`), fail(t, "An error occurred (AccessDeniedException) when calling the ListDetectors operation: x")}}
+		_, err := readAllRetired(testClient(f), []string{"eu-west-1", "eu-west-2"})
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_stopDetector(t *testing.T) {
+	t.Parallel()
+
+	stop := func(t *testing.T, f *fakeAWS) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		r := newReport(&out, "t")
+		stopDetector(testClient(f, "guardduty delete-detector"), r, "eu-west-1", "d1")
+
+		return out.String()
+	}
+
+	t.Run("finding が 0 件なら、そのリージョンで消す", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		assert.Contains(t, stop(t, f), "✅ eu-west-1: GuardDuty の detector を消した")
+		assert.Equal(t, []string{"eu-west-1"}, calledRegionsOf(f, deleteRetiredDet))
+	})
+
+	t.Run("finding が在れば消さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{"LOW":1}`, nil)
+		assert.Contains(t, stop(t, f), "finding 1 件")
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("finding の数を読み直せなければ消さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.responses[retiredStats] = ok(`{}`)
+		assert.Contains(t, stop(t, f), "finding の数を読み直せない")
+		assert.Empty(t, f.writes())
+	})
+}
