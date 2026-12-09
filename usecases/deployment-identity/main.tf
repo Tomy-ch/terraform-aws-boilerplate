@@ -5,6 +5,7 @@ locals {
     audit-evidence     = "itae"
     account-baseline   = "itab"
     private-aws-access = "itpa"
+    image-registry     = "itir"
   }
 }
 

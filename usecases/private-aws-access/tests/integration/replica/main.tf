@@ -5,7 +5,8 @@
 # f83121ea（VPC の Flow Logs 無し）: この fixture の VPC は1回の run の間だけ在り、ENI を持つ計算資源を置かない。Flow Logs とその宛先は、ユースケースの入力が名指す前提に当たらない（ADR-0102 決定12）。記録は private-aws-access/ADR-0301。撤回: fixture が計算資源か外部への経路を持つとき。
 # b1a72f66（SNS の Topic が AWS 管理鍵）: この Topic は alarm の通知先の ARN を与える代役で、購読者を持たず、どの検査も発行を見ない。AWS 管理鍵の Topic へ alarm の通知は届かない見込みで、届くことを fixture は求めない。顧客管理の鍵は、ユースケースの入力が名指す前提に当たらず（ADR-0102 決定12）、検証の role に鍵の作成と Key Policy の権限が要る。撤回: 実環境テストが Topic への通知の配送を見るとき。
 
-# ユースケースの入力が名指す前提（VPC・subnet・Route Table・消費者の Security Group・通知先の Topic）だけを持つ。
+# ユースケースの入力が名指す前提と、ユースケースに渡さない予備の subnet と Route Table を持つ。予備は、検証の中身
+# （scripts/replica-probe-private-aws-access）が帯域外に endpoint へ足す。ユースケースの入力へ渡すと、足す前から関連付けに入る。
 # AZ はリテラルで書く。data source で引くと、検証の role に読み取りが1つ増える。
 resource "aws_vpc" "this" {
   #checkov:skip=CKV2_AWS_11:KICS の f83121ea と同じ理由。記録は private-aws-access/ADR-0301 決定2。撤回: fixture が計算資源か外部への経路を持つとき
@@ -31,8 +32,21 @@ resource "aws_subnet" "c" {
   map_public_ip_on_launch = false
 }
 
+resource "aws_subnet" "spare" {
+  vpc_id                  = aws_vpc.this.id
+  cidr_block              = "10.0.0.128/26"
+  availability_zone       = "ap-northeast-1d"
+  map_public_ip_on_launch = false
+}
+
 # 経路を引数で排他に持つ。gateway 型の endpoint が足す経路は、この引数の差分に出ない。
 resource "aws_route_table" "this" {
+  vpc_id           = aws_vpc.this.id
+  route            = []
+  propagating_vgws = []
+}
+
+resource "aws_route_table" "spare" {
   vpc_id           = aws_vpc.this.id
   route            = []
   propagating_vgws = []
