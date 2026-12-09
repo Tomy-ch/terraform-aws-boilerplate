@@ -18,7 +18,7 @@
 
 ## 2. 設定完了後の状態
 
-- Config を置くアカウントで、Config の service-linked role（`AWSServiceRoleForConfig`）が無く、既定のリージョンのそれぞれに configuration recorder と delivery channel が無い。どれも account-baseline の apply が作る
+- Config を置くアカウントで、Config の service-linked role（`AWSServiceRoleForConfig`）が無く、使うリージョン（provider のリージョンと us-east-1）のそれぞれに configuration recorder と delivery channel が無い。どれも account-baseline の apply が作る
 - parameter `/<project>/account-baseline/security-contact` が、そのアカウントの workload root の provider の region に、型 String で在る。値は key `name`・`title`・`email_address`・`phone_number` だけを持つ JSON の object で、それぞれが account-baseline の variable `security_contact` の validation に通る
 
 ## 3. 手順

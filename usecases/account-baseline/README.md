@@ -153,7 +153,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 採用した知見:
 
 - アカウント単位の S3 Public Access Block の4項目と、EBS の既定の暗号化を、全アカウント・全リージョンで有効にする（SRA、S3.1、EC2.7）
-- Config を全アカウント・全リージョンで記録し、SLR を使い、グローバルな resource は1つのリージョンでだけ記録する（SRA、Config.1）
+- Config を sandbox の外の全アカウントの使うリージョンで記録し、SLR を使い、グローバルな resource は1つのリージョンでだけ記録する（SRA、Config.1。CIS 3.3 から外れる分は「公式推奨からの逸脱」）
 - 外部アクセスの analyzer をアカウントごとに置く。組織の analyzer は IAM.28 に数えられない（IAM.28）
 - 代替の連絡先（Account.1）、password policy（IAM.7・15・16）、VPC Block Public Access（EC2.172）、document の公開共有の無効化（SSM.7）、Automation のログの CloudWatch Logs への出力（SSM.6）、EMR の block public access（EMR.2）
 - 既定のリージョンは無効にできず、opt-in のリージョンだけが集合を広げる（リージョンの管理の文書）
