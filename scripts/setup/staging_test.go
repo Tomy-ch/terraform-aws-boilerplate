@@ -1280,7 +1280,7 @@ func Test_deleteRolePolicyProbe(t *testing.T) {
 func Test_absentProbe(t *testing.T) {
 	t.Parallel()
 
-	p := absentProbe(stagingProbe{policy: "x-policy", sid: "XSid", action: "svc:DeleteThing", operation: "DeleteThing"}, "ThingNotFound",
+	p := absentProbe(stagingProbe{policy: "x-policy", sid: "XSid", action: "svc:DeleteThing", operation: "DeleteThing"}, "ThingNotFound", "GetThing",
 		func(n stagingNames) []string { return []string{"svc", "get-thing", "--name", n.probeName()} },
 		func(n stagingNames) string { return "thing " + n.probeName() })
 	get := "svc get-thing --name tabp-staging-probe"
@@ -1319,6 +1319,104 @@ func Test_absentProbe(t *testing.T) {
 		skip, err := p.pre(testClient(f), stagingNamesOf(t))
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Empty(t, skip)
+	})
+
+	// 部分一致で読むと、別の失敗を「無い」と読んで、在るかもしれない対象へ要求を打つ。
+	t.Run("message に code の名前が現れるだけの別の失敗は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (AccessDeniedException) when calling the GetThing operation: ThingNotFound")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("別の操作の失敗の code は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ThingNotFound) when calling the GetOther operation: x")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+}
+
+func Test_findingAggregatorPre(t *testing.T) {
+	t.Parallel()
+
+	get := "securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator
+	hub := "securityhub describe-hub"
+	notSubscribed := func(operation string) awsResult {
+		return fail(t, "An error occurred (InvalidAccessException) when calling the "+operation+" operation: Account 111111111111 is not subscribed to AWS Security Hub CSPM")
+	}
+
+	pre := func(t *testing.T, m map[string]awsResult) (string, *fakeAWS, error) {
+		t.Helper()
+
+		f := newFakeAWS(t, m)
+		skip, err := findingAggregatorPre(testClient(f), stagingNamesOf(t))
+
+		return skip, f, err
+	}
+
+	t.Run("集約が在れば試さない", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: ok(`{}`)})
+		require.NoError(t, err)
+		assert.Equal(t, "Security Hub の集約 "+stagingAggregatorID+" が在る", skip)
+	})
+
+	t.Run("集約の読み取りが ResourceNotFoundException なら、describe-hub を読まずに試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, f, err := pre(t, map[string]awsResult{
+			get: fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingAggregator operation: x"),
+		})
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+		assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
+	})
+
+	t.Run("集約も describe-hub も InvalidAccessException なら、Security Hub が有効でないので試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: notSubscribed("DescribeHub")})
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// Security Hub が有効なのに集約を読めないなら、集約が無いとは言えない。
+	t.Run("集約が InvalidAccessException で describe-hub が成功すれば、集約の読み取りの失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: ok(`{"HubArn":"x"}`)})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "GetFindingAggregator")
+		assert.Empty(t, skip)
+	})
+
+	t.Run("集約が InvalidAccessException で describe-hub が別の code で失敗すれば、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: fail(t, "An error occurred (AccessDeniedException) when calling the DescribeHub operation: InvalidAccessException"),
+		})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "DescribeHub")
+		assert.Empty(t, skip)
+	})
+
+	t.Run("集約の読み取りが別の code で失敗すれば、describe-hub を読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, f, err := pre(t, map[string]awsResult{
+			get: fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingAggregator operation: InvalidAccessException ResourceNotFoundException"),
+		})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+		assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
 	})
 }
 

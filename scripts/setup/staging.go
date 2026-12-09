@@ -30,6 +30,8 @@ const (
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
+	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
+	securityHubNotEnabled = "InvalidAccessException"
 )
 
 // errNothingStaged は、PolicyStaging に付く SCP の文がどれも試さない理由を持つ（SCP が付かないときを含む）ので、試す要求が
@@ -630,18 +632,51 @@ func alarmProbe(sid string, name func(n stagingNames) string) stagingProbe {
 	}
 }
 
-// absentProbe は、pre が対象の無いことを、notFound の code の失敗で読んでから打つ要求。read は前提の読み取りの引数。
-func absentProbe(p stagingProbe, notFound string, read func(n stagingNames) []string, what func(n stagingNames) string) stagingProbe {
+// absentProbe は、pre が対象の無いことを、read の操作（operation）の失敗の error code が notFound とちょうど一致することで
+// 読んでから打つ要求。read は前提の読み取りの引数。
+func absentProbe(p stagingProbe, notFound, operation string, read func(n stagingNames) []string, what func(n stagingNames) string) stagingProbe {
 	p.pre = func(c *client, n stagingNames) (string, error) {
-		found, err := c.readOptional(notFound, &struct{}{}, read(n)...)
-		if err != nil || !found {
+		err := c.read(&struct{}{}, read(n)...)
+
+		switch {
+		case err == nil:
+			return what(n) + " が在る", nil
+		case failedWithCode(err, notFound, operation):
+			return "", nil
+		default:
 			return "", err
 		}
-
-		return what(n) + " が在る", nil
 	}
 
 	return p
+}
+
+// findingAggregatorPre は、DenySecurityHubChange の要求の前提: sandbox に Security Hub の集約 stagingAggregatorID が無いこと。
+// 集約の読み取りが ResourceNotFoundException なら無い。InvalidAccessException なら describe-hub を読み、それも
+// InvalidAccessException（Security Hub が有効でない）なら、集約は在りえないので無いと読む。Security Hub が有効なのに集約を
+// 読めないときと、それ以外の失敗は、集約の読み取りの失敗を返す。
+func findingAggregatorPre(c *client, n stagingNames) (string, error) {
+	err := c.read(&struct{}{}, "securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n))
+
+	switch {
+	case err == nil:
+		return "Security Hub の集約 " + stagingAggregatorID + " が在る", nil
+	case failedWithCode(err, "ResourceNotFoundException", "GetFindingAggregator"):
+		return "", nil
+	case !failedWithCode(err, securityHubNotEnabled, "GetFindingAggregator"):
+		return "", err
+	}
+
+	hubErr := c.read(&struct{}{}, "securityhub", "describe-hub")
+
+	switch {
+	case hubErr == nil:
+		return "", err
+	case failedWithCode(hubErr, securityHubNotEnabled, "DescribeHub"):
+		return "", nil
+	default:
+		return "", hubErr
+	}
 }
 
 // stagingProbes は、stagingProbePlan の試す要求。
@@ -694,22 +729,21 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
-	absentProbe(stagingProbe{
+	{
 		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
 		resource: findingAggregatorARN,
 		args: func(n stagingNames) []string {
 			return []string{"securityhub", "delete-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
 		},
-	}, "ResourceNotFoundException", func(n stagingNames) []string {
-		return []string{"securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
-	}, func(stagingNames) string { return "Security Hub の集約 " + stagingAggregatorID }),
+		pre: findingAggregatorPre,
+	},
 	absentProbe(stagingProbe{
 		policy: "deny-detection-stop", sid: "DenyConfigAggregatorChange", action: "config:DeleteConfigurationAggregator", operation: "DeleteConfigurationAggregator",
 		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-aggregator/"+n.probeName()) },
 		args: func(n stagingNames) []string {
 			return []string{configCLI, "delete-configuration-aggregator", "--configuration-aggregator-name", n.probeName()}
 		},
-	}, "NoSuchConfigurationAggregatorException", func(n stagingNames) []string {
+	}, "NoSuchConfigurationAggregatorException", "DescribeConfigurationAggregators", func(n stagingNames) []string {
 		return []string{configCLI, "describe-configuration-aggregators", "--configuration-aggregator-names", n.probeName()}
 	}, func(n stagingNames) string { return "Config の集約 " + n.probeName() }),
 	trailProbe("DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging", "stop-logging"),
@@ -777,7 +811,7 @@ func trailProbe(sid, action, operation, command string, flags ...string) staging
 		args: func(n stagingNames) []string {
 			return append([]string{"cloudtrail", command, "--name", n.trailARN()}, flags...)
 		},
-	}, "TrailNotFoundException", func(n stagingNames) []string {
+	}, "TrailNotFoundException", "GetTrail", func(n stagingNames) []string {
 		return []string{"cloudtrail", "get-trail", "--name", n.trailARN()}
 	}, func(n stagingNames) string { return "trail " + n.decl.trailName })
 }
