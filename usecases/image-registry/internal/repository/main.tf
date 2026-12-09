@@ -58,7 +58,8 @@ locals {
     "ecr:UploadLayerPart",
   ]
 
-  # Allow を持たない。同じアカウントの読み取りは IAM の policy が与える（image-registry/ADR-0202）。
+  # Allow を持たない。同じアカウントの読み取りは IAM の policy が与える（image-registry/ADR-0202）。文は repository に付くので、
+  # Resource は ECR の User Guide の repository policy の例と同じ "*" にする。
   repository_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -67,7 +68,7 @@ locals {
         Effect    = "Deny"
         Principal = { AWS = "arn:${local.partition}:iam::${local.account}:root" }
         Action    = local.write_actions
-        Resource  = local.repository_arn
+        Resource  = "*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.publisher_arn } }
       },
       {
@@ -75,7 +76,7 @@ locals {
         Effect    = "Deny"
         Principal = { AWS = "arn:${local.partition}:iam::${local.account}:root" }
         Action    = "ecr:BatchDeleteImage"
-        Resource  = local.repository_arn
+        Resource  = "*"
       },
     ]
   })
