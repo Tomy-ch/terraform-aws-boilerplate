@@ -18,7 +18,7 @@ ECR の repository へのアクセスは、同じアカウントの IAM の poli
 3. repository policy は repository に1つで、repository と同じファイルに置く。KICS の 69e7c320 は同じファイルの policy だけを見る。
 4. 決定2 の文は、`Resource` も `NotResource` も持たない。文は repository policy が付く repository にだけ効く。
 
-## 公式推奨から外れる点（ADR-0207 決定11）
+## 公式推奨から外れる点（repository-wide/ADR-0207 決定11）
 
 - 外れる公式推奨: Amazon ECR User Guide の「Private repository policy examples」の例は、どの文も `"Resource": "*"` を持つ
 - 外れる理由: ECR の SetRepositoryPolicy は、文に `Resource` を持つ repository policy を、値が `"*"` でも、例と同じ形の Allow の文でも、`InvalidParameterException`（Invalid repository policy provided）で受けない。`Resource` を外した同じ文は受ける。sandbox で確かめた
