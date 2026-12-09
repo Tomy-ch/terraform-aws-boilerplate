@@ -1,5 +1,4 @@
 [
   { "usecase": "account-baseline", "expires": "2027-01-08" },
-  { "usecase": "private-aws-access", "expires": "2027-02-28" },
   { "usecase": "image-registry", "expires": "2027-02-28" }
 ]
