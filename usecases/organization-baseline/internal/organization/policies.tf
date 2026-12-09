@@ -630,7 +630,7 @@ locals {
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
-    ec2-defaults                   = ["Sandbox"]
+    ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
   }
 
   ou_ids = merge(
