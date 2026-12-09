@@ -128,6 +128,13 @@ func newHarness(t *testing.T, responses map[string]replicatest.Result, steps ...
 	return h
 }
 
+var provenPath = filepath.Join(work, provenFile)
+
+// fingerprintOf は、宣言 d と run の region で正の対照を起動したときに、作業ディレクトリに残る指紋の file の中身。
+func fingerprintOf(d declaration, runRegion string) []byte {
+	return []byte((&job{decl: d, o: options{region: runRegion}}).fingerprint() + "\n")
+}
+
 func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	t.Helper()
 

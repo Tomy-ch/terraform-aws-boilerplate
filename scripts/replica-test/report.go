@@ -38,6 +38,11 @@ func (j *job) leftoversReport() error {
 		return xerrors.Wrap(replica.ErrPrecondition, "前の報告を消せません")
 	}
 
+	// 報告は、1つの region の列挙と分類で組む。ほかの置き場を見ないまま、報告を「余剰なし」にしない。
+	if places := j.decl.Places(j.o.region); len(places) != 1 || places[0] != j.o.region {
+		return xerrors.Wrap(replica.ErrPrecondition, "資源の置き場が run の region の1つでない usecase は、この入口で報告できません")
+	}
+
 	if err := j.sandboxCaller(); err != nil {
 		return err
 	}
@@ -80,7 +85,7 @@ func (j *job) leftoversReport() error {
 	for _, name := range j.decl.DeclaredKinds() {
 		k, _ := replica.LookupKind(name)
 
-		if k.EmptyOK && len(inv.names(k.Name))+len(inv.found(k.Name)) == 0 {
+		if k.EmptyOK && inv.listed(k.Name)+len(inv.found(k.Name)) == 0 {
 			j.r.Line("⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）", residueFields(k.Name, "", 0))
 
 			unproven = true
