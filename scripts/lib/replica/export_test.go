@@ -18,6 +18,9 @@ var (
 	Run            = run
 	ParseArgs      = parseArgs
 	Registered     = registered
+	ReservedStep   = reservedStep
+	Specs          = specs
+	ListSteps      = listSteps
 	ManagedFlag    = managedFlag
 	HasManagedFlag = hasManagedFlag
 	FlagName       = flagName
@@ -39,3 +42,5 @@ func (t Tool) Only(env Env) (Env, func() bool) {
 
 // NetworkJSON は、ID で見分ける種類を宣言する、テストの宣言。
 const NetworkJSON = networkJSON
+
+func (s StepSpec) Invalid() string { return s.invalid() }

@@ -22,3 +22,9 @@
 | --- | --- | --- |
 | [0201](0201-endpoint-policy-boundary.md) | endpoint policy で、機能の Action だけを、このアカウントの主体と資源に限って通す | Accepted |
 | [0202](0202-endpoint-alarm.md) | interface 型の endpoint ごとに PacketsDropped の alarm を置く | Accepted |
+
+### 03 検証
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0301](0301-disposable-fixture-vpc-deviations.md) | 実環境テストの fixture の VPC は、既定の Security Group を管理下に置かず、Flow Logs を持たないまま使い捨てる | Accepted |

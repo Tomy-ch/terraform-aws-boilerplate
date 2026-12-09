@@ -1,6 +1,6 @@
 // Package main は、state-backend の検証の中身（probe）。検証の driver（scripts/replica-test）が fixture から作った複製に
 // 対して、state-backend に固有の確かめを段ごとに実行する。段の枠（引数・宣言・記録・公開の行・結果の書き込み）は
-// scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は make が持つ。
+// scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は検証の入口（scripts/replica-run）が持つ。
 //
 //	replica-probe-state-backend backend-write -decl <宣言> -run <複製の project> -work <作業> -fixture <backend-write の構成>
 //	replica-probe-state-backend e2e -decl <宣言> -run <複製の project> -work <作業> -region <region>
@@ -23,7 +23,7 @@ const tool = "replica-probe-state-backend"
 // （違えば、どの段の起動も 2 で終える）。
 func steps() map[string]replica.Step {
 	return map[string]replica.Step{
-		"backend-write": {Flags: []string{"fixture"}, Tool: replica.ToolTerraform, Run: backendWrite},
+		"backend-write": {Flags: []string{"fixture"}, Fixture: "backend-write", Tool: replica.ToolTerraform, Run: backendWrite},
 		"e2e":           {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: e2e},
 		"deny":          {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
 	}

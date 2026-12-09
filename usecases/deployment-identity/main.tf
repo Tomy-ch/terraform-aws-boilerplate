@@ -1,10 +1,12 @@
 locals {
   # 実環境テストの複製を作る usecase と、その複製の名前の接頭辞（deployment-identity/ADR-0201 決定23）。
   replica_prefixes = {
-    state-backend    = "itsb"
-    audit-evidence   = "itae"
-    account-baseline = "itab"
-    ops-notification = "iton"
+    state-backend      = "itsb"
+    audit-evidence     = "itae"
+    account-baseline   = "itab"
+    private-aws-access = "itpa"
+    image-registry     = "itir"
+    ops-notification   = "iton"
   }
 }
 

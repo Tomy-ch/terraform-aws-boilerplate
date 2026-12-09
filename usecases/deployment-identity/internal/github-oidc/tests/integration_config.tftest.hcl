@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", ops-notification = "iton" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -217,7 +217,7 @@ run "config_role_follows_inputs" {
   command = apply
 
   variables {
-    replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "zzcfg", ops-notification = "iton" }
+    replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "zzcfg", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton" }
     name_prefix             = "other-sandbox"
     state_bucket_arn        = "arn:aws:s3:::other-sandbox-tfstate-222222222222-us-west-2-an"
     state_key_arn           = "arn:aws:kms:us-west-2:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
@@ -358,7 +358,7 @@ run "config_policy_length" {
 
   variables {
     name_prefix             = "abcdefghijklmnopqrstuvwxyz0123456-sandbox"
-    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itabitab", ops-notification = "itoniton" }
+    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itabitab", private-aws-access = "itpaitpa", image-registry = "itiritir", ops-notification = "itoniton" }
     state_bucket_arn        = format("arn:aws:s3:::%063d", 1)
     state_key_arn           = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn          = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
