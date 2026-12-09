@@ -2890,6 +2890,61 @@ func Test_checkStagingPlacement_types(t *testing.T) {
 		assert.Contains(t, out, "  宣言に無い: DECLARATIVE_POLICY_EC2/tabp-inspector-scans")
 	})
 
+	t.Run("Inspector の正しい付け先があっても、別の種類で同じ名前が付けば errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] =
+			ok(`{"Policies":[{"Name":"tabp-ec2-defaults","AwsManaged":false},{"Name":"tabp-inspector-scans","AwsManaged":false}]}`)
+		out, err := runPlacement(t, f)
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, out, "付いていない:")
+		assert.Contains(t, out, "  宣言に無い: DECLARATIVE_POLICY_EC2/tabp-inspector-scans")
+	})
+
+	t.Run("宣言と Root に足した型も読み、その型の宣言に無い付けを errNG にする", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		k := path.Join(testUsecase, ouFile)
+		files[k] = strings.Replace(files[k], `"INSPECTOR_POLICY"]`, `"INSPECTOR_POLICY", "TAG_POLICY"]`, 1)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[` + enabledTypesJSON + `,{"Type":"TAG_POLICY","Status":"ENABLED"}]}]}`)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter TAG_POLICY"] = ok(`{"Policies":[{"Name":"tabp-tags","AwsManaged":false}]}`)
+
+		var out bytes.Buffer
+
+		err := checkStagingPlacement(testOptionsUC(files), testClient(f), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "  宣言に無い: TAG_POLICY/tabp-tags")
+	})
+
+	t.Run("Inspector の写しを宣言していなくても、その型の付け先の読み取りの失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `inspector-scans                = ["Sandbox"]`, `inspector-scans                = ["Security"]`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses[inspectorStagingCall] = fail(t, "An error occurred (AccessDeniedException) when calling the ListPoliciesForTarget operation: denied")
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("PolicyStaging に付く policy の種類が policies に無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `			inspector-scans = { type = "INSPECTOR_POLICY" }
+`, "", 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "inspector-scans")
+	})
+
 	t.Run("宣言の policies から種類を読めなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
 		t.Parallel()
 

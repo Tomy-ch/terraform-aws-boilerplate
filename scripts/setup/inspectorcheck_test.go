@@ -168,6 +168,21 @@ func Test_checkInspector(t *testing.T) {
 		assert.NotContains(t, out, "333333333333")
 	})
 
+	t.Run("run から起動しても、不合格を errNG で返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses[icEffective("333333333333")] = ok(icDoc(t, "ap-northeast-1", "us-east-1"))
+		d := testDeps(f, "", nil)
+		d.readFile = readFiles(icFiles())
+
+		var out bytes.Buffer
+
+		err := run([]string{"inspector-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-org-profile", icOrgProfile}, &out, d)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ sandbox の実効の Inspector の policy が宣言と一致する")
+	})
+
 	t.Run("Root で INSPECTOR_POLICY が ENABLED でなければ errNG で、実効の policy を読まない", func(t *testing.T) {
 		t.Parallel()
 
