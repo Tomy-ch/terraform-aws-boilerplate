@@ -21,3 +21,11 @@ setup-security-tooling-sample-findings:
 .PHONY: setup-security-tooling-dlq-read ## 3.3: dead-letter queue の message を受け取り、失敗の理由と finding の ID を出す。消さない（PROFILE=<読み手の permission set の profile>）
 setup-security-tooling-dlq-read:
 	$(call SETUP_SECTOOL_RUN,sectool-dlq-read)
+
+.PHONY: setup-security-tooling-retired-regions-check ## 3.4: 使うリージョンの外に GuardDuty の detector と Security Hub が無いことを、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-retired-regions-check:
+	$(call SETUP_SECTOOL_RUN,sectool-retired-regions-check)
+
+.PHONY: setup-security-tooling-retired-regions-disable ## 3.4: 使うリージョンの外の finding の無い GuardDuty の detector を消し、Security Hub を無効にする（PROFILE=<security の break-glass の role の profile>）
+setup-security-tooling-retired-regions-disable:
+	$(call SETUP_SECTOOL_RUN,sectool-retired-regions-disable)

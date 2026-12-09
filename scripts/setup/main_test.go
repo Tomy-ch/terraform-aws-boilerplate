@@ -105,6 +105,8 @@ func Test_entries(t *testing.T) {
 			"sectool-notification-check":        nil,
 			"sectool-sample-findings":           {"guardduty create-sample-findings"},
 			"sectool-dlq-read":                  {"sqs receive-message"},
+			"sectool-retired-regions-check":     nil,
+			"sectool-retired-regions-disable":   {"guardduty delete-detector", "securityhub disable-security-hub"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -126,7 +128,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 29, checks)
+		assert.Equal(t, 30, checks)
 	})
 
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
@@ -367,6 +369,15 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", receiveDLQ},
+		"sectool-retired-regions-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			f := retiredWorld(t, `{}`, nil)
+			f.responses[listRetiredDetectors] = ok(`{"DetectorIds":[]}`)
+
+			return f
+		}, "", describeRetiredHub},
+		"sectool-retired-regions-disable": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return retiredWorld(t, `{}`, nil)
+		}, "tabp\n", deleteRetiredDet},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -382,6 +393,7 @@ func Test_entries(t *testing.T) {
 		"output-read-check":          orFiles(),
 		"inspector-preflight-check":  inspectorFiles(),
 		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
+		"sectool-retired-regions-check": retiredFiles(), "sectool-retired-regions-disable": retiredFiles(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
