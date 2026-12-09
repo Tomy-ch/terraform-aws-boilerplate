@@ -145,6 +145,10 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		}
 	}
 
+	for _, topic := range inv.subscriptions {
+		hold(subscriptionKind, topic, "", heldNoDelete)
+	}
+
 	owned := map[string]bool{}
 	pending := map[string]int{}
 

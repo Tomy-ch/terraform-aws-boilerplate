@@ -12,7 +12,7 @@ import (
 func TestKinds(t *testing.T) {
 	t.Parallel()
 
-	t.Run("公開の行に並べる順で15種類を返す", func(t *testing.T) {
+	t.Run("公開の行に並べる順で20種類を返す", func(t *testing.T) {
 		t.Parallel()
 
 		var names []string
@@ -24,6 +24,7 @@ func TestKinds(t *testing.T) {
 			"s3-bucket", "kms-key", "kms-alias", "iam-role",
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
+			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription",
 		}, names)
 	})
 
@@ -44,6 +45,7 @@ func TestKinds(t *testing.T) {
 		assert.Equal(t, []string{
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
+			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription",
 		}, emptyOK)
 	})
 
