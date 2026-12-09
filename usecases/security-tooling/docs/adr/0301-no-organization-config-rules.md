@@ -20,7 +20,7 @@ Config のルールが足せる評価は、3種類に分かれる。
 
 | 種類 | 中身 | Security Hub CSPM の標準 |
 | --- | --- | --- |
-| A | 標準に在る規則（このリポジトリが control の ID で「従う」と記録しているもの） | Security Hub CSPM と、その標準と control が有効なアカウントとリージョンで、評価する |
+| A | 標準に在る規則（このリポジトリが control の ID で「従う」と記録しているもの） | Security Hub CSPM と、その標準と control が有効なアカウントとリージョンで、対象の resource が評価の前提を満たせば、評価する |
 | B | このリポジトリの ADR から導く規則で、標準に無いもの（通知の行き先、配信元の集合、信頼の条件など） | 評価しない |
 | C | AWS が sample として配る conformance pack の規則 | 一部が重なる。重なりの表は作っていない |
 
@@ -29,10 +29,10 @@ B を Config で評価するには、当たる managed のルールが在れば�
 このリポジトリは、規則への適合を、いまは次の3つで見ている。
 
 - Terraform の変更は、Policy Test が plan で見る（repository-wide/ADR-0402 (policy-test-scope-and-verification)）
-- 適用の後のずれは、宣言か state に在る resource について、定期の plan が見る（repository-wide/ADR-0601 (change-delivery-path) 決定12）。定期の plan は、1日1回の起動で、sandbox を除く昇格済みの root を対象にし、plan に現れる差分を見る。Policy Test は掛けないので、規則の評価のやり直しではない。apply と重なった回は判定できず、定期の実行そのものは保証しない
+- 適用の後のずれは、宣言か state に在る resource について、定期の plan が見る（repository-wide/ADR-0601 (change-delivery-path) 決定12）。定期の plan は、1日1回の起動で、sandbox を除く昇格済みの root を対象にし、plan に現れて drift の判定の対象に残る差分を見る（発火側が所有する属性だけの更新は除く）。Policy Test は掛けないので、規則の評価のやり直しではない。plan の前か後に state の lock file が見つかった回は判定しない。plan の途中だけの apply との重なりは検出しない。定期の実行そのものは保証しない
 - 人による変更のうち、SCP が列挙して拒む操作は、その SCP の付け先のアカウントで拒まれる。CI の role の権限は、その role にできる操作を限るだけで、人が使うほかの role を拒まない
 
-Config のルールの結果は、評価の起きたアカウントとリージョンに出る。Security Hub CSPM が有効なリージョンでは、Config のルールの所見を同じリージョンの Security Hub CSPM が受け取る。メンバーのアカウントの結果を security のアカウントの通知の Topic へ運ぶ配線は、このリポジトリに無い。
+Config のルールの結果は、評価の起きたアカウントとリージョンに出る。Security Hub CSPM が有効なリージョンでは、有効にした後に行われた managed と custom のルールの評価の所見を、同じリージョンの Security Hub CSPM が受け取る（Security Hub CSPM の service-linked のルールの評価は除く）。メンバーのアカウントの結果を security のアカウントの通知の Topic へ運ぶ配線は、このリポジトリに無い。
 
 この ADR は、記録した構成を Config のルールと conformance pack で評価するかどうかを決める。組織に配る形と、その代わりにアカウントごとに置く形を扱う。Security Hub CSPM を有効にするかどうかと、Config の集約（aggregator）を置くかどうかは、この ADR は決めない。
 
@@ -49,10 +49,10 @@ Config のルールの結果は、評価の起きたアカウントとリージ�
 repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 - 外れる公式推奨: SRA の "The AWS Config delegated administrator SHOULD deploy a common set of organization Config rules to all accounts." と、SRA の checklist の "AWS Config conformance packs SHOULD be deployed uniformly to all member accounts from the delegated administrator account."
-- 外れる理由: 種類 A を Config の組織のルールでも置くと、Security Hub CSPM が有効なところでは、同じ規則の評価と所見が2系統になる（Context の、AWS の使い分けの2つの文）。種類 B は、managed のルールが当たらないものを、Rego と Guard の2つの言語で持つことになる。種類 C のうち CIS の sample は v1.4 までで、Security Hub CSPM では、標準として CIS の v5.0.0 を選べる。ほかの sample と標準の重なりは、確かめていない
+- 外れる理由: 種類 A を Config の組織のルールでも置くと、同じ control が有効で、対象の resource が評価の前提を満たすところでは、同じ規則の評価と所見が2系統になる（Context の、AWS の使い分けの2つの文）。種類 B は、managed のルールが当たらないものを、Rego と Guard の2つの言語で持つことになる。種類 C のうち CIS の sample は v1.4 までで、Security Hub CSPM では、標準として CIS の v5.0.0 を選べる。ほかの sample と標準の重なりは、確かめていない
 - ユースケース上の制約: `security-tooling` は、組織の検知を security の委任管理者で持つ（security-tooling/ADR-0001 (security-account-delegated-admin)）。メンバーのアカウントの Config の結果を、security の通知の Topic へ運ぶ配線を持たない。配っても、このリポジトリの配線では、結果は security の通知の Topic に届かない
 - 影響
-  - security: 種類 B と、有効な標準の control が対象にしない resource は、Config のルールでは評価されない。宣言か state に在る resource の変更は、定期の plan が判定できた回に、plan に現れる差分として分かる。検出までの時間は保証しない。次の plan の前に元へ戻された変更と、plan に差分として現れない変更は、分からない。Security Hub CSPM と、当たる標準と control が有効でないアカウントとリージョンでは、種類 A も実環境では評価されない
+  - security: 種類 B と、有効な標準の control が対象にしない resource は、Config のルールでは評価されない。宣言か state に在る resource の変更は、定期の plan が判定できた回に、drift の判定の対象に残る差分として分かる。検出までの時間は保証しない。次の plan の前に元へ戻された変更と、plan に差分として現れない変更は、分からない。Security Hub CSPM と、当たる標準と control が有効でないアカウントとリージョンでは、種類 A も実環境では評価されない
   - availability: この決定が変える稼働中の resource は無い
   - cost: Config のルールの評価の料金は、この決定では増えない
 - 代替案: 「検討した代替案」の案S・案P・案A
@@ -62,7 +62,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ### 案S: 種類 B から選んだ少数を、組織のルールで配る
 
-独立に検出したい規則を選び、当たる managed のルールか、custom のルールで、既定で有効な 17 リージョンに配る。配る先から、recorder の無い sandbox を除く。管理アカウントへ配るには、管理アカウントに service-linked role を人が作る。委任の登録、信頼アクセス、security の CI の role の権限、SCP の文が要る。custom のルールは、加えて Guard の規則とそのテストが要る。Provider の文書は、組織の managed のルールを管理アカウントで作ると書き、AWS の API リファレンスは委任管理者を認める（食い違い。解いていない）。
+独立に検出したい規則を選び、当たる managed のルールか、custom のルールで、既定で有効な 17 リージョンに配る。配る先では Config の記録が有効であることが要るので、recorder の無い sandbox を除く。委任管理者から管理アカウントへ配るには、要る service-linked role が管理アカウントに無ければ、人が作る。委任の登録、信頼アクセス、security の CI の role の権限、SCP の文が要る。custom のルールは、加えて Guard の規則とそのテストが要る。Provider の文書は、組織の managed のルールを管理アカウントで作ると書き、AWS の API リファレンスは委任管理者を認める（食い違い。解いていない）。
 
 ### 案P: sample の conformance pack を配る
 
@@ -85,7 +85,7 @@ CIS か Well-Architected の Security Pillar の sample を、案S と同じ配�
 ## 意図的に捨てるもの
 
 - 種類 B の規則の、Config のルールによる評価（変更の契機と周期）
-- 宣言にも state にも無い resource の、Config のルールによる評価
+- 宣言にも state にも無い resource に対する、このリポジトリが置く Config のルールによる評価
 - Security Hub CSPM に無い枠組みへの、conformance pack による報告
 
 ## 保証範囲
@@ -93,15 +93,15 @@ CIS か Well-Architected の Security Pillar の sample を、案S と同じ配�
 - 保証すること: 無い。この ADR は構成物を置かない
 - 保証しないこと
   - 種類 A が実環境で評価されていること。Security Hub CSPM の有効化と、標準と control の選び方に依る
-  - 種類 B が、適用の後も規則に合っていること。定期の plan が見るのは、宣言か state に在る resource の、判定できた回の plan に現れる差分だけで、規則の評価ではない
+  - 種類 B が、適用の後も規則に合っていること。定期の plan が見るのは、宣言か state に在る resource の、判定できた回の、drift の判定の対象に残る差分だけで、規則の評価ではない
   - 宣言にも state にも無い resource が規則に合っていること
   - 誰かが、アカウントの中で Config のルールや pack を置いていないこと。置くことを拒む SCP の文は無い
 
 ## 検証方法
 
 - 構成物を置かないので、Unit Test と Policy Test は無い
-- Config のルールと conformance pack の宣言を、木の全体で拒む検査は無い。HCL の規則 `IC010` は、分類の宣言（`conftest/hcl/infra_code/decl.json`）に無い型を拒むので、ルールと pack の型を足す変更は、分類の宣言の変更を伴う。分類に足せば通る。足す変更は、この ADR の変更を伴う
-- 委任の登録は、`organization-baseline` の Unit Test が、登録するサービスの主体の集合を完全一致で見る。配布用の主体を同じ宣言に足せば落ちる。別の resource として足す変更は見ない
+- Config のルールと conformance pack の宣言を、木の全体で拒む検査は無い。HCL の規則 `IC010` は、分類の宣言（`conftest/hcl/infra_code/decl.json`）に無い型を拒むので、ルールと pack の型を足す変更は、分類の宣言の変更を伴う。分類に足せば、`IC010` では拒まれない。足す変更は、この ADR の変更を伴う
+- 委任の登録は、`organization-baseline` の Unit Test が、既存の resource の key（サービスの主体）と登録先を完全一致で見る。配布用の主体を同じ宣言に足せば落ちる。別の resource として足す変更と、key を変えずに主体の引数だけを変える変更は見ない
 - 実環境に、人が置いたルールや pack が無いことは、見ない
 
 ## 影響
