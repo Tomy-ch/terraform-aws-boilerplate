@@ -4,6 +4,7 @@
 # ID は、付け替える前の正規の instance から plan.deployment_identity_instances が lib.instance_management_account で渡す。
 package plan.deployment_identity_cleanup_role
 
+import data.plan.deployment_identity_integration_role as integration
 import data.plan.lib
 
 di := object.get(data.policy_plan, "deployment_identity", {})
@@ -12,7 +13,7 @@ cfg := object.get(di, "cleanup_role", null)
 
 usecases := object.get(di, "replica_usecases", null)
 
-# 複製の tag の key。検証の role の delivery の文（plan.deployment_identity_integration_role）も同じ宣言を読む。
+# 複製の tag の key。検証の role の tag の条件の文（plan.deployment_identity_integration_role）も同じ宣言を読む。
 tags := object.get(di, "replica_tags", null)
 
 # usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。掃除が消さない usecase は形を持たない。
@@ -24,10 +25,12 @@ usecase_names := {
 	},
 	"audit-evidence": {},
 	"account-baseline": {},
+	"private-aws-access": {},
+	"image-registry": {},
 }
 
-# 決定24 の audit-evidence の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
-uncleaned := {"audit-evidence", "account-baseline"}
+# 決定24 の audit-evidence の項と private-aws-access の項と image-registry の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+uncleaned := {"audit-evidence", "account-baseline", "private-aws-access", "image-registry"}
 
 in_module(a) if {
 	is_string(a)
@@ -301,8 +304,10 @@ alarm_resident := [sprintf("arn:%s:cloudwatch:*:%s:alarm:%s-*", [partition, acco
 
 trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, account, project])]
 
+sns_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
+
 resident_denied(kind) if {
-	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident}
+	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": sns_resident}
 	k == kind
 	some s in denials
 	unconditioned(s)
@@ -310,7 +315,36 @@ resident_denied(kind) if {
 	has_resources(s, required)
 }
 
+# EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
+# （Action・型・条件の形は検証の role の 01 と同じ表。Action と Resource は表とちょうど同じ集合）。
+ec2_everywhere := integration.ec2_everywhere_in(partition, account)
+
+resident_denied("EC2") if {
+	some s in denials
+	integration.exactly_ec2_changes(s)
+	integration.exactly_ec2_everywhere(s, partition, account)
+	integration.foreign_ec2_condition(object.get(s, "Condition", {}))
+}
+
+# 検証の role の 01 と同じ形。
+ecr_resident := sprintf("arn:%s:ecr:*:%s:repository/%s-*", [partition, account, project])
+
+ecr_listing := "ecr:describerepositories"
+
+resident_denied("ECR") if {
+	some s in denials
+	unconditioned(s)
+	count({"Action", "NotResource"} & object.keys(s)) == 0
+	spared := lib.as_array(object.get(s, "NotAction", []))
+	count(spared) == 1
+	lower(spared[0]) == ecr_listing
+	resources(s) == [ecr_resident]
+}
+
 resident_shapes := {
+	"topic": sprintf("常駐の Topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [sns_resident]),
+	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む。Resource はこの集合とちょうど同じ）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
+	"ECR": sprintf("常駐の repository（%s）への、一覧（%s）を除くすべての Action の、すべての region での、NotAction だけを持つ条件の無い Deny", [ecr_resident, ecr_listing]),
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),
@@ -328,7 +362,7 @@ deny contains msg if {
 }
 
 # 掃除の role の Deny は、同じ instance の検証の role の Deny のどれかと同じ文である（決定24 の Deny）。
-integration_denials := data.plan.deployment_identity_integration_role.denials
+integration_denials := integration.denials
 
 deny contains msg if {
 	names_known

@@ -117,24 +117,150 @@ func Test_op(t *testing.T) {
 func Test_isRead(t *testing.T) {
 	t.Parallel()
 
+	named := []string{"inspector2 batch-get-account-status"}
+
 	cases := map[string]struct {
-		args []string
-		want bool
+		named, args []string
+		want        bool
 	}{
-		"get- は読み取り":          {[]string{"ssm", "get-parameter"}, true},
-		"list- は読み取り":         {[]string{"organizations", "list-accounts"}, true},
-		"describe- は読み取り":     {[]string{"cloudformation", "describe-organizations-access"}, true},
-		"put- は読み取りでない":       {[]string{"ssm", "put-parameter"}, false},
-		"activate- は読み取りでない":  {[]string{"cloudformation", "activate-organizations-access"}, false},
-		"simulate- は確認でも組まない": {[]string{"iam", "simulate-principal-policy"}, false},
-		"操作が無ければ読み取りでない":      {[]string{"ssm"}, false},
+		"get- は読み取り":               {nil, []string{"ssm", "get-parameter"}, true},
+		"list- は読み取り":              {nil, []string{"organizations", "list-accounts"}, true},
+		"describe- は読み取り":          {nil, []string{"cloudformation", "describe-organizations-access"}, true},
+		"put- は読み取りでない":            {nil, []string{"ssm", "put-parameter"}, false},
+		"activate- は読み取りでない":       {nil, []string{"cloudformation", "activate-organizations-access"}, false},
+		"simulate- は確認でも組まない":      {nil, []string{"iam", "simulate-principal-policy"}, false},
+		"操作が無ければ読み取りでない":           {nil, []string{"ssm"}, false},
+		"名指しした操作は読み取り":             {named, []string{"inspector2", "batch-get-account-status", "--account-ids", "1"}, true},
+		"名指しが無ければ、同じ操作は読み取りでない":    {nil, []string{"inspector2", "batch-get-account-status"}, false},
+		"名指しと同じ接頭辞の別の操作は読み取りでない":   {named, []string{"inspector2", "batch-get-free-trial-info"}, false},
+		"名指しの操作名に語を足した操作は読み取りでない":  {named, []string{"inspector2", "batch-get-account-status-v2"}, false},
+		"名指しの操作名の前半だけの操作は読み取りでない":  {named, []string{"inspector2", "batch-get-account"}, false},
+		"別のサービスの同じ操作名は読み取りでない":     {named, []string{"guardduty", "batch-get-account-status"}, false},
+		"名指しのサービスだけでは読み取りでない":      {named, []string{"inspector2"}, false},
+		"名指しがあっても、動詞の形の読み取りは読み取り":  {named, []string{"inspector2", "list-members"}, true},
+		"名指しを wildcard として読まない":    {[]string{"inspector2 batch-get-*"}, []string{"inspector2", "batch-get-account-status"}, false},
+		"名指しを接頭辞として読まない":           {[]string{"inspector2 batch-get-"}, []string{"inspector2", "batch-get-account-status"}, false},
+		"サービスと操作を1語に繋いだ引数は読み取りでない": {named, []string{"inspector2 batch-get-account-status"}, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, isRead(tc.args))
+			assert.Equal(t, tc.want, isRead(tc.named, tc.args))
 		})
 	}
+}
+
+func Test_client_namedReads(t *testing.T) {
+	t.Parallel()
+
+	const named = "inspector2 batch-get-account-status"
+
+	args := []string{"inspector2", "batch-get-account-status"}
+
+	t.Run("名指しした client は、読み取りの経路から起動する", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{"accounts":[]}`)})
+
+		var v struct{ Accounts []struct{} }
+		require.NoError(t, namedClient(f, named).readIn("us-east-1", &v, args...))
+		assert.Equal(t, []string{named}, f.ops())
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("偽の aws は、名指しした読み取りを書き込みとして扱わず、書き込みの後の応答へ進めない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{}`), "ssm get-parameter": ok(`{"v":"before"}`)})
+		f.onWrite(named, map[string]awsResult{"ssm get-parameter": ok(`{"v":"after"}`)})
+
+		c := namedClient(f, named)
+
+		var v struct{ V string }
+		require.NoError(t, c.read(&v, args...))
+		require.NoError(t, c.read(&v, "ssm", "get-parameter"))
+		assert.Equal(t, "before", v.V)
+
+		require.NoError(t, c.read(&v, append(append([]string{}, args...), "--account-ids", "x")...))
+		assert.Empty(t, f.writes())
+
+		g := newFakeAWS(t, map[string]awsResult{named: ok(`{}`), "ssm get-parameter": ok(`{"v":"before"}`)})
+		g.onWrite(named, map[string]awsResult{"ssm get-parameter": ok(`{"v":"after"}`)})
+		_, err := testClient(g, named).call("", args...)
+		require.NoError(t, err)
+		require.NoError(t, testClient(g).read(&v, "ssm", "get-parameter"))
+		assert.Equal(t, "after", v.V)
+		assert.Equal(t, []string{named}, g.writes())
+	})
+
+	t.Run("名指しした client は、call からも起動する", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{}`)})
+		_, err := namedClient(f, named).call("", args...)
+		require.NoError(t, err)
+		assert.Equal(t, []string{named}, f.ops())
+	})
+
+	refused := map[string]func(c *client) error{
+		"write":       func(c *client) error { return c.write(args...) },
+		"writeIn":     func(c *client) error { return c.writeIn("us-east-1", args...) },
+		"writeSecret": func(c *client) error { return c.writeSecret(map[string]any{"k": "v"}, args...) },
+	}
+	for name, do := range refused {
+		t.Run("名指しした操作は、"+name+" からは起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, nil)
+			require.ErrorIs(t, do(namedClient(f, named)), errNotAllowed)
+			assert.Empty(t, f.calls)
+		})
+	}
+
+	others := map[string][]string{
+		"同じ接頭辞の別の操作":   {"inspector2", "batch-get-free-trial-info"},
+		"末尾に語を足した操作名":  {"inspector2", "batch-get-account-status-v2"},
+		"別のサービスの同じ操作名": {"guardduty", "batch-get-account-status"},
+	}
+	for name, other := range others {
+		t.Run(name+"は、読み取りの経路からも call からも起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, nil)
+			c := namedClient(f, named)
+
+			var v struct{}
+			require.ErrorIs(t, c.readIn("", &v, other...), errNotAllowed)
+
+			_, err := c.call("", other...)
+			require.ErrorIs(t, err, errNotAllowed)
+			assert.Empty(t, f.calls)
+		})
+	}
+
+	t.Run("名指ししていない client は、同じ操作を読み取りの経路からも call からも起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		c := testClient(f)
+
+		var v struct{}
+		require.ErrorIs(t, c.read(&v, args...), errNotAllowed)
+
+		_, err := c.call("", args...)
+		require.ErrorIs(t, err, errNotAllowed)
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("名指しした操作を書き込みの一覧にも持つ client でも、書き込みの経路からは起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		c := namedClient(f, named)
+		c.writes = []string{named}
+		require.ErrorIs(t, c.write(args...), errNotAllowed)
+		assert.Empty(t, f.calls)
+	})
 }
 
 func Test_client_call(t *testing.T) {

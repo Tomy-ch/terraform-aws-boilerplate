@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,18 +26,6 @@ const (
 	pendingFile     = "scripts/replica-test/pending-usecases.json"
 	versionsUsecase = "state-backend"
 )
-
-// 検証の中身の段の呼び出しの引数の形。シェルの変数は、CI_TEST が段の前に置くもの（run・region）に限る（レシピは set -u なので、
-// 無い名前の展開でシェルが止まり、後片付けの段まで飛ぶ）。値は、引用した変数・make の変数・make の abspath・字面の語のどれかで、
-// 引数は flag・`=` で値を結んだ flag・値のどれか。
-const (
-	probeValue = `(?:"\$\$(?:run|region)"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)|[a-z0-9][a-z0-9/._-]*)`
-	probeArg   = `(?:-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
-)
-
-// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
-// probeArg の形の引数だけを続け、失敗を `|| true;` で受ける形に限る。
-var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) \$\$common(?: ` + probeArg + `)* \|\| true;$`)
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -77,7 +64,7 @@ var stateBackend = struct {
 //   - usecase の集合は、ci.mk の検証の入口の usecase の集合と同じ。消す種類を宣言する usecase の集合は、掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - その fixture の variable の集合は、project と、宣言の fixture_vars とちょうど同じ
-//   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
+//   - 検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在る（段の集合と宣言の一致は、段の枠と検証の入口が見る）
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、fixture の入力、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -138,10 +125,10 @@ func (j *job) declarations() error {
 	return nil
 }
 
-// checkDeclaration は、1つの宣言について、fixture の output、検証の中身の段の呼び出し、destroy の段、state-backend の値を確かめます。
+// checkDeclaration は、1つの宣言について、fixture の output、検証の中身の binary、destroy の段、state-backend の値を確かめます。
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
-	j.checkProbeLines(d)
+	j.checkProbeBinary(d)
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
@@ -162,93 +149,10 @@ func (j *job) checkDeclaration(d declaration) {
 	}
 }
 
-// checkProbeLines は、ci.mk の `define CI_TEST_PROBES_<usecase>` が呼ぶ検証の中身の段が、宣言の probes と同じ名前で同じ順で
-// あることと、検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在ることを確かめます。define を読めないか
-// （probeCalls）、段を1つも呼ばなければ NG にする（段を呼ばない入口は、検証の中身を1つも確かめない）。
-func (j *job) checkProbeLines(d declaration) {
+func (j *job) checkProbeBinary(d declaration) {
 	if _, err := j.d.readDir(filepath.Join(j.o.repo, "scripts", "replica-probe-"+d.Usecase)); err != nil {
 		j.r.Fail("usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: " + d.Usecase)
 	}
-
-	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
-	if err != nil {
-		j.r.Fail("ci.mk を読めない: " + d.Usecase)
-
-		return
-	}
-
-	called, ok := probeCalls(string(raw), d.Usecase)
-
-	switch {
-	case !ok:
-		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> の define を読めない（ちょうど1つで endef で閉じ、どの行も段を1つだけ呼ぶ形にする）: " + d.Usecase)
-	case !slices.Equal(called, d.Probes):
-		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> が呼ぶ段が、宣言の probes と違う: " + d.Usecase)
-	}
-}
-
-// probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
-// 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たれば true を返す。
-// make は同じ名前の後の定義を使うので、名前を持つ行は、コメントのほかは define の行だけにする。
-func probeCalls(mk, usecase string) ([]string, bool) {
-	const continued = " \\"
-
-	name := "CI_TEST_PROBES_" + usecase
-	mention := regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
-
-	var body []string
-
-	defs, in := 0, false
-
-	for line := range strings.SplitSeq(mk, "\n") {
-		code := stripMakeComment(line)
-
-		switch {
-		case in && line == "endef":
-			in = false
-		case in:
-			body = append(body, line)
-		case line == "define "+name:
-			defs++
-			in = true
-		case mention.MatchString(code):
-			return nil, false
-		}
-	}
-
-	if defs != 1 || in {
-		return nil, false
-	}
-
-	called := make([]string, 0, len(body))
-
-	for i, line := range body {
-		call, more := strings.CutSuffix(line, continued)
-
-		m := probeLinePattern.FindStringSubmatch(call)
-		if m == nil || more != (i < len(body)-1) {
-			return nil, false
-		}
-
-		called = append(called, m[1])
-	}
-
-	return called, true
-}
-
-// stripMakeComment は、make の行から、コメント（奇数本の `\` でエスケープしていない最初の `#` から後）を外して返します。
-func stripMakeComment(line string) string {
-	for i := range len(line) {
-		if line[i] != '#' {
-			continue
-		}
-
-		if escapes := i - len(strings.TrimRight(line[:i], `\`)); escapes%2 == 0 {
-			return line[:i]
-		}
-	}
-
-	return line
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
@@ -257,7 +161,7 @@ func stripMakeComment(line string) string {
 // .tf は HCL として解釈し、最上位の、label が1つの output と variable の block だけを数える。解釈できない .tf は NG にする。
 // 名前が .tf.json で終わる file が在れば NG にする（Terraform は読むが、ここは数えない）。
 func (j *job) checkFixture(d declaration) {
-	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
+	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", replica.ReplicaFixture)
 
 	entries, err := j.d.readDir(dir)
 	if err != nil {

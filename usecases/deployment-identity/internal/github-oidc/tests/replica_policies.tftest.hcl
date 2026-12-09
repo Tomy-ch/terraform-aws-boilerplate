@@ -26,8 +26,23 @@ override_resource {
   values = { arn = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2" }
 }
 
+override_resource {
+  target = aws_iam_policy.replica["integration-private-aws-access"]
+  values = { arn = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-private-aws-access" }
+}
+
+override_resource {
+  target = aws_iam_policy.replica["integration-private-aws-access-2"]
+  values = { arn = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-private-aws-access-2" }
+}
+
+override_resource {
+  target = aws_iam_policy.replica["integration-image-registry"]
+  values = { arn = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-image-registry" }
+}
+
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -45,8 +60,64 @@ run "replica_policies_in_sandbox" {
   command = apply
 
   assert {
-    condition     = { for k, p in aws_iam_policy.replica : k => p.name } == { "integration-audit-evidence" = "tabp-sandbox-ci-integration-audit-evidence", "integration-audit-evidence-2" = "tabp-sandbox-ci-integration-audit-evidence-2" }
-    error_message = "usecase ごとの customer managed policy が、検証の role の audit-evidence の2枚（名前は tabp-sandbox-ci-integration-audit-evidence と -2）とちょうど同じではありません。掃除の role の器は作りません。"
+    condition = { for k, p in aws_iam_policy.replica : k => p.name } == {
+      "integration-audit-evidence"       = "tabp-sandbox-ci-integration-audit-evidence"
+      "integration-audit-evidence-2"     = "tabp-sandbox-ci-integration-audit-evidence-2"
+      "integration-image-registry"       = "tabp-sandbox-ci-integration-image-registry"
+      "integration-private-aws-access"   = "tabp-sandbox-ci-integration-private-aws-access"
+      "integration-private-aws-access-2" = "tabp-sandbox-ci-integration-private-aws-access-2"
+    }
+    error_message = "usecase ごとの customer managed policy が、検証の role の audit-evidence と private-aws-access の2枚ずつ（名前は tabp-sandbox-ci-integration-<usecase> と -2）と image-registry の1枚（tabp-sandbox-ci-integration-image-registry）とちょうど同じではありません。掃除の role の器は作りません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.replica["integration-image-registry"].policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid    = "ManageImageReplicaRepositories"
+          Effect = "Allow"
+          Action = [
+            "ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
+            "ecr:ListTagsForResource", "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+          ]
+          Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*"
+        },
+        { Sid = "ListRepositories", Effect = "Allow", Action = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" },
+        { Sid = "ProbeImageReplicaRepositoryDeny", Effect = "Allow", Action = ["ecr:BatchDeleteImage", "ecr:PutImage"], Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*" },
+        {
+          Sid       = "WriteImageReplicaRoles"
+          Effect    = "Allow"
+          Action    = ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"]
+          Resource  = "arn:aws:iam::111111111111:role/itir*-sandbox-ecr-publish-*"
+          Condition = { StringEquals = { "iam:PermissionsBoundary" = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-boundary" } }
+        },
+        {
+          Sid      = "ReadImageReplicaRoles"
+          Effect   = "Allow"
+          Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+          Resource = "arn:aws:iam::111111111111:role/itir*-sandbox-ecr-publish-*"
+        },
+        { Sid = "ManageImageReplicaKeyAlias", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itir*-sandbox-ecr", "arn:aws:kms:ap-northeast-1:111111111111:key/*"] },
+        { Sid = "ListKeyGrants", Effect = "Allow", Action = "kms:ListGrants", Resource = "arn:aws:kms:ap-northeast-1:111111111111:key/*" },
+      ]
+    }
+    error_message = "検証の role の image-registry の頁が、決定23 の image-registry の項の文とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{
+      Sid       = "DenyResidentRepositories"
+      Effect    = "Deny"
+      NotAction = "ecr:DescribeRepositories"
+      Resource  = "arn:aws:ecr:*:111111111111:repository/tabp-*"
+    }]])
+    error_message = "検証の role と掃除の role の inline policy が、常駐の repository への、一覧を除くすべての Action を拒む文（NotAction、条件なし、すべての region）を、ちょうど1つずつ持っていません。"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s if s.Effect == "Allow" && length([for a in flatten([s.Action]) : a if startswith(a, "ecr:")]) > 0]) == 0
+    error_message = "掃除の role が ECR の Allow を持っています。掃除の role は image-registry の複製に Allow を持ちません（決定24）。"
   }
 
   assert {
@@ -127,9 +198,16 @@ run "replica_policies_in_sandbox" {
           Resource  = "arn:aws:iam::111111111111:role/itae*-sandbox-audit-cfg-replication"
           Condition = { StringEquals = { "iam:PassedToService" = "s3.amazonaws.com" } }
         },
+        {
+          Sid      = "ManageAuditReplicaTrail"
+          Effect   = "Allow"
+          Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
+          Resource = "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"
+        },
+        { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       ]
     }
-    error_message = "検証の role の audit-evidence の1枚目（S3・KMS の alias・IAM）が、決定23 の項の文とちょうど同じではありません。"
+    error_message = "検証の role の audit-evidence の1枚目（S3・KMS の alias・IAM・CloudTrail）が、決定23 の項の文とちょうど同じではありません。"
   }
 
   assert {
@@ -176,6 +254,17 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
+          Sid      = "TagAuditReplicaDeliveries"
+          Effect   = "Allow"
+          Action   = "logs:TagResource"
+          Resource = "arn:aws:logs:ap-northeast-1:111111111111:delivery:*"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itae*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+        {
           Sid      = "ManageAuditReplicaDeliveries"
           Effect   = "Allow"
           Action   = ["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"]
@@ -198,16 +287,83 @@ run "replica_policies_in_sandbox" {
           Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
           Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
         },
-        {
-          Sid      = "ManageAuditReplicaTrail"
-          Effect   = "Allow"
-          Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
-          Resource = "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"
-        },
-        { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       ]
     }
-    error_message = "検証の role の audit-evidence の2枚目（CloudWatch Logs・CloudWatch・CloudTrail）が、決定23 の項の文とちょうど同じではありません。"
+    error_message = "検証の role の audit-evidence の2枚目（CloudWatch Logs・CloudWatch）が、決定23 の項の文とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        { Sid = "PrivateAccessReplicaCreateVpc", Effect = "Allow", Action = "ec2:CreateVpc", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:vpc/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaCreateSubnet", Effect = "Allow", Action = "ec2:CreateSubnet", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:subnet/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaCreateRouteTable", Effect = "Allow", Action = "ec2:CreateRouteTable", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:route-table/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaCreateSecurityGroup", Effect = "Allow", Action = "ec2:CreateSecurityGroup", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaCreateVpcEndpoint", Effect = "Allow", Action = "ec2:CreateVpcEndpoint", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access", "ec2:VpceServiceName" = ["com.amazonaws.ap-northeast-1.ecr.api", "com.amazonaws.ap-northeast-1.ecr.dkr", "com.amazonaws.ap-northeast-1.logs", "com.amazonaws.ap-northeast-1.s3", "com.amazonaws.ap-northeast-1.secretsmanager"] }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaAuthorizeSecurityGroupIngress", Effect = "Allow", Action = "ec2:AuthorizeSecurityGroupIngress", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:security-group-rule/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        {
+          Sid    = "ManagePrivateAccessReplicaNetwork"
+          Effect = "Allow"
+          Action = [
+            "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
+            "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints", "ec2:DescribeVpcAttribute",
+            "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
+          ]
+          Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+          Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+        },
+        {
+          Sid      = "TagPrivateAccessReplicaOnCreate"
+          Effect   = "Allow"
+          Action   = "ec2:CreateTags"
+          Resource = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itpa*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "private-aws-access", "ec2:CreateAction" = ["AuthorizeSecurityGroupIngress", "CreateRouteTable", "CreateSecurityGroup", "CreateSubnet", "CreateVpc", "CreateVpcEndpoint"] }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+      ]
+    }
+    error_message = "検証の role の private-aws-access の1枚目（EC2 の作成・変更・tag）が、決定23 の項の文とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy) == {
+      Version = "2012-10-17"
+      Statement = concat(
+        [for a in [
+          "DescribeNetworkAcls", "DescribeNetworkInterfaces", "DescribePrefixLists", "DescribeRouteTables", "DescribeSecurityGroupRules",
+          "DescribeSecurityGroups", "DescribeSubnets", "DescribeVpcEndpointServices", "DescribeVpcEndpoints", "DescribeVpcs",
+        ] : { Sid = "Ec2${a}", Effect = "Allow", Action = "ec2:${a}", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } }],
+        [
+          { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
+          {
+            Sid       = "CreatePrivateAccessReplicaTopic"
+            Effect    = "Allow"
+            Action    = ["sns:CreateTopic", "sns:TagResource"]
+            Resource  = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify"
+            Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } }
+          },
+          { Sid = "ManagePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" },
+          {
+            Sid       = "CreatePrivateAccessReplicaAlarms"
+            Effect    = "Allow"
+            Action    = ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
+            Resource  = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
+            Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }, "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" } }
+          },
+          {
+            Sid      = "ManagePrivateAccessReplicaAlarms"
+            Effect   = "Allow"
+            Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
+            Resource = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
+          },
+        ],
+      )
+    }
+    error_message = "検証の role の private-aws-access の2枚目（読み取り・SNS・CloudWatch）が、決定23 の項の文とちょうど同じではありません。"
   }
 
   assert {
@@ -217,13 +373,16 @@ run "replica_policies_in_sandbox" {
       sort(tolist(aws_iam_role_policy_attachments_exclusive.this["cleanup"].policy_arns)),
       ]) == jsonencode([
       {
-        "integration-audit-evidence"   = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence"]
-        "integration-audit-evidence-2" = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2"]
+        "integration-audit-evidence"       = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence"]
+        "integration-audit-evidence-2"     = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2"]
+        "integration-image-registry"       = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-image-registry"]
+        "integration-private-aws-access"   = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-private-aws-access"]
+        "integration-private-aws-access-2" = ["tabp-sandbox-ci-integration", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-private-aws-access-2"]
       },
-      ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2"],
+      [for n in ["audit-evidence", "audit-evidence-2", "image-registry", "private-aws-access", "private-aws-access-2"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"],
       [],
     ])
-    error_message = "器の2枚が検証の role にだけ付き、排他の付与の集合が検証の role で器の2枚、掃除の role で空になっていません。"
+    error_message = "器の5枚が検証の role にだけ付き、排他の付与の集合が検証の role で器の5枚、掃除の role で空になっていません。"
   }
 
   assert {
@@ -240,9 +399,9 @@ run "replica_policies_in_sandbox" {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
-      Condition = { ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2"] } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = [for n in ["audit-evidence", "audit-evidence-2", "image-registry", "private-aws-access", "private-aws-access-2"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"] } }
     }]
-    error_message = "apply-identity の role の、検証の role と掃除の role への付与の文が、検証の role に器の2枚だけを付ける1文になっていません（掃除の role は器を持たないので、文を出しません）。"
+    error_message = "apply-identity の role の、検証の role と掃除の role への付与の文が、検証の role に器の5枚だけを付ける1文になっていません（掃除の role は器を持たないので、文を出しません）。"
   }
 
   assert {
@@ -255,16 +414,52 @@ run "replica_policies_in_sandbox" {
   assert {
     condition = toset([
       for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Action if contains(flatten([s.Resource]), "*")
-    ]) == toset(["cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy"])
-    error_message = "器の Resource \"*\" の Allow が、resource type を持たない7つの Action（1つの Action を1つの文）とちょうど同じではありません。"
+      ]) == toset([
+      "ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaces", "ec2:DescribePrefixLists", "ec2:DescribeRouteTables", "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints", "ec2:DescribeVpcs", "sns:ListTopics",
+      "cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy",
+    ])
+    error_message = "器の Resource \"*\" の Allow が、resource type を持たない 18 の Action（1つの Action を1つの文）とちょうど同じではありません。"
   }
 
   assert {
     condition = alltrue([
       for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
-      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || r == "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit(-[a-z0-9-]+)?(/\\*|:\\*)?$", r)) == 1
+      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || r == "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit(-[a-z0-9-]+)?(/\\*|:\\*)?$", r)) == 1 ||
+      length(regexall("^arn:aws:ec2:ap-northeast-1:111111111111:(vpc|subnet|route-table|security-group|vpc-endpoint|security-group-rule)/\\*$", r)) == 1 ||
+      length(regexall("^arn:aws:(sns:ap-northeast-1:111111111111:|cloudwatch:ap-northeast-1:111111111111:alarm:)itpa\\*-sandbox-vpce-[a-z-]+$", r)) == 1 ||
+      r == "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" ||
+      length(regexall("^arn:aws:(ecr:ap-northeast-1:111111111111:repository/itir\\*-sandbox/\\*|iam::111111111111:role/itir\\*-sandbox-ecr-publish-\\*|kms:ap-northeast-1:111111111111:alias/itir\\*-sandbox-ecr)$", r)) == 1
     ])
-    error_message = "器の Allow の Resource に、複製の名前（itae*-sandbox-audit…）で始まらないものが在ります（\"*\"・region の鍵・delivery・alarm の列挙を除く）。"
+    error_message = "器の Allow の Resource に、複製の名前（itae*-sandbox-audit…・itpa*-sandbox-vpce-…・itir*-sandbox-…）で始まらないものが在ります（\"*\"・region の鍵・delivery・alarm の列挙・EC2 の型の全体・region の repository の一覧を除く）。"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) :
+      (try(s.Condition.StringLike["aws:RequestTag/tabp:run"], "") == "itpa*" && try(s.Condition.StringEquals["aws:RequestTag/tabp:usecase"], "") == "private-aws-access" && try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], []) == ["tabp:run", "tabp:usecase"]) ||
+      (try(s.Condition.StringLike["aws:ResourceTag/tabp:run"], "") == "itpa*" && try(s.Condition.StringEquals["aws:ResourceTag/tabp:usecase"], "") == "private-aws-access")
+      if strcontains(jsonencode(s.Resource), ":ec2:")
+    ])
+    error_message = "EC2 の型の全体を Resource に持つ文に、要求の tag の対（と tag の key の閉じ）か、資源の tag の対の条件が在りません。"
+  }
+
+  assert {
+    condition     = [for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Sid if length(setintersection(toset(flatten([s.Action])), toset(["ec2:CreateTags", "ec2:DeleteTags", "ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface", "ec2:ModifySecurityGroupRules"]))) > 0] == ["TagPrivateAccessReplicaOnCreate"]
+    error_message = "器が、作成の時のほかの tag 付け・tag の削除・ENI の作成と削除・規則の書き換えを与えています。"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in flatten([for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource]) :
+      r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" || length(regexall("^arn:aws:(ecr:ap-northeast-1:111111111111:repository/itir\\*-sandbox/\\*|iam::111111111111:role/itir\\*-sandbox-ecr-publish-\\*|kms:ap-northeast-1:111111111111:alias/itir\\*-sandbox-ecr)$", r)) == 1
+    ])
+    error_message = "image-registry の頁の Allow の Resource に、複製の名前（itir*-sandbox…）でないものが在ります（region の鍵と、repository の列挙を除く）。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid if contains(flatten([s.Resource]), "arn:aws:ecr:ap-northeast-1:111111111111:repository/*")] == ["ListRepositories"]
+    error_message = "region のすべての repository（repository/*）を Resource に持つ文が、一覧の1文だけではありません。"
   }
 
   assert {
@@ -289,7 +484,7 @@ run "resident_denies_stay_inline" {
   assert {
     condition = alltrue([
       for role in ["integration", "cleanup"] :
-      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if contains(["DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails"], s.Sid)] == [
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if contains(["DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change"], s.Sid)] == [
         {
           Sid      = "DenyResidentLogs"
           Effect   = "Deny"
@@ -298,25 +493,46 @@ run "resident_denies_stay_inline" {
         },
         { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*" },
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudtrail:*:111111111111:trail/tabp-*" },
+        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:aws:sns:*:111111111111:tabp-*" },
+        {
+          Sid    = "DenyForeignEc2Change"
+          Effect = "Deny"
+          Action = [
+            "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc",
+            "ec2:DeleteVpcEndpoints", "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
+          ]
+          Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:*:111111111111:${t}/*"]
+          Condition = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+        },
       ]
     ])
-    error_message = "検証の role と掃除の role の inline policy に、常駐の Log Group・配送元・配送先・alarm・trail を守る Deny の3文が、リージョンを限らず条件なしで在りません。"
+    error_message = "検証の role と掃除の role の inline policy に、常駐の Log Group・配送元・配送先・alarm・trail・Topic を守る条件なしの Deny の4文と、usecase の tag の値が private-aws-access でない（tag を持たないものを含む）EC2 の資源への変更を拒む Deny が、リージョンを限らず、同じ Sid を重ねずに在りません。"
   }
 
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement :
-      s.Effect == "Deny" || (!strcontains(jsonencode(s.Resource), "itae") && !strcontains(jsonencode(try(s.Condition, {})), "audit-evidence") && !strcontains(jsonencode(try(s.Condition, {})), "itae"))
+      s.Effect == "Deny" || alltrue([for w in ["itae", "audit-evidence", "itpa", "private-aws-access"] : !strcontains(jsonencode(s.Resource), w) && !strcontains(jsonencode(try(s.Condition, {})), w)])
     ])
-    error_message = "掃除の role に、audit-evidence の複製の名前か tag の条件を持つ Allow が在ります。最初の版では、掃除は audit-evidence の複製を消しません。"
+    error_message = "掃除の role に、audit-evidence か private-aws-access の複製の名前か tag の条件を持つ Allow が在ります。掃除は、この2つの usecase の複製を消しません。"
   }
 
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement :
-      s.Effect == "Deny" || !strcontains(jsonencode(s.Resource), "itae")
+      s.Effect == "Deny" || (!strcontains(jsonencode(s.Resource), "itae") && !strcontains(jsonencode(s.Resource), "itpa") && !strcontains(jsonencode(s.Resource), ":ec2:") && !strcontains(jsonencode(try(s.Condition, {})), "private-aws-access"))
     ])
-    error_message = "検証の role の inline policy に、audit-evidence の複製の Allow が在ります。state-backend のほかの usecase の Allow は器に置きます。"
+    error_message = "検証の role の inline policy に、audit-evidence か private-aws-access の複製の Allow が在ります。state-backend のほかの usecase の Allow は器に置きます。"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for role in ["integration", "cleanup"] : [
+        for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement :
+        s.Effect == "Deny" || (!strcontains(jsonencode(s.Resource), "itir") && !strcontains(jsonencode(s.Resource), ":ecr:") && !strcontains(jsonencode(try(s.Condition, {})), "image-registry") && !strcontains(jsonencode(try(s.Condition, {})), "itir"))
+      ]
+    ]))
+    error_message = "検証の role か掃除の role の inline policy に、image-registry の複製の Allow（名前・ECR の Resource・tag の条件）が在ります。検証の role の Allow は頁に置き、掃除の role は Allow を持ちません。"
   }
 }
 
@@ -347,28 +563,124 @@ run "audit_evidence_prefix_follows_input" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "zzauditz", account-baseline = "itab" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "zzauditz", account-baseline = "itab", private-aws-access = "zzaccess", image-registry = "itir" }
   }
 
   assert {
-    condition     = alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "itae")]) && length(aws_iam_policy.replica) == 2
-    error_message = "接頭辞の入力を変えても、器の文に itae が残っています。"
+    condition     = alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "itae") && !strcontains(p.policy, "itpa")]) && length(aws_iam_policy.replica) == 5
+    error_message = "接頭辞の入力を変えても、器の文に itae か itpa が残っています。"
   }
 
   assert {
     condition = alltrue([
-      for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
+      for r in flatten([for s in flatten([for k in ["integration-audit-evidence", "integration-audit-evidence-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource]) :
       r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || endswith(r, ":alarm:*") || strcontains(r, "zzauditz*-sandbox-audit")
     ])
-    error_message = "接頭辞の入力を変えても、器の Resource が入力の接頭辞の複製の名前になっていません。"
+    error_message = "接頭辞の入力を変えても、audit-evidence の器の Resource が入力の接頭辞の複製の名前になっていません。"
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Condition if contains(["CreateAuditReplicaDeliveries", "ManageAuditReplicaDeliveries"], s.Sid)] == [
+    condition = alltrue([
+      for r in flatten([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource]) :
+      r == "*" || length(regexall("^arn:aws:ec2:ap-northeast-1:111111111111:[a-z-]+/\\*$", r)) == 1 || strcontains(r, ":zzaccess*-sandbox-vpce-")
+    ])
+    error_message = "接頭辞の入力を変えても、private-aws-access の器の Resource が、EC2 の型の全体か、入力の接頭辞の複製の名前になっていません。"
+  }
+
+  # 名前で限る文の Resource を、文ごとに字面で見る。上の assert は "*" を受けるので、名前の Resource が "*" に広がっても通る。
+  assert {
+    condition = { for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid => s.Resource if !startswith(s.Sid, "Ec2Describe") && s.Sid != "SnsListTopics" && !strcontains(jsonencode(s.Resource), ":ec2:") } == {
+      CreatePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
+      ManagePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
+      CreatePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
+      ManagePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
+    }
+    error_message = "接頭辞の入力を変えたとき、Topic と alarm の4文の Resource が、入力の接頭辞の複製の名前の ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = toset([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid if contains(flatten([s.Resource]), "*")]) == toset([
+      "Ec2DescribeNetworkAcls", "Ec2DescribeNetworkInterfaces", "Ec2DescribePrefixLists", "Ec2DescribeRouteTables", "Ec2DescribeSecurityGroupRules",
+      "Ec2DescribeSecurityGroups", "Ec2DescribeSubnets", "Ec2DescribeVpcEndpointServices", "Ec2DescribeVpcEndpoints", "Ec2DescribeVpcs", "SnsListTopics",
+    ])
+    error_message = "private-aws-access の器で Resource に \"*\" を持つ文が、resource type を持たない 11 の Action の文とちょうど同じではありません。"
+  }
+
+  # 1枚目（EC2）の Resource を、文ごとに見る。上の形の assert は、型の ARN が1つ欠けても、別の型に入れ替わっても通る。
+  assert {
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Sid => s.Resource } == {
+      PrivateAccessReplicaCreateVpc                     = "arn:aws:ec2:ap-northeast-1:111111111111:vpc/*"
+      PrivateAccessReplicaCreateSubnet                  = "arn:aws:ec2:ap-northeast-1:111111111111:subnet/*"
+      PrivateAccessReplicaCreateRouteTable              = "arn:aws:ec2:ap-northeast-1:111111111111:route-table/*"
+      PrivateAccessReplicaCreateSecurityGroup           = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*"
+      PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*"
+      PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws:ec2:ap-northeast-1:111111111111:security-group-rule/*"
+      ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+      TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+    }
+    error_message = "接頭辞の入力を変えたとき、1枚目の EC2 の文の Resource が、文ごとの型の ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Condition if contains(["CreateAuditReplicaDeliveries", "TagAuditReplicaDeliveries", "ManageAuditReplicaDeliveries"], s.Sid)] == [
       { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" } },
+      { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } },
       { StringLike = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
     ]
     error_message = "delivery の文の tag の条件が、入力の接頭辞になっていません。"
+  }
+}
+
+run "image_registry_prefix_follows_input" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", image-registry = "zzimagez", private-aws-access = "itpa" }
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_policy.replica["integration-image-registry"].policy, "itir") && length(aws_iam_policy.replica) == 5
+    error_message = "接頭辞の入力を変えても、image-registry の頁の文に itir が残っています。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "ListRepositories"] == [{ Sid = "ListRepositories", Effect = "Allow", Action = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" }]
+    error_message = "接頭辞の入力を変えたとき、repository の一覧の文が、region の repository/* への ecr:DescribeRepositories の1文ではありません。"
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid => s.Resource } == {
+      ManageImageReplicaRepositories  = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
+      ListRepositories                = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
+      ProbeImageReplicaRepositoryDeny = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
+      WriteImageReplicaRoles          = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
+      ReadImageReplicaRoles           = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
+      ManageImageReplicaKeyAlias      = ["arn:aws:kms:ap-northeast-1:111111111111:alias/zzimagez*-sandbox-ecr", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]
+      ListKeyGrants                   = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+    }
+    error_message = "接頭辞の入力を変えたとき、image-registry の頁の7文の Resource が、入力の接頭辞の複製の名前（と、region の repository の一覧・region の鍵）とちょうど同じではありません。"
+  }
+
+  assert {
+    condition     = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{ Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" }]])
+    error_message = "接頭辞の入力を変えたとき、常駐の repository の Deny が、常駐の名前（repository/<project>-*）への、一覧を除く Deny の1文ではありません。"
+  }
+}
+
+run "private_aws_access_tag_conditions_follow_input" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "zzaccess", image-registry = "itir" }
+  }
+
+  assert {
+    condition = alltrue([
+      for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) :
+      length(s.Condition.StringLike) > 0 && alltrue([for v in values(s.Condition.StringLike) : v == "zzaccess*"])
+      if can(s.Condition.StringLike)
+    ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 10
+    error_message = "private-aws-access の tag の条件を持つ 10 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
   }
 }
 
@@ -384,7 +696,7 @@ run "replica_policy_length" {
     plan_output_bucket_arn  = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns        = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
-    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itab" }
+    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itab", private-aws-access = "itpaitpa", image-registry = "itiritir" }
   }
 
   override_data {
@@ -404,9 +716,38 @@ run "replica_policy_length" {
     values = { arn = "arn:aws-us-gov:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
   }
 
+  # endpoint の service の名前と、リージョンの条件と、EC2 の ARN は、provider のリージョンに追う。
   assert {
-    condition     = length(aws_iam_policy.replica) == 2 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
-    error_message = "境界の入力で、usecase ごとの器が2枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Condition.StringEquals["ec2:VpceServiceName"] if s.Sid == "PrivateAccessReplicaCreateVpcEndpoint"] == [[
+      "com.amazonaws.us-isof-south-1.ecr.api", "com.amazonaws.us-isof-south-1.ecr.dkr", "com.amazonaws.us-isof-south-1.logs", "com.amazonaws.us-isof-south-1.s3", "com.amazonaws.us-isof-south-1.secretsmanager",
+    ]]
+    error_message = "endpoint の作成の文の service の名前が、provider のリージョン（us-isof-south-1）の5つになっていません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s.Resource == "*" && s.Condition == { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } } if contains(flatten([s.Resource]), "*")
+    ]) && length([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s if contains(flatten([s.Resource]), "*")]) == 11
+    error_message = "Resource に \"*\" を持つ文が 11 個でないか、Resource が \"*\" だけでないか、リージョンの条件が provider のリージョン（us-isof-south-1）になっていません。"
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Sid => s.Resource } == {
+      PrivateAccessReplicaCreateVpc                     = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:vpc/*"
+      PrivateAccessReplicaCreateSubnet                  = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:subnet/*"
+      PrivateAccessReplicaCreateRouteTable              = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:route-table/*"
+      PrivateAccessReplicaCreateSecurityGroup           = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group/*"
+      PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:vpc-endpoint/*"
+      PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group-rule/*"
+      ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
+      TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
+    }
+    error_message = "1枚目の EC2 の文の Resource が、provider の partition・リージョン・アカウントの、文ごとの型の ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.replica) == 5 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
+    error_message = "境界の入力で、usecase ごとの器が5枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
   }
 
   assert {
@@ -420,7 +761,35 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 2
-    error_message = "検証の role の managed policy が、器の2枚ではありません（決定21 の上限は 10 枚）。"
+    condition = alltrue([
+      for role in ["integration", "cleanup"] :
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{
+        Sid       = "DenyResidentRepositories"
+        Effect    = "Deny"
+        NotAction = "ecr:DescribeRepositories"
+        Resource  = "arn:aws-us-gov:ecr:*:123456789012:repository/${split("-", var.name_prefix)[0]}-*"
+      }]
+    ])
+    error_message = "境界の入力で、常駐の repository の Deny が、入力の partition・アカウント・project の repository/<project>-*（region は *）への、一覧を除く Deny の1文ではありません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "ListRepositories"] == [{
+      Sid      = "ListRepositories"
+      Effect   = "Allow"
+      Action   = "ecr:DescribeRepositories"
+      Resource = "arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"
+    }]
+    error_message = "境界の入力で、repository の一覧の文が、入力の partition・リージョン・アカウントの repository/* への ecr:DescribeRepositories の1文ではありません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Resource if s.Sid == "TagAuditReplicaDeliveries"] == ["arn:aws-us-gov:logs:us-isof-south-1:123456789012:delivery:*"]
+    error_message = "delivery の tag の書き込みの Resource が、provider の partition・リージョン・アカウントの delivery:* になっていません。"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 5
+    error_message = "検証の role の managed policy が、器の5枚ではありません（決定21 の上限は 10 枚）。"
   }
 }
