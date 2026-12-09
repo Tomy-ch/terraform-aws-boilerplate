@@ -5,8 +5,6 @@ import data.plan.image_registry as p
 
 prefix := "module.image_registry.module.repository[\"api\"]"
 
-repo_arn := "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"
-
 rc(address, type, after) := {
 	"address": address,
 	"type": type,
@@ -33,7 +31,7 @@ writes_denial := {
 	"Effect": "Deny",
 	"Principal": {"AWS": "arn:aws:iam::123456789012:root"},
 	"Action": ["ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"],
-	"Resource": repo_arn,
+	"Resource": "*",
 	"Condition": {"ArnNotEquals": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/tabp-dev-ecr-publish-api"}},
 }
 
@@ -41,14 +39,16 @@ deletion_denial := {
 	"Effect": "Deny",
 	"Principal": {"AWS": "arn:aws:iam::123456789012:root"},
 	"Action": "ecr:BatchDeleteImage",
-	"Resource": repo_arn,
+	"Resource": "*",
 }
 
 repository_policy(statements) := rc(sprintf("%s.aws_ecr_repository_policy.this", [prefix]), "aws_ecr_repository_policy", {"repository": "tabp-dev/api", "policy": json.marshal({"Statement": statements})})
 
 valid_repository_policy := repository_policy([writes_denial, deletion_denial])
 
-role := rc(sprintf("%s.aws_iam_role.publisher", [prefix]), "aws_iam_role", {"name": "tabp-dev-ecr-publish-api"})
+boundary := "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
+
+role := rc(sprintf("%s.aws_iam_role.publisher", [prefix]), "aws_iam_role", {"name": "tabp-dev-ecr-publish-api", "permissions_boundary": boundary})
 
 registry(rcs) := fixture.plan(rcs)
 
@@ -88,7 +88,7 @@ test_violation_force_delete if {
 }
 
 test_violation_allow_statement if {
-	allow := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::210987654321:root"}, "Action": "ecr:BatchGetImage", "Resource": repo_arn}
+	allow := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::210987654321:root"}, "Action": "ecr:BatchGetImage", "Resource": "*"}
 	fixture.has("[PLAN-ECR-07]", p.deny) with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, allow])))
 }
 
@@ -148,9 +148,35 @@ test_violation_archive_action if {
 	fixture.has("[PLAN-ECR-05]", p.deny) with input as registry(replace(1, lifecycle(lifecycle_doc([r]))))
 }
 
-test_violation_write_deny_on_other_repository if {
-	s := object.union(writes_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"})
+# ECR は、Resource に ARN を持つ repository policy を受けない。対象の絞りは、文が付く repository が持つ。
+test_violation_write_deny_resource_shapes if {
+	every patch in [
+		{"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"},
+		{"Resource": ["*"]},
+		{"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"},
+	] {
+		s := object.union(writes_denial, patch)
+		fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
+	}
+}
+
+test_violation_write_deny_without_resource if {
+	s := object.remove(writes_denial, ["Resource"])
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
+}
+
+# push の role の ARN は、Principal の account root と同じ partition とアカウントで組む。
+test_violation_write_deny_role_of_other_account if {
+	every patch in [
+		{"Principal": {"AWS": "arn:aws:iam::210987654321:root"}},
+		{"Condition": {"ArnNotEquals": {"aws:PrincipalArn": "arn:aws:iam::210987654321:role/tabp-dev-ecr-publish-api"}}},
+		{"Condition": {"ArnNotEquals": {"aws:PrincipalArn": "arn:aws-us-gov:iam::123456789012:role/tabp-dev-ecr-publish-api"}}},
+		{"Principal": {"AWS": ["arn:aws:iam::123456789012:root"]}},
+		{"Principal": {"AWS": "arn:aws:iam::123456789012:root", "Service": "ecr.amazonaws.com"}},
+	] {
+		s := object.union(writes_denial, patch)
+		fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
+	}
 }
 
 test_violation_write_deny_principal_wildcard if {
@@ -163,23 +189,29 @@ test_violation_write_deny_by_not_action if {
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
 }
 
-test_violation_delete_deny_on_other_repository if {
-	s := object.union(deletion_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"})
-	fixture.has("[PLAN-ECR-09]", p.deny) with input as registry(replace(2, repository_policy([writes_denial, s])))
+test_violation_delete_deny_resource_shapes if {
+	every s in [
+		object.union(deletion_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"}),
+		object.union(deletion_denial, {"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"}),
+		object.remove(deletion_denial, ["Resource"]),
+		object.union(deletion_denial, {"Principal": "*"}),
+		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::123456789012:role/example"}}),
+		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::210987654321:root"}}),
+	] {
+		fixture.has("[PLAN-ECR-09]", p.deny) with input as registry(replace(2, repository_policy([writes_denial, s])))
+	}
 }
 
 web := "module.image_registry.module.repository[\"web\"]"
-
-web_arn := "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/web"
 
 web_rcs(policy_role) := [
 	rc(sprintf("%s.aws_ecr_repository.this", [web]), "aws_ecr_repository", {"name": "tabp-dev/web", "force_delete": false}),
 	rc(sprintf("%s.aws_ecr_lifecycle_policy.this", [web]), "aws_ecr_lifecycle_policy", {"repository": "tabp-dev/web", "policy": lifecycle_doc([count_rule(30)])}),
 	rc(sprintf("%s.aws_ecr_repository_policy.this", [web]), "aws_ecr_repository_policy", {"repository": "tabp-dev/web", "policy": json.marshal({"Statement": [
-		object.union(writes_denial, {"Resource": web_arn, "Condition": {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:aws:iam::123456789012:role/%s", [policy_role])}}}),
-		object.union(deletion_denial, {"Resource": web_arn}),
+		object.union(writes_denial, {"Condition": {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:aws:iam::123456789012:role/%s", [policy_role])}}}),
+		deletion_denial,
 	]})}),
-	rc(sprintf("%s.aws_iam_role.publisher", [web]), "aws_iam_role", {"name": "tabp-dev-ecr-publish-web"}),
+	rc(sprintf("%s.aws_iam_role.publisher", [web]), "aws_iam_role", {"name": "tabp-dev-ecr-publish-web", "permissions_boundary": boundary}),
 ]
 
 test_pass_two_instances if {
@@ -195,4 +227,29 @@ test_violation_write_deny_names_role_of_other_instance if {
 # （LY401）が落とさなくなる。
 test_real_declaration_registry_scanning_owner if {
 	data.layer_decl.singletons.aws_ecr_registry_scanning_configuration == ["account-baseline"]
+}
+
+# partition とアカウントは、push の role の boundary から読み、Principal と条件の role の ARN を同じものに結ぶ。
+gov_role := rc(sprintf("%s.aws_iam_role.publisher", [prefix]), "aws_iam_role", {
+	"name": "tabp-dev-ecr-publish-api",
+	"permissions_boundary": "arn:aws-us-gov:iam::210987654321:policy/tabp-dev-ci-boundary-image-registry",
+})
+
+gov_writes := object.union(writes_denial, {
+	"Principal": {"AWS": "arn:aws-us-gov:iam::210987654321:root"},
+	"Condition": {"ArnNotEquals": {"aws:PrincipalArn": "arn:aws-us-gov:iam::210987654321:role/tabp-dev-ecr-publish-api"}},
+})
+
+gov_deletion := object.union(deletion_denial, {"Principal": {"AWS": "arn:aws-us-gov:iam::210987654321:root"}})
+
+gov(statements) := registry([valid_repository, valid_lifecycle, repository_policy(statements), gov_role])
+
+test_pass_other_partition_and_account if {
+	count(p.deny) == 0 with input as gov([gov_writes, gov_deletion])
+}
+
+test_violation_principal_of_other_account_than_boundary if {
+	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([writes_denial, gov_deletion])
+	fixture.has("[PLAN-ECR-09]", p.deny) with input as gov([gov_writes, deletion_denial])
+	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([object.union(gov_writes, {"Condition": writes_denial.Condition}), gov_deletion])
 }
