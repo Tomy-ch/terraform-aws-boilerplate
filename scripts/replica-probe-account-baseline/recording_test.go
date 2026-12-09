@@ -319,6 +319,7 @@ func Test_checkRecorder(t *testing.T) {
 		"status が0件":               {2, `{"ConfigurationRecordersStatus":[]}`},
 		"status が2件":               {2, `{"ConfigurationRecordersStatus":[{"recording":true},{"recording":true}]}`},
 		"status の名前が無い":            {2, `{"ConfigurationRecordersStatus":[{"recording":true}]}`},
+		"status の名前が違う":            {2, `{"ConfigurationRecordersStatus":[{"name":"default","recording":true}]}`},
 	} {
 		t.Run(name+"なら、読めない応答にし、その確かめの行を出さない", func(t *testing.T) {
 			t.Parallel()

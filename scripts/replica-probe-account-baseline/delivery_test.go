@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
@@ -177,6 +178,26 @@ func Test_deliverTo(t *testing.T) {
 		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "head-object")
 	})
 
+	t.Run("head-object が失敗すれば、在ることの行を残し、暗号化を判定せずに、その失敗のまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		failure := &replica.AWSError{Call: "s3api head-object", Fields: []publicdiag.Field{{Name: "code", Value: "InternalError"}}}
+		r := deliveryResponses()
+		r[headKey] = replicatest.Result{Err: failure}
+
+		h := newHarness(t, r)
+		s, out := newStage(t, h)
+
+		err := deliverTo(s, (&fakeClock{}).clock(), testTarget())
+
+		var got *replica.AWSError
+		require.ErrorAs(t, err, &got)
+		assert.Equal(t, failure, got)
+		assert.Contains(t, out.String(), "✅ Config の書き込みの確かめの object が、配信先に在る")
+		assert.NotContains(t, out.String(), "暗号化")
+		assert.Len(t, h.aws.Calls, 4)
+	})
+
 	t.Run("配信が届かなくても、TLS の確かめの2行を残し、配信と暗号化の行を出さない", func(t *testing.T) {
 		t.Parallel()
 
@@ -208,19 +229,19 @@ func firstWords(calls [][]string) []string {
 func Test_awaitCheckFile(t *testing.T) {
 	t.Parallel()
 
-	t.Run("届くまで間隔を空けて一覧を読み、見つけたら head-object の応答を返す", func(t *testing.T) {
+	t.Run("届くまで間隔を空けて一覧を読み、見つけたら key を返し、head-object を呼ばない", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: encrypted}})
+		h := newHarness(t, nil)
 		h.aws.Queue[listKey] = []replicatest.Result{{Out: "{}"}, {Out: `{"Contents":[]}`}, {Out: listed}}
 		s, _ := newStage(t, h)
 		clk := &fakeClock{}
 
-		head, err := awaitCheckFile(s, clk.clock(), testTarget())
+		key, err := awaitCheckFile(s, clk.clock(), testTarget())
 		require.NoError(t, err)
-		assert.Equal(t, encrypted, string(head))
+		assert.Equal(t, objKey, key)
 		assert.Equal(t, []time.Duration{deliveryInterval, deliveryInterval}, clk.slept)
-		assert.Len(t, h.aws.Calls, 4)
+		assert.Equal(t, slices.Repeat([]string{"s3api list-objects-v2"}, 3), firstWords(h.aws.CallArgs))
 	})
 
 	t.Run("prefix に当たるほかの key は、確かめの object として受けない", func(t *testing.T) {
@@ -231,13 +252,12 @@ func Test_awaitCheckFile(t *testing.T) {
 
 		_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
 		require.ErrorIs(t, err, errNotDelivered)
-		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "head-object")
 	})
 
-	t.Run("20回目に届けば、30秒を19回待ってから head-object を読む", func(t *testing.T) {
+	t.Run("20回目に届けば、30秒を19回待って key を返す", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: encrypted}})
+		h := newHarness(t, nil)
 		for range 19 {
 			h.aws.Queue[listKey] = append(h.aws.Queue[listKey], replicatest.Result{Out: "{}"})
 		}
@@ -246,11 +266,11 @@ func Test_awaitCheckFile(t *testing.T) {
 		s, _ := newStage(t, h)
 		clk := &fakeClock{}
 
-		head, err := awaitCheckFile(s, clk.clock(), testTarget())
+		key, err := awaitCheckFile(s, clk.clock(), testTarget())
 		require.NoError(t, err)
-		assert.Equal(t, encrypted, string(head))
+		assert.Equal(t, objKey, key)
 		assert.Equal(t, slices.Repeat([]time.Duration{30 * time.Second}, 19), clk.slept)
-		assert.Equal(t, append(slices.Repeat([]string{"s3api list-objects-v2"}, 20), "s3api head-object"), firstWords(h.aws.CallArgs))
+		assert.Len(t, h.aws.Calls, 20)
 	})
 
 	t.Run("20回読んで届かなければ、30秒を19回待って判定できないことを返す", func(t *testing.T) {
@@ -267,9 +287,11 @@ func Test_awaitCheckFile(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"JSON でない一覧":     "x",
-		"null の一覧":       "null",
-		"Key の無い要素を持つ一覧": `{"Contents":[{"Size":1}]}`,
+		"JSON でない一覧":      "x",
+		"null の一覧":        "null",
+		"Contents が null": `{"Contents":null}`,
+		"Key の無い要素を持つ一覧":  `{"Contents":[{"Size":1}]}`,
+		"2件を持つ一覧":         `{"Contents":[{"Key":"` + objKey + `"},{"Key":"` + objKey + `-other"}]}`,
 	} {
 		t.Run(name+"は、読み直さずに読めない応答にする", func(t *testing.T) {
 			t.Parallel()
@@ -285,20 +307,22 @@ func Test_awaitCheckFile(t *testing.T) {
 		})
 	}
 
-	for name, r := range map[string]map[string]replicatest.Result{
-		"一覧":          {listKey: {Err: replica.ErrAWS}},
-		"head-object": {listKey: {Out: listed}, headKey: {Err: replica.ErrAWS}},
-	} {
-		t.Run(name+"の aws の失敗はそのまま返す", func(t *testing.T) {
-			t.Parallel()
+	t.Run("一覧の aws の失敗は、その失敗のまま、読み直さずに返す", func(t *testing.T) {
+		t.Parallel()
 
-			h := newHarness(t, r)
-			s, _ := newStage(t, h)
+		failure := &replica.AWSError{Call: "s3api list-objects-v2", Fields: []publicdiag.Field{{Name: "code", Value: "InternalError"}}}
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Err: failure}})
+		s, _ := newStage(t, h)
+		clk := &fakeClock{}
 
-			_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
-			require.ErrorIs(t, err, replica.ErrAWS)
-		})
-	}
+		_, err := awaitCheckFile(s, clk.clock(), testTarget())
+
+		var got *replica.AWSError
+		require.ErrorAs(t, err, &got)
+		assert.Equal(t, failure, got)
+		assert.Len(t, h.aws.Calls, 1)
+		assert.Empty(t, clk.slept)
+	})
 }
 
 func Test_checkEncryption(t *testing.T) {

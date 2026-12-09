@@ -15,7 +15,7 @@ const (
 	deliveryInterval = 30 * time.Second
 
 	// checkFile は、Config が delivery channel を作ると、配信先へ書けることを確かめるために置く object の名前。構成の履歴と
-	// スナップショットは数時間おきにしか届かず、run の中では待てないので、確かめはこの object までにする。
+	// スナップショットの配信は、この段では確かめない。
 	checkFile = "ConfigWritabilityCheckFile"
 )
 
@@ -58,19 +58,25 @@ func deliverTo(s *replica.Stage, c clock, t target) error {
 		return err
 	}
 
-	head, err := awaitCheckFile(s, c, t)
+	key, err := awaitCheckFile(s, c, t)
 	if err != nil {
 		return err
 	}
 
 	s.Report.OK("Config の書き込みの確かめの object が、配信先に在る")
 
+	head, err := s.Env.AWS(replica.S3Args("head-object", t.bucket, t.home, "--key", key)...)
+	if err != nil {
+		return err
+	}
+
 	return checkEncryption(s, t, head)
 }
 
 // awaitCheckFile は、配信先の確かめの object を、その key を prefix にした1頁の一覧で、deliveryInterval を空けて deliveryAttempts
-// 回まで探し、見つけたら head-object の応答を返します。届かなければ errNotDelivered にする。
-func awaitCheckFile(s *replica.Stage, c clock, t target) ([]byte, error) {
+// 回まで探し、見つけたらその key を返します。届かなければ errNotDelivered にする。Contents の欄の無い応答（object が無い）は
+// 届いていないと読み、応答や Contents の null、2件以上、Key の無い要素は読めない応答にする。
+func awaitCheckFile(s *replica.Stage, c clock, t target) (string, error) {
 	key := "AWSLogs/" + t.account + "/Config/" + checkFile
 
 	for i := range deliveryAttempts {
@@ -80,27 +86,30 @@ func awaitCheckFile(s *replica.Stage, c clock, t target) ([]byte, error) {
 
 		raw, err := s.Env.AWS(replica.S3Args("list-objects-v2", t.bucket, t.home, "--prefix", key, "--max-keys", "1", "--no-paginate")...)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 
-		// Contents の無い応答（object が無い）は届いていないと読み、null の応答と key の無い要素は読めない応答にする。
-		var body *struct {
-			Contents []listedObject `json:"Contents"`
-		}
+		var (
+			body    map[string]json.RawMessage
+			objects []listedObject
+		)
 		if err := json.Unmarshal(raw, &body); err != nil || body == nil {
-			return nil, xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2")
+			return "", xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2")
 		}
 
-		if slices.ContainsFunc(body.Contents, func(o listedObject) bool { return o.Key == "" }) {
-			return nil, xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2: Key がありません")
+		if contents, ok := body["Contents"]; ok {
+			if string(contents) == "null" || json.Unmarshal(contents, &objects) != nil || len(objects) > 1 ||
+				slices.ContainsFunc(objects, func(o listedObject) bool { return o.Key == "" }) {
+				return "", xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2: Contents")
+			}
 		}
 
-		if len(body.Contents) > 0 && body.Contents[0].Key == key {
-			return s.Env.AWS(replica.S3Args("head-object", t.bucket, t.home, "--key", key)...)
+		if len(objects) == 1 && objects[0].Key == key {
+			return key, nil
 		}
 	}
 
-	return nil, errNotDelivered
+	return "", errNotDelivered
 }
 
 // checkEncryption は、確かめの object の head-object の応答 head が、t の鍵の SSE-KMS を示すことを確かめます。
