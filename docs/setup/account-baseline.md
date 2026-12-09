@@ -32,9 +32,9 @@
    ```
 
    - Config の service-linked role が無いこと。account-baseline はこの role を作るので、在れば作成が落ちる
-   - 既定のリージョンのそれぞれに、configuration recorder と delivery channel が無いこと。Security Hub の central configuration や Control Tower などが先に作っていれば、作成が落ちる
+   - Config を置くリージョン（使うリージョン: env の root の provider のリージョンと us-east-1）のそれぞれに、configuration recorder と delivery channel が無いこと。Security Hub の central configuration や Control Tower などが先に作っていれば、作成が落ちる
 
-   既定のリージョンの集合と、Config を置く env は、入口が `usecases/account-baseline` の Terraform（`modules/default-regions` の集合と、module `config_recorder` の `count`）から毎回読む。sandbox では account-baseline が Config を置かないので、この入口は対象の外として失敗で終わる。sandbox ではこの手順を飛ばす
+   Config を置くリージョンと env は、入口が `usecases/account-baseline` の Terraform（module `config_recorder` の `regions` が引く `modules/default-regions` の `used_by_partition` と、`count`）と、make が渡す env の root の provider のリージョンから毎回読む。sandbox では account-baseline が Config を置かないので、この入口は対象の外として失敗で終わる。sandbox ではこの手順を飛ばす
 
 2. NG なら配線しない。何が作ったかを確かめ、扱いを決めてから 1 をやり直す。recorder と delivery channel はリージョンに1つしか置けず、account-baseline は既存のものを取り込まない（[`usecases/account-baseline/README.md`](../../usecases/account-baseline/README.md) の故障モードの表）
 
