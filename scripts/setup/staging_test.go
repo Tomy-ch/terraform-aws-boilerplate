@@ -2660,32 +2660,37 @@ func Test_runStagingProbe(t *testing.T) {
 	t.Run("使うリージョンの外の試しの要求は、provider のリージョンでも us-east-1 でもないリージョンで打つ", func(t *testing.T) {
 		t.Parallel()
 
-		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyUnusedRegions" })
+		i := slices.IndexFunc(stagingProbePlan.probes, func(p stagingProbe) bool { return p.sid == "DenyUnusedRegions" })
 		require.GreaterOrEqual(t, i, 0)
 
-		up := stagingProbes[i]
-		n := stagingNamesOf(t)
-		call := strings.Join(up.args(n), " ")
-		f := newFakeAWS(t, map[string]awsResult{call: fail(t, deniedBy(up, "service control"))})
+		up := stagingProbePlan.probes[i]
 
-		var out bytes.Buffer
+		// provider のリージョンが、要求が選びうるリージョンと同じ場合も見る。
+		for _, home := range []string{testRegion, "us-west-2", "us-east-2", "us-east-1"} {
+			n := stagingNamesOf(t)
+			n.region = home
+			call := strings.Join(up.args(n), " ")
+			f := newFakeAWS(t, map[string]awsResult{call: fail(t, deniedBy(up, "service control"))})
 
-		r := newReport(&out, "t")
-		require.NoError(t, runStagingProbe(testClient(f, op(up.args(n))), r, up, n))
-		require.NoError(t, r.result())
-		require.Len(t, f.calls, 1)
+			var out bytes.Buffer
 
-		var regions []string
+			r := newReport(&out, "t")
+			require.NoError(t, runStagingProbe(testClient(f, op(up.args(n))), r, up, n), home)
+			require.NoError(t, r.result(), home)
+			require.Len(t, f.calls, 1, home)
 
-		for j, a := range f.calls[0] {
-			if a == "--region" {
-				regions = append(regions, f.calls[0][j+1])
+			var regions []string
+
+			for j, a := range f.calls[0] {
+				if a == "--region" {
+					regions = append(regions, f.calls[0][j+1])
+				}
 			}
-		}
 
-		require.Len(t, regions, 1)
-		assert.NotEqual(t, n.region, regions[0])
-		assert.NotEqual(t, "us-east-1", regions[0])
+			require.Len(t, regions, 1, home)
+			assert.NotEqual(t, home, regions[0], home)
+			assert.NotEqual(t, "us-east-1", regions[0], home)
+		}
 	})
 
 	t.Run("試しの要求の aws を起動できなければ、その失敗を返す", func(t *testing.T) {
