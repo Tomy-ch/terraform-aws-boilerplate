@@ -576,6 +576,16 @@ run "private_aws_access_tag_conditions_follow_input" {
     ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 11
     error_message = "private-aws-access の tag の条件を持つ 11 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
   }
+
+  # 件数と値だけの比べでは、規則の追加の親から要求の tag の key が消えても、資源の tag の値が残れば通る。
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Condition if s.Sid == "AuthorizePrivateAccessReplicaSecurityGroupIngress"] == [{
+      StringLike                  = { "aws:ResourceTag/tabp:run" = "zzaccess*", "aws:RequestTag/tabp:run" = "zzaccess*" }
+      StringEquals                = { "aws:ResourceTag/tabp:usecase" = "private-aws-access", "aws:RequestTag/tabp:usecase" = "private-aws-access" }
+      "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+    }]
+    error_message = "接頭辞の入力を変えたとき、規則の追加の親の文が、資源の tag の対と要求の tag の対の両方を入力の接頭辞で持ちません。"
+  }
 }
 
 # 決定21 の上限（1枚は 6,144 文字の 90%、role あたりの managed policy は 10 枚）。入力は policy_length_sandbox と同じ境界。

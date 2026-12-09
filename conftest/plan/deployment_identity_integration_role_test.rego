@@ -218,7 +218,11 @@ rule_parent := {
 	"Effect": "Allow",
 	"Action": "ec2:AuthorizeSecurityGroupIngress",
 	"Resource": ec2_arn("security-group"),
-	"Condition": object.union(access_resource_tags, access_request_tags),
+	"Condition": {
+		"StringLike": {"aws:ResourceTag/tabp:run": "itpa*", "aws:RequestTag/tabp:run": "itpa*"},
+		"StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access", "aws:RequestTag/tabp:usecase": "private-aws-access"},
+		"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]},
+	},
 }
 
 endpoint_services := ["com.amazonaws.ap-northeast-1.ecr.api", "com.amazonaws.ap-northeast-1.ecr.dkr", "com.amazonaws.ap-northeast-1.logs", "com.amazonaws.ap-northeast-1.s3", "com.amazonaws.ap-northeast-1.secretsmanager"]
@@ -1453,6 +1457,11 @@ test_violation_ec2_rule_parent_condition if {
 		access_resource_tags,
 		access_request_tags,
 		object.remove(rule_parent.Condition, ["ForAllValues:StringEquals"]),
+		object.union(access_resource_tags, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}),
+		set(rule_parent.Condition, {"StringLike": object.remove(rule_parent.Condition.StringLike, ["aws:RequestTag/tabp:run"])}),
+		set(rule_parent.Condition, {"StringLike": object.remove(rule_parent.Condition.StringLike, ["aws:ResourceTag/tabp:run"])}),
+		set(rule_parent.Condition, {"StringEquals": object.remove(rule_parent.Condition.StringEquals, ["aws:RequestTag/tabp:usecase"])}),
+		set(rule_parent.Condition, {"StringEquals": object.remove(rule_parent.Condition.StringEquals, ["aws:ResourceTag/tabp:usecase"])}),
 		object.union(access_resource_tags, object.union(access_request_tags, {"StringLike": {run_key: "itae*"}})),
 		object.union(access_resource_tags, object.union(access_request_tags, {"StringEquals": {usecase_key: "audit-evidence"}})),
 		object.union(object.union(access_resource_tags, access_request_tags), {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}}),
@@ -1603,8 +1612,9 @@ test_violation_ec2_shapes_follow_declaration if {
 	}
 
 	# tag で限る usecase が宣言に無ければ、inline policy に置いた EC2 の文も受けない。
-	absent := messages_with_decl(input_with(array.concat(valid, [create_vpc])), with_usecases(object.remove(decl.replica_usecases, ["private-aws-access"])))
+	absent := messages_with_decl(input_with(array.concat(valid, [create_vpc, rule_parent])), with_usecases(object.remove(decl.replica_usecases, ["private-aws-access"])))
 	fixture.has(ec2_shape_message(create_vpc.Sid), absent)
+	fixture.has(ec2_shape_message(rule_parent.Sid), absent)
 
 	# instance の region が決まらなければ、EC2 の Resource の字面も形も確かめられない。
 	no_region := messages_for(fixture.plan(array.concat([role, policy(valid), boundary([blanket_denial])], pages_and_attachments)))
