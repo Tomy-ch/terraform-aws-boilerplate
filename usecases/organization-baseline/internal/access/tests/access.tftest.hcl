@@ -28,6 +28,7 @@ variables {
   ]
   state_key_arn  = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
   output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
+  used_regions   = ["us-east-1", "eu-west-1"]
 }
 
 # 割当と付与がどの permission set を指すかを見分けるため、ARN を permission set ごとに変える。
@@ -149,9 +150,25 @@ run "organization_admin_denies" {
           NotAction = ["kms:Describe*", "kms:Get*", "kms:List*"]
           Resource  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
         },
+        {
+          Sid    = "DenyUnusedRegions"
+          Effect = "Deny"
+          NotAction = [
+            "a4b:*", "acm:*", "aws-marketplace-management:*", "aws-marketplace:*", "aws-portal:*", "budgets:*", "ce:*",
+            "chime:*", "cloudfront:*", "config:*", "cur:*", "directconnect:*", "ec2:DescribeRegions",
+            "ec2:DescribeTransitGateways", "ec2:DescribeVpnGateways", "fms:*", "globalaccelerator:*", "health:*", "iam:*",
+            "importexport:*", "kms:*", "mobileanalytics:*", "networkmanager:*", "organizations:*", "pricing:*", "route53:*",
+            "route53domains:*", "route53-recovery-cluster:*", "route53-recovery-control-config:*",
+            "route53-recovery-readiness:*", "s3:GetAccountPublic*", "s3:ListAllMyBuckets", "s3:ListMultiRegionAccessPoints",
+            "s3:PutAccountPublic*", "shield:*", "sts:*", "support:*", "trustedadvisor:*", "waf-regional:*", "waf:*",
+            "wafv2:*", "wellarchitected:*",
+          ]
+          Resource  = "*"
+          Condition = { StringNotEquals = { "aws:RequestedRegion" = ["eu-west-1", "us-east-1"] } }
+        },
       ]
     }
-    error_message = "organization_admin の inline policy が、AssumeRoot と bootstrap の構成物（state の鍵と出力の鍵を含む）の書き込みを拒む Deny だけになっていません（organization-baseline/ADR-0204 決定3）。"
+    error_message = "organization_admin の inline policy が、AssumeRoot と bootstrap の構成物（state の鍵と出力の鍵を含む）の書き込みと、使うリージョンの外への要求（AWS の例の SCP の形）を拒む Deny だけになっていません（organization-baseline/ADR-0204 決定3、repository-wide/ADR-0209 決定9）。"
   }
 }
 
@@ -172,6 +189,7 @@ run "inline_policy_length" {
     state_key_arn   = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/00000000-0000-0000-0000-000000000000"
     output_key_arn  = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/5678abcd-0000-0000-0000-000000000000"
     manage_role_arn = "arn:aws-us-gov:iam::999999999999:role/abcdefghijklm-admin-ci-apply-identity"
+    used_regions    = ["ap-southeast-2", "us-east-1"]
   }
 
   assert {
@@ -242,6 +260,7 @@ run "assignments" {
       DenyBootstrapBucketChange = flatten([for b in var.bootstrap_bucket_arns : [b, "${b}/*"]])
       DenyStateKeyChange        = var.state_key_arn
       DenyOutputKeyChange       = var.output_key_arn
+      DenyUnusedRegions         = "*"
     }
     error_message = "organization_admin_deny_resources が、inline policy の Deny の Resource を返していません。"
   }
@@ -649,4 +668,14 @@ run "rejects_manage_role_arn_outside_management_account" {
   }
 
   expect_failures = [aws_ssoadmin_permission_set.this]
+}
+
+run "used_regions_not_empty" {
+  command = plan
+
+  variables {
+    used_regions = []
+  }
+
+  expect_failures = [var.used_regions]
 }

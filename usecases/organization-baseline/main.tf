@@ -63,6 +63,7 @@ module "access" {
   state_key_arn          = var.state_key_arn
   output_key_arn         = var.output_key_arn
   manage_role_arn        = var.identity_center_manage_role_arn
+  used_regions           = module.default_regions.used_by_partition[data.aws_partition.current.partition]
 }
 
 # EC2 の declarative policy の account status report の出力と、それを始める role（organization-baseline/ADR-0102）。
