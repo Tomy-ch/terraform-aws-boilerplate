@@ -185,3 +185,23 @@ run "sandbox_project_at_the_alias_limit" {
 
 # 43文字の project が落ちることは、子の precondition を usecase の run から expect_failures で名指せないので、
 # internal/account-controls の alias_too_long が64文字の alias で見る。
+
+# 使うリージョンは provider のリージョンから組む。東京の外の home でも、recorder は home と us-east-1 にだけ置く。
+run "recorder_follows_provider_region" {
+  command = plan
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "eu-west-1" }
+  }
+
+  override_data {
+    target = module.config_recorder[0].data.aws_region.home
+    values = { region = "eu-west-1" }
+  }
+
+  assert {
+    condition     = sort(keys(module.config_recorder[0].recorders)) == tolist(["eu-west-1", "us-east-1"]) && module.config_recorder[0].recorders["eu-west-1"]
+    error_message = "provider のリージョンが eu-west-1 のとき、Config の recorder が eu-west-1 と us-east-1 だけに置かれ、グローバルな記録が eu-west-1 に無ければなりません。"
+  }
+}

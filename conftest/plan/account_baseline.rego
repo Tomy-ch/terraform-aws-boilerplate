@@ -17,7 +17,7 @@ region_list := data.policy_plan.default_regions.aws
 
 # Config の記録のリージョンは、使うリージョン（account-baseline/ADR-0102 決定1、repository-wide/ADR-0209 決定8）。写しは
 # organization-baseline の SCP の条件と同じもの（data.policy_plan.organization_baseline.unused_regions.used_regions）を読む。重複が無く、
-# us-east-1 を含み、既定で有効な集合の中に在ること（同 決定8）。
+# us-east-1 を含み、既定で有効な集合の中に在り、home と us-east-1 の2つまでであること（同 決定8）。
 default used_region_list := null
 
 used_region_list := data.policy_plan.organization_baseline.unused_regions.used_regions
@@ -47,6 +47,7 @@ well_formed_decl if {
 	}
 	count({r | some r in used_region_list}) == count(used_region_list)
 	"us-east-1" in used_region_list
+	count(used_region_list) <= 2
 	strings_of(decl.regional)
 	{k | some k, _ in decl.regional} == regional_keys
 	strings_of(decl.config)

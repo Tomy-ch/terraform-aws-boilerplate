@@ -403,7 +403,8 @@ locals {
     { Sid = "ModifyVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:ModifyVpcBlockPublicAccessOptions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "PutEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:PutBlockPublicAccessConfiguration", Resource = "*" },
     ], [
-    # 使うリージョンの外の Config の記録を消す移行の間だけ（#1024）。recorder が全 env の state から消えた後に消す。
+    # 使うリージョンの外の Config の記録を消す移行の間だけ（#1024）。recorder が全 env の state から消えた後に消す。sandbox は
+    # Config を置かない（account-baseline/ADR-0102 決定6）ので与えない。
     for s in [
       {
         Sid       = "RetireConfigRecorders"
@@ -412,14 +413,22 @@ locals {
         Resource  = local.config_recorder_arn
         Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
       },
+      # resource-level 権限を持たない Action は、1つずつ別の文にする（repository-wide/ADR-0301）。
       {
-        Sid       = "RetireConfigDelivery"
+        Sid       = "RetireConfigDeliveryChannels"
         Effect    = "Allow"
-        Action    = ["config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration"]
+        Action    = "config:DeleteDeliveryChannel"
         Resource  = "*"
         Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
       },
-    ] : s if length(local.baseline_retiring_regions) > 0
+      {
+        Sid       = "RetireConfigRetentionConfigurations"
+        Effect    = "Allow"
+        Action    = "config:DeleteRetentionConfiguration"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
+      },
+    ] : s if length(local.baseline_retiring_regions) > 0 && var.env != "sandbox"
   ])
   baseline_manage_statements = concat(local.baseline_account_manage_statements, [for s in local.baseline_regional_manage_statements : s if local.baseline_supported])
   # aws:RequestedRegion は要求が呼んだ endpoint の region で、常に要求の文脈に在る（IAM User Guide）。StringNotEquals は key が
