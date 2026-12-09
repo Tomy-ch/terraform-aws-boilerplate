@@ -293,6 +293,17 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が暗号化を許すアカウント %v が一致しません", [address("landing_bucket_policy"), landing_config, address("key_policy"), key_config])
 }
 
+# GuardDuty の export は、保管庫が書き込みを許す detector と、鍵が暗号化を許す detector が揃わないと書けない（片方だけの
+# detector は、書けないか、書かないのに鍵を使える）。
+deny contains msg if {
+	bucket_policy
+	key_policy
+	bucket_detectors := service_sources(bucket_policy, "guardduty.amazonaws.com", "aws:sourcearn")
+	key_detectors := service_sources(key_policy, "guardduty.amazonaws.com", "aws:sourcearn")
+	bucket_detectors != key_detectors
+	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す GuardDuty の detector %v と、%s が暗号化を許す detector %v が一致しません", [address("bucket_policy"), bucket_detectors, address("key_policy"), key_detectors])
+}
+
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
 # アカウントのうち鍵のアカウントの外と、組織の trail を作るアカウントに置く。鍵のアカウントは root への委任が DescribeKey を
 # 持つ（audit-evidence/ADR-0201 決定5）。trail を作るアカウントは plan に現れないので、Config の外は1つまでを見る。どの

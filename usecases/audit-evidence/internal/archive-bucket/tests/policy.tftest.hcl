@@ -233,3 +233,60 @@ run "governance_conditions" {
     error_message = "mode の Deny が、入力の mode 以外を拒んでいません。"
   }
 }
+
+# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の Allow 2文。
+run "with_guardduty" {
+  command = apply
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name       = "tabp-org"
+        owner_account_id = "111111111111"
+        organization_id  = "o-abcdefghij"
+        region           = "ap-northeast-1"
+      }
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "us-east-1" = "bbbb", "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements, [
+        {
+          Sid       = "AWSGuardDutyGetBucketLocation"
+          Effect    = "Allow"
+          Principal = { Service = "guardduty.amazonaws.com" }
+          Action    = "s3:GetBucketLocation"
+          Resource  = var.bucket
+          Condition = { StringEquals = {
+            "aws:SourceAccount" = "444444444444"
+            "aws:SourceArn" = [
+              "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa",
+              "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb",
+            ]
+          } }
+        },
+        {
+          Sid       = "AWSGuardDutyWrite"
+          Effect    = "Allow"
+          Principal = { Service = "guardduty.amazonaws.com" }
+          Action    = "s3:PutObject"
+          Resource  = "${var.bucket}/AWSLogs/444444444444/GuardDuty/*"
+          Condition = { StringEquals = {
+            "aws:SourceAccount" = "444444444444"
+            "aws:SourceArn" = [
+              "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa",
+              "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb",
+            ]
+          } }
+        },
+      ])
+    }
+    error_message = "detector を渡したときの Bucket Policy が、trail の3文の後に GuardDuty の2文（Bucket の位置の読み取りと、detector のアカウントの GuardDuty の prefix への書き込み）を持つ形になっていません。"
+  }
+}

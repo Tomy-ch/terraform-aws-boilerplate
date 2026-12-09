@@ -8,6 +8,8 @@ locals {
   # 組織の trail の aws:SourceArn は、管理アカウントが持つ trail の ARN（CloudTrail User Guide「Amazon S3 bucket policy for CloudTrail」）。
   trail_arn       = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"
   config_accounts = sort(var.writers.config_source_accounts)
+  guardduty       = var.writers.guardduty
+  detector_arns   = local.guardduty == null ? [] : [for r, id in local.guardduty.detectors : "arn:${data.aws_partition.current.partition}:guardduty:${r}:${local.guardduty.account_id}:detector/${id}"]
 
   # Bucket と鍵の設定の変更の拒否は、Bucket Policy ではなく SCP が持つ（audit-evidence/ADR-0102 決定6）。
   deny_statements = [
@@ -127,12 +129,41 @@ locals {
   ]
 }
 
+# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の Allow 2文。例の暗号化の
+# header の Deny 2文は置かない（audit-evidence/ADR-0102 決定5）。
+locals {
+  guardduty_statements = local.guardduty == null ? [] : [
+    {
+      Sid       = "AWSGuardDutyGetBucketLocation"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:GetBucketLocation"
+      Resource  = local.bucket_arn
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = local.guardduty.account_id
+        "aws:SourceArn"     = local.detector_arns
+      } }
+    },
+    {
+      Sid       = "AWSGuardDutyWrite"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/AWSLogs/${local.guardduty.account_id}/GuardDuty/*"
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = local.guardduty.account_id
+        "aws:SourceArn"     = local.detector_arns
+      } }
+    },
+  ]
+}
+
 resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.guardduty_statements)
   })
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。

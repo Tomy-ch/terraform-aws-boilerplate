@@ -32,7 +32,7 @@ variable "retention_days" {
 }
 
 variable "writers" {
-  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID で、1件以上のとき Config の受けの Bucket と保管庫への複製を置く。Bucket Policy と鍵の Key Policy の文は module が組む。"
+  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID で、1件以上のとき Config の受けの Bucket と保管庫への複製を置く。guardduty は finding を export する GuardDuty の委任管理者のアカウントの ID と、リージョンごとの detector の ID。Bucket Policy と鍵の Key Policy の文は module が組む。"
   type = object({
     cloudtrail_organization_trail = object({
       trail_name         = string
@@ -42,6 +42,10 @@ variable "writers" {
       region             = string
     })
     config_source_accounts = optional(set(string), [])
+    guardduty = optional(object({
+      account_id = string
+      detectors  = map(string)
+    }))
   })
   nullable = false
 
@@ -73,6 +77,17 @@ variable "writers" {
   validation {
     condition     = alltrue([for a in var.writers.config_source_accounts : can(regex("^[0-9]{12}$", a))])
     error_message = "writers.config_source_accounts は12桁のアカウントの ID にしてください。"
+  }
+
+  validation {
+    condition     = var.writers.guardduty == null || can(regex("^[0-9]{12}$", var.writers.guardduty.account_id))
+    error_message = "writers.guardduty.account_id は12桁のアカウントの ID にしてください。"
+  }
+
+  # detector の ID の長さは GuardDuty API Reference「GetDetector」の DetectorId の制約。
+  validation {
+    condition     = var.writers.guardduty == null || (length(var.writers.guardduty.detectors) > 0 && alltrue([for r, id in var.writers.guardduty.detectors : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))]))
+    error_message = "writers.guardduty.detectors は、リージョンの名前（例: ap-northeast-1）から detector の ID（英数字の 1-300 文字）への1件以上の map にしてください。"
   }
 }
 

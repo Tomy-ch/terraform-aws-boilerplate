@@ -756,3 +756,44 @@ test_violation_without_landing_extra_describe_key if {
 	rcs := replace(without_landing, key_policy([key_admin, key_trail, describe_key(["222222222222", "333333333333"])]))
 	said(rcs, "組織の trail を作る鍵の外の1つのアカウントに限られていません")
 }
+
+detector := "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa"
+
+guardduty_write(detectors) := {
+	"Sid": "AWSGuardDutyWrite",
+	"Effect": "Allow",
+	"Principal": {"Service": "guardduty.amazonaws.com"},
+	"Action": "s3:PutObject",
+	"Resource": sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn]),
+	"Condition": {"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": detectors}},
+}
+
+key_guardduty(detectors) := {
+	"Sid": "GuardDutyEncrypt",
+	"Effect": "Allow",
+	"Principal": {"Service": "guardduty.amazonaws.com"},
+	"Action": "kms:GenerateDataKey",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"aws:SourceAccount": ["444444444444"], "aws:SourceArn": detectors}},
+}
+
+with_guardduty(bucket_detectors, key_detectors) := replace(
+	replace(valid, vault_policy([trail_write, guardduty_write(bucket_detectors)])),
+	key_policy([key_admin, key_trail, key_config, key_guardduty(key_detectors), describe_key(["222222222222"])]),
+)
+
+test_pass_guardduty_match if {
+	count(msgs(with_guardduty([detector], [detector]))) == 0
+}
+
+test_violation_guardduty_bucket_without_key if {
+	said(replace(valid, vault_policy([trail_write, guardduty_write([detector])])), "が書き込みを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_key_without_bucket if {
+	said(replace(valid, key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])])), "が書き込みを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_mismatch if {
+	said(with_guardduty([detector], ["arn:aws:guardduty:us-east-1:444444444444:detector/bbbb"]), "が書き込みを許す GuardDuty の detector")
+}
