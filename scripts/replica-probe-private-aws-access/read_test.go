@@ -589,3 +589,270 @@ func Test_readImplicit(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrAWS)
 	})
 }
+
+func Test_readOne(t *testing.T) {
+	t.Parallel()
+
+	sel := selector{"subnet", "describe-subnets", "Subnets", "SubnetId", "Name=subnet-id,Values=" + subnetSpare}
+	read := func(t *testing.T, items ...map[string]any) (single, error) {
+		t.Helper()
+
+		return readOne(fake(t, kSpareSubnet, subnetList(t, items...)), region, vpcID, sel)
+	}
+
+	t.Run("選んだ1つの資源の ID と tag と AZ を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, spareSubnetItem())
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: subnetSpare, Tags: map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access"}, Zone: spareZone}, got)
+	})
+
+	t.Run("AvailabilityZone と Tags の欄が無ければ、AZ は空で、tag を持たない", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, map[string]any{"SubnetId": subnetSpare, "VpcId": vpcID})
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: subnetSpare, Tags: map[string]string{}}, got)
+	})
+
+	for name, edit := range map[string]func(m map[string]any){
+		"AvailabilityZone が数":  func(m map[string]any) { m["AvailabilityZone"] = 1 },
+		"AvailabilityZone が配列": func(m map[string]any) { m["AvailabilityZone"] = []string{spareZone} },
+		"別の VPC の要素":           func(m map[string]any) { m["VpcId"] = otherVPC },
+		"ID が別の種類の形":           func(m map[string]any) { m["SubnetId"] = routeSpare },
+		"Tags が配列でない":          func(m map[string]any) { m["Tags"] = "x" },
+		"同じ key の tag が2つ":     func(m map[string]any) { m["Tags"] = append(tags(thisRun, "private-aws-access"), tags(pastRun, "x")...) },
+		"ID の欠け":               func(m map[string]any) { delete(m, "SubnetId") },
+		"VpcId の欠け":            func(m map[string]any) { delete(m, "VpcId") },
+	} {
+		t.Run(name+"は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			m := spareSubnetItem()
+			edit(m)
+
+			_, err := read(t, m)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("subnet でない種類は、AvailabilityZone を読まない（文字列でなくても、ID と tag を返す）", func(t *testing.T) {
+		t.Parallel()
+
+		m := spareRouteItem()
+		m["RouteTableId"], m["AvailabilityZone"] = mainRoute, 1
+
+		got, err := readOne(fake(t, kMainRoute, routeTableList(t, m)), region, vpcID, mainRouteTable)
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: mainRoute, Tags: map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access"}}, got)
+	})
+
+	t.Run("要素が 0 件か2つなら replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t)
+		require.ErrorIs(t, err, replica.ErrResponse)
+
+		_, err = read(t, spareSubnetItem(), spareSubnetItem())
+		require.ErrorIs(t, err, replica.ErrResponse)
+	})
+
+	t.Run("aws の失敗は、そのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readOne(fake(t, kSpareSubnet, replicatest.Result{Err: replica.ErrAWS}), region, vpcID, sel)
+		require.ErrorIs(t, err, replica.ErrAWS)
+	})
+}
+
+func Test_readSpare(t *testing.T) {
+	t.Parallel()
+
+	subnet := func(t *testing.T, r replicatest.Result) (single, error) {
+		t.Helper()
+
+		return readSpare(fake(t, kSpareSubnet, r), region, vpcID, "subnet", subnetSpare)
+	}
+	table := func(t *testing.T, r replicatest.Result) (single, error) {
+		t.Helper()
+
+		return readSpare(fake(t, kSpareRoute, r), region, vpcID, "route-table", routeSpare)
+	}
+
+	t.Run("予備の subnet の tag と AZ を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := subnet(t, subnetList(t, spareSubnetItem()))
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: subnetSpare, Tags: map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access"}, Zone: spareZone}, got)
+	})
+
+	t.Run("予備の Route Table の tag を返す（AZ を求めない）", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := table(t, routeTableList(t, spareRouteItem()))
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: routeSpare, Tags: map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access"}}, got)
+	})
+
+	t.Run("VPC の filter と、ID の filter を、それぞれ独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, responses(t))
+
+		_, err := readSpare(f.Run, region, vpcID, "subnet", subnetSpare)
+		require.NoError(t, err)
+
+		_, err = readSpare(f.Run, region, vpcID, "route-table", routeSpare)
+		require.NoError(t, err)
+
+		assert.Equal(t, [][]string{
+			{"ec2", "describe-subnets", "--filters", "Name=vpc-id,Values=" + vpcID, "Name=subnet-id,Values=" + subnetSpare, "--region", region, "--output", "json"},
+			{"ec2", "describe-route-tables", "--filters", "Name=vpc-id,Values=" + vpcID, "Name=route-table-id,Values=" + routeSpare, "--region", region, "--output", "json"},
+		}, f.CallArgs)
+	})
+
+	with := func(item map[string]any, edit func(m map[string]any)) map[string]any {
+		edit(item)
+
+		return item
+	}
+
+	for name, r := range map[string]replicatest.Result{
+		"要素が 0 件":        subnetList(t),
+		"要素が2つ":          subnetList(t, spareSubnetItem(), with(spareSubnetItem(), func(m map[string]any) { m["SubnetId"] = subnetA })),
+		"名指した ID と違う要素":  subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["SubnetId"] = subnetA })),
+		"ID の欠け":         subnetList(t, with(spareSubnetItem(), func(m map[string]any) { delete(m, "SubnetId") })),
+		"別の VPC の要素":     subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["VpcId"] = otherVPC })),
+		"VpcId の欠け":      subnetList(t, with(spareSubnetItem(), func(m map[string]any) { delete(m, "VpcId") })),
+		"AZ の欠け":         subnetList(t, with(spareSubnetItem(), func(m map[string]any) { delete(m, "AvailabilityZone") })),
+		"AZ が null":      subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = nil })),
+		"AZ が空文字":        subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = "" })),
+		"AZ が数":          subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = 1 })),
+		"値の欠けた tag":      subnetList(t, with(spareSubnetItem(), func(m map[string]any) { m["Tags"] = []map[string]string{{"Key": "k"}} })),
+		"Subnets の欄が無い":  {Out: `{}`},
+		"Subnets が null": {Out: `{"Subnets":null}`},
+		"NextToken が残る":  {Out: `{"Subnets":[{"SubnetId":"` + subnetSpare + `","VpcId":"` + vpcID + `","AvailabilityZone":"` + spareZone + `"}],"NextToken":"t"}`},
+		"parse できない":     {Out: `[`},
+	} {
+		t.Run("予備の subnet の、"+name+"応答は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := subnet(t, r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	for name, r := range map[string]replicatest.Result{
+		"要素が 0 件":            routeTableList(t),
+		"名指した ID と違う要素":      routeTableList(t, with(spareRouteItem(), func(m map[string]any) { m["RouteTableId"] = routeTable })),
+		"別の VPC の要素":         routeTableList(t, with(spareRouteItem(), func(m map[string]any) { m["VpcId"] = otherVPC })),
+		"RouteTables が null": {Out: `{"RouteTables":null}`},
+		"NextToken が残る":      {Out: `{"RouteTables":[{"RouteTableId":"` + routeSpare + `","VpcId":"` + vpcID + `"}],"NextToken":"t"}`},
+	} {
+		t.Run("予備の Route Table の、"+name+"応答は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := table(t, r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("aws の失敗は、そのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := subnet(t, replicatest.Result{Err: replica.ErrAWS})
+		require.ErrorIs(t, err, replica.ErrAWS)
+	})
+}
+
+func Test_readServiceZones(t *testing.T) {
+	t.Parallel()
+
+	read := func(t *testing.T, r replicatest.Result) ([]string, error) {
+		t.Helper()
+
+		return readServiceZones(fake(t, kLogsService, r), region, "logs")
+	}
+	with := func(edit func(m map[string]any)) map[string]any {
+		m := serviceDetail("Interface", "ap-northeast-1a", spareZone)
+		edit(m)
+
+		return m
+	}
+
+	t.Run("interface 型の endpoint service が在る AZ を返し、service の名前を独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{kLogsService: serviceList(t, serviceDetail("Interface", "ap-northeast-1a", spareZone))})
+
+		got, err := readServiceZones(f.Run, region, "logs")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ap-northeast-1a", spareZone}, got)
+		assert.Equal(t, [][]string{{"ec2", "describe-vpc-endpoint-services", "--service-names", logsService, "--region", region, "--output", "json"}}, f.CallArgs)
+	})
+
+	t.Run("同じ名前の gateway 型の要素が並んでいても、interface 型の要素の AZ だけを返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, serviceList(t, serviceDetail("Gateway", "ap-northeast-1c"), serviceDetail("Interface", spareZone)))
+		require.NoError(t, err)
+		assert.Equal(t, []string{spareZone}, got)
+	})
+
+	t.Run("AZ が空の配列なら、空を返す（読めない応答にしない）", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, serviceList(t, serviceDetail("Interface")))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, r := range map[string]replicatest.Result{
+		"要素が 0 件":               serviceList(t),
+		"ServiceDetails の欄が無い":  {Out: `{"ServiceNames":["` + logsService + `"]}`},
+		"ServiceDetails が null": {Out: `{"ServiceDetails":null}`},
+		"NextToken が残る":         {Out: toJSON(t, map[string]any{"ServiceDetails": []map[string]any{serviceDetail("Interface", spareZone)}, "NextToken": "t"})},
+		"parse できない":            {Out: `[`},
+		"名指していない service の要素":   serviceList(t, with(func(m map[string]any) { m["ServiceName"] = "com.amazonaws.ap-northeast-1.s3" })),
+		"名指した service と、別の service": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) {
+			m["ServiceName"] = "com.amazonaws.ap-northeast-1.s3"
+			m["ServiceType"] = []map[string]string{{"ServiceType": "Gateway"}}
+		})),
+		"ServiceName の欠け":                        serviceList(t, with(func(m map[string]any) { delete(m, "ServiceName") })),
+		"interface 型の要素が無い":                      serviceList(t, serviceDetail("Gateway", spareZone)),
+		"interface 型の要素が2つ":                      serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("Interface", "ap-northeast-1a")),
+		"ServiceType の欠け":                        serviceList(t, with(func(m map[string]any) { delete(m, "ServiceType") })),
+		"interface 型の要素と、ServiceType の欠けた要素":     serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { delete(m, "ServiceType") })),
+		"interface 型の要素と、ServiceType が null の要素": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = nil })),
+		"interface 型の要素と、ServiceType が空の配列の要素":   serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = []map[string]string{} })),
+		"interface 型の要素と、型の名前が空文字の要素":            serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("", "ap-northeast-1a")),
+		"interface 型の要素と、gateway 型を2回持つ要素": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) {
+			m["ServiceType"] = []map[string]string{{"ServiceType": "Gateway"}, {"ServiceType": "Gateway"}}
+		})),
+		"1つの要素が interface 型を2回持つ": serviceList(t, with(func(m map[string]any) {
+			m["ServiceType"] = []map[string]string{{"ServiceType": "Interface"}, {"ServiceType": "Interface"}}
+		})),
+		"ServiceType が文字列":         serviceList(t, with(func(m map[string]any) { m["ServiceType"] = "Interface" })),
+		"AvailabilityZones の欠け":    serviceList(t, with(func(m map[string]any) { delete(m, "AvailabilityZones") })),
+		"AvailabilityZones が null": serviceList(t, with(func(m map[string]any) { m["AvailabilityZones"] = nil })),
+		"AvailabilityZones が文字列":   serviceList(t, with(func(m map[string]any) { m["AvailabilityZones"] = spareZone })),
+		"AZ の要素が空文字":               serviceList(t, with(func(m map[string]any) { m["AvailabilityZones"] = []string{spareZone, ""} })),
+		"AZ の要素が null":             serviceList(t, with(func(m map[string]any) { m["AvailabilityZones"] = []any{spareZone, nil} })),
+	} {
+		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("aws の失敗は、そのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replicatest.Result{Err: replica.ErrAWS})
+		require.ErrorIs(t, err, replica.ErrAWS)
+	})
+}

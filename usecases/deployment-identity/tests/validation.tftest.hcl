@@ -595,6 +595,16 @@ run "rejects_project_with_private_aws_access_replica_prefix" {
   expect_failures = [var.project]
 }
 
+run "rejects_project_with_image_registry_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itirtabp"
+  }
+
+  expect_failures = [var.project]
+}
+
 # 接頭辞の一部だけを持つ project は、複製の名前の空間に入らない。
 run "accepts_project_with_part_of_replica_prefix" {
   command = plan
