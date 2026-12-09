@@ -724,8 +724,8 @@ func (d Declaration) invalidSteps() string {
 	}
 
 	for _, p := range d.Probes {
-		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "probes（形の外か、共通の段と同じ名前）"
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
 		}
 	}
 
@@ -735,8 +735,8 @@ func (d Declaration) invalidSteps() string {
 	}
 
 	for _, p := range d.PostProbes {
-		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "post_probes（形の外か、共通の段と同じ名前）"
+		if !probePattern.MatchString(p) || reservedStep(p) {
+			return "post_probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
 		}
 	}
 
@@ -747,7 +747,7 @@ func (d Declaration) invalidSteps() string {
 	return ""
 }
 
-// Steps は、verdict が結果を読む段の名前を、make が起動する順に返します。
+// Steps は、verdict が結果を読む段の名前を、検証の入口（scripts/replica-run）が起動する順に返します。
 func (d Declaration) Steps() []string {
 	steps := append([]string{StepApply, StepPresent, StepDrift}, d.Probes...)
 

@@ -5,7 +5,7 @@
 ## use case の実環境テストの複製を作り、照らし、消す検証の入口（ci-test-<env>-<use-case>。ADR-0401 決定14、ADR-0602 決定13）と、
 ## 期待残存の照合が余剰とした複製を消す掃除の入口（ci-cleanup-<env>-<use-case>。ADR-0401 決定16、ADR-0602 決定13）
 ##
-## ここは scripts/tf-local と、検証の入口では scripts/replica-test の段を、掃除の入口では scripts/replica-test の照合と
+## ここは scripts/tf-local と、検証の入口では scripts/replica-run（段の順は Go が持つ）を、掃除の入口では scripts/replica-test の照合と
 ## scripts/sandbox-cleanup の段を起動する順序だけを持つ。段は1回の起動で1つの目的の道具だけを固定の引数で起動し、
 ## 値の算出と判定を持ち、段の間の値は CI_STATE のファイルで運ぶ（ADR-0702 決定3・24）。資格情報は ci-credentials が
 ## OIDC の token で role を1回だけ assume し、使い捨てのランナーの ~/.aws の profile に置く。後の段は AWS_* を外した
@@ -120,65 +120,15 @@ endef
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
-# $(1)=env $(2)=use case。state-backend の検証の中身（scripts/replica-probe-state-backend）の段。検証の入口の本体が、drift と destroy の
-# 間で呼ぶ。段の名前は、宣言（scripts/replica-test/expected/<use case>.json）の probes と同じ字面で、同じ順に書く。
-# usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> と、binary（scripts/replica-probe-<use case>）を足す。段の行と宣言の probes の
-# 一致は make replica-decl-check が見る（1行に段を1つだけ呼び、$$common に flag・"$$run" と "$$region"・make の変数・abspath・字面の語だけを続け、
-# 失敗を `|| true;` で受ける形のほかは読めない行にする）。binary が無ければ、検証の入口の本体はビルドで止まる。
-# 消した後の状態を見る段は、同じ形の CI_TEST_POST_PROBES_<use case> に置く。持たない usecase は define を置かない（make は定義の無い名前を
-# 空に展開する）。
-define CI_TEST_PROBES_state-backend
-$$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
-	$$pb e2e $$common -region "$$region" || true; \
-	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
-endef
-
-# $(1)=env $(2)=use case。audit-evidence の検証の中身（scripts/replica-probe-audit-evidence）の段。
-define CI_TEST_PROBES_audit-evidence
-$$pb retention $$common -region "$$region" || true; \
-	$$pb delivery $$common -region "$$region" || true; \
-	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
-endef
-
-# $(2)=use case。oob-plan と oob-restore は、複製を作った fixture を、driver の apply が置いた state と TF_DATA_DIR で plan し直す。
-define CI_TEST_PROBES_private-aws-access
-$$pb endpoints $$common -region "$$region" || true; \
-	$$pb policy $$common -region "$$region" || true; \
-	$$pb alarm $$common -region "$$region" || true; \
-	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true; \
-	$$pb oob-inject $$common -region "$$region" || true; \
-	$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
-	$$pb oob-restore $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
-	$$pb oob-verify $$common -region "$$region" || true;
-endef
-
-# $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
-# 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
-# 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
-# 本文は make replica-decl-check が字面ごと照らす。変えるときは scripts/replica-test の recipeBody も同じ字面に変える。この define の名前は、
-# 定義の1行と入口の呼び出しのほかに書かない（本文の外では、コメントを含め、`$(call CI_TEST,` のほかの形で書くと、同じ検査が落とす）。
-# 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
+# $(1)=env $(2)=use case。段の順と引数は scripts/replica-run が宣言（CI_TEST_DECL）と検証の中身の段の登録から組み、検証の driver
+# （scripts/replica-test）と検証の中身（scripts/replica-probe-<use case>）を順に起動する。どの段が落ちても後片付けまで起動し、
+# verdict の終了コードで終える。段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
-@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
-	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))" -work "$(call CI_TEST_WORK,$(1),$(2))"); \
-	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
-	pb="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-probe-$(2)"; \
-	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
-	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \
-	role="-role-arn arn:aws:iam::$$CI_ACCOUNT_ID:role/$(TF_LOCAL_PROFILE)"; \
-	$$rt apply $$common -region "$$region" $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role || true; \
-	$$rt present $$common -region "$$region" || true; \
-	$$rt drift $$common -region "$$region" $$fixture $$role || true; \
-	$(call CI_TEST_PROBES_$(2),$(1),$(2)) \
-	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
-	$$rt empty-versions $$common -region "$$region" || true; \
-	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
-	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
-	$$rt residue $$common -region "$$region" || true; \
-	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))
+@$(call BUILD_SCRIPT_HOST,replica-run)
+@./$(SCRIPT_BIN)/replica-run -decl $(call CI_TEST_DECL,$(2)) -work "$(call CI_TEST_WORK,$(1),$(2))" -bin $(abspath $(SCRIPT_BIN)) -region "$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)"))" -resident $(TF_LOCAL_PROJECT) -profile $(TF_LOCAL_PROFILE)
 endef
 
 # 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。

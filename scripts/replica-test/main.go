@@ -1,7 +1,7 @@
 // Package main は、実環境テスト（ADR-0401 決定14・16）の複製を、検証の fixture から作り、調べ、消し、残存を期待残存の
 // 宣言と照らす検証の driver（ADR-0702 決定1・26）。1回の起動は1つの目的を持ち、terraform か aws のどちらか一方だけを
-// 起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、前の目的が失敗しても後片付けの目的（destroy・
-// empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
+// 起動する（ADR-0702 決定24）。目的の間の順序は検証の入口（scripts/replica-run）が持ち、前の目的が失敗しても後片付けの目的
+// （destroy・empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
 //
 //	replica-test project -decl <宣言> -work <作業> [-run-id <run の ID>] [-run-attempt <run の試行>]
 //	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> [-role-arn <検証の role>]
@@ -31,7 +31,7 @@
 // 決定26・27）。この driver の書き込みは版を消す段（empty-versions）だけで、対象は記録の Bucket、記録が無ければ名前が
 // `<run>-` で始まる Bucket とする。出力は公開の面（run のログ）へ出るので、資源の名前・鍵 ID・ARN・run の値と、terraform と aws の出力を
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。project だけは、
-// make が受け取る値として複製の project を出す。終了コードは、0 が期待どおり、1 が期待と違う（余剰・欠け・拒まれる
+// 検証の入口が受け取る値として複製の project を出す。終了コードは、0 が期待どおり、1 が期待と違う（余剰・欠け・拒まれる
 // べき要求が通った・差分がある・destroy が期待と違う理由で止まった）、2 が判定できない（引数の誤り、記録が無い、
 // terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。project と verdict のほかの入口は、-work を
 // 読めたら終了コードを作業ディレクトリの results/<段>（destroy は destroy-<-expect>）へ書く。verdict はすべての段の
