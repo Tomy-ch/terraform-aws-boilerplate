@@ -34,7 +34,7 @@ func isPullRequestSuffix(suffix string) bool {
 // isUsecaseSuffix は、root ではなく use case を対象とする種別（検証の入口）の role の environment の接尾辞かを返します。
 func isUsecaseSuffix(suffix string) bool {
 	return slices.ContainsFunc(cientry.Kinds(), func(k cientry.Kind) bool {
-		return k.Usecase() && suffix == "-"+k.UsecaseRole
+		return k.Usecase() && slices.Contains(k.Roles(), strings.TrimPrefix(suffix, "-")) && strings.HasPrefix(suffix, "-")
 	})
 }
 
