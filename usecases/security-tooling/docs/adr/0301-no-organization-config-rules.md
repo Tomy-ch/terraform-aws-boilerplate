@@ -62,7 +62,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ### 案S: 種類 B から選んだ少数を、組織のルールで配る
 
-独立に検出したい規則を選び、当たる managed のルールか、custom のルールで、既定で有効な 17 リージョンに配る。配る先では Config の記録が有効であることが要るので、recorder の無い sandbox を除く。委任管理者から管理アカウントへ配るには、要る service-linked role が管理アカウントに無ければ、人が作る。委任の登録、信頼アクセス、security の CI の role の権限、SCP の文が要る。custom のルールは、加えて Guard の規則とそのテストが要る。Provider の文書は、組織の managed のルールを管理アカウントで作ると書き、AWS の API リファレンスは委任管理者を認める（食い違い。解いていない）。
+独立に検出したい規則を選び、当たる managed のルールか、custom のルールで、使うリージョン（repository-wide/ADR-0209 決定8）に配る。配る先では Config の記録が有効であることが要るので、recorder の無い sandbox を除く。委任管理者から管理アカウントへ配るには、要る service-linked role が管理アカウントに無ければ、人が作る。委任の登録、信頼アクセス、security の CI の role の権限、SCP の文が要る。custom のルールは、加えて Guard の規則とそのテストが要る。Provider の文書は、組織の managed のルールを管理アカウントで作ると書き、AWS の API リファレンスは委任管理者を認める（食い違い。解いていない）。
 
 ### 案P: sample の conformance pack を配る
 
