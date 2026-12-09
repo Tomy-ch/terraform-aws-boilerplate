@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -89,6 +90,23 @@ func calledRegionsOf(f *fakeAWS, operation string) []string {
 	}
 
 	return out
+}
+
+// markedReader は、最初に読まれた時点の f の呼び出しの数を at に記録する入力。
+type markedReader struct {
+	f  *fakeAWS
+	r  io.Reader
+	at int
+}
+
+func (m *markedReader) Read(p []byte) (int, error) {
+	if m.at < 0 {
+		m.f.mu.Lock()
+		m.at = len(m.f.calls)
+		m.f.mu.Unlock()
+	}
+
+	return m.r.Read(p)
 }
 
 // threeRegionsTF は、使うリージョンのほかに eu-west-1・eu-west-2・eu-west-3 を持つ fixture。
@@ -383,16 +401,24 @@ func Test_disableRetiredRegions(t *testing.T) {
 		assert.Contains(t, out, "finding が 1 件あるので消しません")
 	})
 
-	// 読み直しは確認の入力の後で、消すのはその後。
+	// 読み直しは確認の入力の後で、消すのはその後。入力を読んだ時点の AWS の呼び出しの数を記録して、順を比べる。
 	t.Run("finding の読み直しは確認の入力の後で、消すのはその後", func(t *testing.T) {
 		t.Parallel()
 
 		f := retiredWorld(t, `{}`, nil)
-		term, _ := tty("tabp\n")
-		require.NoError(t, disableRetiredRegions(retiredOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term))
+		in := &markedReader{f: f, r: strings.NewReader("tabp\n"), at: -1}
+
+		var out bytes.Buffer
+
+		require.NoError(t, disableRetiredRegions(retiredOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), newTerminal(in, &out, true)))
+		require.GreaterOrEqual(t, in.at, 0)
 
 		var order []string
-		for _, c := range f.calls {
+		for i, c := range f.calls {
+			if i == in.at {
+				order = append(order, "confirm")
+			}
+
 			switch strings.Join(stripCommon(c), " ") {
 			case retiredStats, deleteRetiredDet:
 				order = append(order, strings.Join(stripCommon(c), " "))
@@ -400,7 +426,7 @@ func Test_disableRetiredRegions(t *testing.T) {
 		}
 
 		// 確認の前に1回、確認の後の読み直しに1回、消して、止めた後の読み直しでは detector が無いので読まない。
-		assert.Equal(t, []string{retiredStats, retiredStats, deleteRetiredDet}, order)
+		assert.Equal(t, []string{retiredStats, "confirm", retiredStats, deleteRetiredDet}, order)
 	})
 
 	t.Run("hub の無効化を、そのリージョンへ打ち、後のリージョンの残りも読み直す", func(t *testing.T) {
@@ -416,6 +442,7 @@ func Test_disableRetiredRegions(t *testing.T) {
 		err := disableRetiredRegions(threeRegionOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term)
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, []string{"eu-west-1", "eu-west-2", "eu-west-3"}, calledRegionsOf(f, disableRetiredHub))
+		assert.Equal(t, []string{"eu-west-1", "eu-west-2", "eu-west-3", "eu-west-1", "eu-west-2", "eu-west-3"}, calledRegionsOf(f, describeRetiredHub))
 		assert.Contains(t, out.String(), "✅ 止めた後: eu-west-1: GuardDuty の detector も Security Hub も無い")
 		assert.Contains(t, out.String(), "❌ 止めた後: eu-west-2: Security Hub が有効")
 		assert.Contains(t, out.String(), "❌ 止めた後: eu-west-3: Security Hub が有効")
