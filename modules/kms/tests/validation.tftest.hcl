@@ -1331,6 +1331,95 @@ run "users_rejects_duplicate_config" {
   expect_failures = [var.users]
 }
 
+run "users_accepts_guardduty_only" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/0123456789abcdef0123456789abcdef"] } }
+  }
+}
+
+run "users_rejects_guardduty_wildcard_detector" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/*"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_guardduty_wildcard_region" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:*:111111111111:detector/aaaa"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_guardduty_non_detector_arn" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa/filter/x"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_guardduty_account_id" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["111111111111"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_300_character_detector_id" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/${join("", [for i in range(300) : "a"])}"] } }
+  }
+}
+
+run "users_rejects_301_character_detector_id" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/${join("", [for i in range(301) : "a"])}"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_guardduty" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = [
+      "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+      "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+    ] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_other_partition_guardduty" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws-cn:guardduty:cn-north-1:111111111111:detector/aaaa"] } }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
 run "users_accepts_three_character_trail_name" {
   command = plan
 

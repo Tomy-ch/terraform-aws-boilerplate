@@ -23,6 +23,7 @@ customer managed key と、その Key Policy・alias を持つ一般 module（AD
 | `users.services.sns` | 鍵で暗号化する SNS の Topic の名前（`topic`）と、その Topic へ publish する同じアカウントの AWS のサービス（`publishers`。`budgets`・`cloudwatch`・`costalerts`・`events` から1つ以上）。同じ Topic を2回は受けない。`modules/sns` の `name`・`publishers` と同じ値を渡す |
 | `users.services.cloudtrail` | 鍵で暗号化して配信する CloudTrail の trail の ARN。`*`・`?` を受けない。鍵と同じ partition だけを受け、鍵の外のアカウントの trail（組織の trail）も受ける |
 | `users.services.config` | 鍵で暗号化して配信する AWS Config のアカウントの12桁の ID。鍵の外のアカウントも受ける |
+| `users.services.guardduty` | 鍵で暗号化して finding を S3 へ export する GuardDuty の detector の ARN（`arn:<partition>:guardduty:<region>:<account>:detector/<ID>`。ID は英数字の 1-300 文字）。`*`・`?` を受けない。鍵と同じ partition だけを受け、鍵の外のアカウントと鍵の外の region の detector も受ける。同じ detector を2回は受けない |
 | `users.services.sqs` | 鍵で暗号化する SQS の標準の queue の名前（`queue`）と、その queue へ書く同じアカウントの AWS のサービス（`senders`。`events` の1つ）。`rules` は、その queue を dead-letter queue に持つ default の event bus の rule の名前で、既定は空。渡すと、rule と queue の ARN を要求元に名指す文（`SqsSenderEventsBySource`）を足す。同じ queue を2回は受けない。FIFO の queue は受けない |
 | `users.permission_sets` | 鍵のアカウントの IAM Identity Center の permission set の role に、S3 の object の復号（`object_prefixes`）と、SQS を経た復号（`sqs = true`）だけを許す入力。`object_prefixes` を1件以上渡すか、`sqs` を `true` にする（両方でもよい）。`name` は permission set の名前（英数字と `+=,.@_-` の 1-32 文字）、`identity_center_region` は IAM Identity Center の region、`object_prefixes` は接頭辞（既定は空。形と Bucket の所有の判定は `users.roles[*].object_prefixes` と同じ）、`sqs` は既定が `false`。module は role の ARN を列挙せず、名前の pattern（`arn:<partition>:iam::<account>:role/aws-reserved/sso.amazonaws.com/<identity_center_region>/AWSReservedSSO_<name>_*`。`identity_center_region` が `us-east-1` のとき `<identity_center_region>/` を置かない）を組む。role の名前の接尾辞は割当の作り直しで変わる（IAM Identity Center User Guide「Referencing permission sets in resource policies」）。同じ名前を2回は受けない |
 | `describe_key_accounts` | 鍵の外のアカウントの12桁の ID。既定は空。各アカウントの root に、alias（`alias/<name>`）を指した `kms:DescribeKey` だけを許す。相手のアカウントが alias の ARN から鍵の ARN を引くための入力で、暗号操作を許さない。鍵のアカウント自身は受けない（plan で落ちる） |
@@ -65,6 +66,7 @@ customer managed key と、その Key Policy・alias を持つ一般 module（AD
 | `CloudTrailEncrypt` | `cloudtrail.amazonaws.com` | `kms:GenerateDataKey*` | `StringEquals` の `aws:SourceArn` と `kms:EncryptionContext:aws:cloudtrail:arn` に `users.services.cloudtrail` の ARN |
 | `CloudTrailDescribeKey` | `cloudtrail.amazonaws.com` | `kms:DescribeKey` | `StringEquals aws:SourceArn` に `users.services.cloudtrail` の ARN |
 | `ConfigService` | `config.amazonaws.com` | `kms:Decrypt`・`kms:GenerateDataKey` | `StringEquals aws:SourceAccount` に `users.services.config` のアカウント |
+| `GuardDutyEncrypt` | `guardduty.amazonaws.com` | `kms:GenerateDataKey` | `StringEquals` の `aws:SourceArn` に `users.services.guardduty` の ARN、`aws:SourceAccount` にその ARN のアカウント（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例の形） |
 | `CrossAccountDescribeKey` | `describe_key_accounts` の各アカウントの root（`arn:<partition>:iam::<account>:root`。昇順の配列） | `kms:DescribeKey` | `StringEquals kms:RequestAlias` に `alias/<name>` |
 
 `via` の語彙と、それぞれが許す Action:
@@ -84,7 +86,7 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
 
 ## まだ持たないもの
 
-持つのは、`users.roles[*].via = "s3"`（`state-backend` の state の鍵）・`users.roles[*].via = "sns"`・`users.roles[*].via = "ecr"`（`image-registry` の repository の鍵）・`users.roles[*].via = "logs"`（`security-tooling` の Log Group の鍵）・`users.roles[*].via = "s3-replication"`（`audit-evidence` の証跡の鍵）・`users.services.logs`（CloudWatch Logs）・`users.services.sns`（SNS の Topic）・`users.services.sqs`（SQS の queue）・`users.services.cloudtrail`・`users.services.config`（`audit-evidence` の証跡の鍵）である。`users.services.logs` は `network-foundation` と `audit-evidence` が、`via = "sns"` と `users.services.sns` は `ops-notification` が、`via = "ecr"` は `image-registry` が、`via = "logs"` は `security-tooling` が、`via = "s3-replication"` は `audit-evidence`（Config の受けの Bucket から保管庫への複製の role）が渡す。ほかは、それを使う消費者が着手するときに、同じ形（`via` の値か `users.services` の項と、その文）で足す。
+持つのは、`users.roles[*].via = "s3"`（`state-backend` の state の鍵）・`users.roles[*].via = "sns"`・`users.roles[*].via = "ecr"`（`image-registry` の repository の鍵）・`users.roles[*].via = "logs"`（`security-tooling` の Log Group の鍵）・`users.roles[*].via = "s3-replication"`（`audit-evidence` の証跡の鍵）・`users.services.logs`（CloudWatch Logs）・`users.services.sns`（SNS の Topic）・`users.services.sqs`（SQS の queue）・`users.services.cloudtrail`・`users.services.config`・`users.services.guardduty`（`audit-evidence` の証跡の鍵）である。`users.services.logs` は `network-foundation` と `audit-evidence` が、`via = "sns"` と `users.services.sns` は `ops-notification` が、`via = "ecr"` は `image-registry` が、`via = "logs"` は `security-tooling` が、`via = "s3-replication"` は `audit-evidence`（Config の受けの Bucket から保管庫への複製の role）が渡す。ほかは、それを使う消費者が着手するときに、同じ形（`via` の値か `users.services` の項と、その文）で足す。
 
 | 足すもの | 足す消費者 |
 | --- | --- |

@@ -41,6 +41,7 @@ locals {
   log_groups          = sort(distinct(var.users.services.logs))
   trails              = sort(distinct(var.users.services.cloudtrail))
   config              = sort(distinct(var.users.services.config))
+  detectors           = sort(distinct(var.users.services.guardduty))
   describers          = sort(tolist(var.describe_key_accounts))
   # permission set の role の ARN の接尾辞は割当の作り直しで変わるので、名前の pattern で名指す。identity source が us-east-1 のとき
   # path に region の段は無い（IAM Identity Center User Guide「Referencing permission sets in resource policies」）。
@@ -274,6 +275,18 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = { "aws:SourceAccount" = local.config } }
     }],
+    # 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Key Policy の例のまま。
+    length(local.detectors) == 0 ? [] : [{
+      Sid       = "GuardDutyEncrypt"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "kms:GenerateDataKey"
+      Resource  = "*"
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = sort(distinct([for a in local.detectors : split(":", a)[4]]))
+        "aws:SourceArn"     = local.detectors
+      } }
+    }],
     # 別のアカウントの鍵は key ARN か alias ARN でしか指せない（AWS KMS API Reference「DescribeKey」）。alias を介した呼び出しに限る。
     length(local.describers) == 0 ? [] : [{
       Sid       = "CrossAccountDescribeKey"
@@ -317,6 +330,11 @@ resource "aws_kms_key_policy" "this" {
     precondition {
       condition     = alltrue([for a in var.users.services.cloudtrail : startswith(a, "arn:${local.partition}:cloudtrail:")])
       error_message = "users.services.cloudtrail は、この鍵と同じ partition の trail にしてください。"
+    }
+
+    precondition {
+      condition     = alltrue([for a in var.users.services.guardduty : startswith(a, "arn:${local.partition}:guardduty:")])
+      error_message = "users.services.guardduty は、この鍵と同じ partition の detector にしてください。"
     }
 
     precondition {

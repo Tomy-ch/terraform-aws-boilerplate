@@ -645,6 +645,62 @@ run "config_service" {
   }
 }
 
+run "guardduty_service" {
+  command = plan
+
+  variables {
+    users = {
+      services = { guardduty = [
+        "arn:aws:guardduty:us-east-1:111111111111:detector/bbbb",
+        "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+      ] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "GuardDutyEncrypt"
+          Effect    = "Allow"
+          Principal = { Service = "guardduty.amazonaws.com" }
+          Action    = "kms:GenerateDataKey"
+          Resource  = "*"
+          Condition = { StringEquals = {
+            "aws:SourceAccount" = ["111111111111"]
+            "aws:SourceArn" = [
+              "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+              "arn:aws:guardduty:us-east-1:111111111111:detector/bbbb",
+            ]
+          } }
+        },
+      ]
+    }
+    error_message = "detector だけを渡したときの Key Policy が、管理の委任と GuardDuty の文になっていません。"
+  }
+}
+
+run "guardduty_after_config" {
+  command = plan
+
+  variables {
+    users = {
+      services = {
+        config    = ["222222222222"]
+        guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa"]
+      }
+    }
+    describe_key_accounts = ["222222222222"]
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "ConfigService", "GuardDutyEncrypt", "CrossAccountDescribeKey"]
+    error_message = "GuardDuty の文が、Config の文の後・DescribeKey の文の前に置かれていません。"
+  }
+}
+
 run "describe_key_accounts" {
   command = plan
 
@@ -707,7 +763,7 @@ run "describe_key_accounts_absent" {
   }
 }
 
-run "services_without_cloudtrail_and_config" {
+run "services_without_cloudtrail_config_and_guardduty" {
   command = plan
 
   variables {
@@ -717,8 +773,8 @@ run "services_without_cloudtrail_and_config" {
   }
 
   assert {
-    condition     = length([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if contains(["CloudTrailEncrypt", "CloudTrailDescribeKey", "ConfigService"], s.Sid)]) == 0
-    error_message = "trail と Config を渡さないのに、その文が出ています。"
+    condition     = length([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if contains(["CloudTrailEncrypt", "CloudTrailDescribeKey", "ConfigService", "GuardDutyEncrypt"], s.Sid)]) == 0
+    error_message = "trail と Config と detector を渡さないのに、その文が出ています。"
   }
 }
 
