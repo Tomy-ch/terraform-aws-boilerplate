@@ -21,7 +21,7 @@
   Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
 - registry のスキャンの設定（image-registry/ADR-0301 決定1）—— `aws_ecr_registry_scanning_configuration` を置くユースケースが無い。
   `account-baseline` に足す変更が配線する
-- Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— state-backend の複製のテストは
+- Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— 実環境テストの複製のテストは、どのユースケースのものも
   `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。

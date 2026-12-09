@@ -62,14 +62,16 @@ ECR の文書が、設定の手順として示す形である。VPC の中の主
 
 - endpoint ごとの文の集合は、Unit Test が完全一致で固定する。
 - reference の構成で、どの Allow の文も決定3 か決定4 の形であること、`Principal` が `"*"` であること、endpoint が通す Action の集合が宣言と一致することは、Policy（`PLAN-PAA-01`・`02`・`03`・`07`）が見る。条件の値は、宣言したアカウントの ID と照らす。Action の wildcard は `PLAN-IAM-01` が見る。`principal_only_actions` に、どの文も使わない Action が残っていないことは `PLAN-PAA-00` が見る。
-- **決定3 の条件の下で、機能の操作が実際に通ることは保証しない。** とくに、資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。実環境テストが確かめるまで、このユースケースは experimental である（private-aws-access/ADR-0001 決定6）。
-- 暗号化した secret の読み取りが、KMS の endpoint なしで通ることは保証しない。同じく実環境テストが確かめる。
+- 作成された endpoint に格納された policy が、決定2〜4 の文ちょうど1つであることは、sandbox の実環境テスト（`scripts/replica-probe-private-aws-access` の `policy` の段）が読み戻して見る。見るのは格納された文で、その文の下で要求が通るか拒まれるかは見ない。
+- **決定3 の条件の下で、機能の操作が実際に通ることは保証しない。** とくに、資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。VPC の中のクライアントからの実環境の確かめ（private-aws-access/ADR-0001 決定6 の2つ目の条件）が済むまで、このユースケースは experimental である。sandbox の実環境テストは、これを見ない。
+- 暗号化した secret の読み取りが、KMS の endpoint なしで通ることは保証しない。同じく、VPC の中のクライアントからの実環境の確かめが見る。
 
 ## 検証方法
 
 - `internal/interface-endpoints/tests/policy.tftest.hcl`、`internal/gateway-endpoint/tests/policy.tftest.hcl`。
 - `conftest/plan/private_aws_access.rego` と `conftest/plan/iam_action_wildcard.rego`。
-- 実環境テスト（VPC の中のクライアントからの、許可した操作の成功と、語彙の外の操作の拒否）。
+- sandbox の実環境テスト（`scripts/replica-probe-private-aws-access` の `policy` の段。格納された endpoint policy の読み戻し）。
+- VPC の中のクライアントからの、許可した操作の成功と、語彙の外の操作の拒否の確かめは、まだ無い。VPC に workload を置く最初の消費者のユースケースを足す変更で取る。語彙の外の操作をどの主体で打つかは、その変更で決める。
 
 ## 影響
 
