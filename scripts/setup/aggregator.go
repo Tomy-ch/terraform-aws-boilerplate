@@ -67,14 +67,15 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	ab := o
 	ab.usecase = path.Join(o.usecase, accountBaselineFromSectool)
 
-	owners := map[string]string{}
+	// 対応表の key は、宣言に無い文字列でも在りうるので、error に出さない。
+	owned := map[string]bool{}
 
-	for _, env := range slices.Sorted(maps.Keys(ids)) {
-		if other, dup := owners[ids[env]]; dup {
-			return nil, nil, xerrors.Wrap(errAWSResponse, "アカウントの ID の対応表で、"+other+" と "+env+" が同じアカウントに解けます")
+	for _, id := range ids {
+		if owned[id] {
+			return nil, nil, xerrors.Wrap(errAWSResponse, "アカウントの ID の対応表で、2つの env が同じアカウントに解けます")
 		}
 
-		owners[ids[env]] = env
+		owned[id] = true
 	}
 
 	variables, err := parseFile(ab.readFile, path.Join(ab.usecase, abVariablesFile))
