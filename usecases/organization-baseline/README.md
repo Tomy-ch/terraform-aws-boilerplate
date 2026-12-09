@@ -213,7 +213,7 @@ unsupported:
 | Security Hub S3.9・S3.11・S3.7・S3.15・S3.20: account status report の Bucket のサーバーアクセスログ・イベント通知・リージョン間の複製・Object Lock・MFA delete | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定6 |
 | AWS KMS Developer Guide「Default key policy」: account status report の鍵の Key Policy のアカウントへの委任 | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3・6 |
 | aws-samples の SCP の例「Deny access to AWS based on the requested AWS Region」: 条件に `Null aws:AssumedRoot = true` を足し、`sts:AssumeRoot` の特権のセッションを外す | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定12 |
-| repository-wide/ADR-0209 決定1: Inspector の Lambda code scanning を、集合のリージョンのうち提供の在るものだけに書く | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) の「公式推奨からの逸脱」。AWS SRA から外れる分は [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) |
+| repository-wide/ADR-0209 決定1: Inspector の Lambda code scanning を、使うリージョンのうち提供の在るものだけに書く | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) の「公式推奨からの逸脱」。AWS SRA から外れる分は [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) |
 
 ## 版
 
