@@ -46,6 +46,11 @@ run "workload_account" {
   }
 
   assert {
+    condition     = length(module.config_recorder) == 1 && sort(keys(module.config_recorder[0].recorders)) == tolist(["ap-northeast-1", "us-east-1"])
+    error_message = "Config の recorder が、使うリージョン（provider のリージョンと us-east-1）のちょうど2つに置かれていません。"
+  }
+
+  assert {
     condition     = module.config_recorder[0].delivery[0].bucket_name == var.config_delivery.bucket_name && module.config_recorder[0].delivery[0].kms_key_arn == var.config_delivery.kms_key_arn
     error_message = "config_delivery が Config の配信先に渡っていません。"
   }
@@ -180,3 +185,23 @@ run "sandbox_project_at_the_alias_limit" {
 
 # 43文字の project が落ちることは、子の precondition を usecase の run から expect_failures で名指せないので、
 # internal/account-controls の alias_too_long が64文字の alias で見る。
+
+# 使うリージョンは provider のリージョンから組む。東京の外の home でも、recorder は home と us-east-1 にだけ置く。
+run "recorder_follows_provider_region" {
+  command = plan
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "eu-west-1" }
+  }
+
+  override_data {
+    target = module.config_recorder[0].data.aws_region.home
+    values = { region = "eu-west-1" }
+  }
+
+  assert {
+    condition     = jsonencode(module.config_recorder[0].recorders) == jsonencode({ "eu-west-1" = true, "us-east-1" = false })
+    error_message = "provider のリージョンが eu-west-1 のとき、Config の recorder が eu-west-1 と us-east-1 だけに置かれ、グローバルな記録が eu-west-1 に無ければなりません。"
+  }
+}

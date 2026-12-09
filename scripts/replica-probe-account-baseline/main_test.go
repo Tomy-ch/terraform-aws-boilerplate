@@ -92,22 +92,28 @@ func Test_readTarget(t *testing.T) {
 		assert.Equal(t, testTarget(), got)
 	})
 
-	t.Run("home だけの集合を読む", func(t *testing.T) {
+	t.Run("home が us-east-1 なら、us-east-1 だけの集合を読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := readTarget(withRegions(home))
+		rec := withRegions(other)
+		rec.Region = other
+		rec.Outputs["kms_key_arn"] = "arn:aws:kms:" + other + ":" + account + ":key/" + keyID
+
+		got, err := readTarget(rec)
 		require.NoError(t, err)
-		assert.Equal(t, []string{home}, got.regions)
+		assert.Equal(t, []string{other}, got.regions)
 	})
 
 	for name, v := range map[string]string{
-		"region の集合が無い":    "",
-		"辞書順でない":           other + " " + home,
-		"region が重なる":      home + " " + home,
-		"home を含まない":       other,
-		"region の形でない語を含む": home + " nowhere",
-		"空白だけ":             "  ",
-		"home の大文字の綴りを含む":  "AP-NORTHEAST-1 " + home,
+		"region の集合が無い":            "",
+		"home だけで us-east-1 を含まない": home,
+		"使うリージョンの外を含む":             home + " " + other + " us-west-2",
+		"辞書順でない":                   other + " " + home,
+		"region が重なる":              home + " " + home,
+		"home を含まない":               other,
+		"region の形でない語を含む":         home + " nowhere",
+		"空白だけ":                     "  ",
+		"home の大文字の綴りを含む":          "AP-NORTHEAST-1 " + home,
 	} {
 		t.Run(name+"なら、読めない記録にする", func(t *testing.T) {
 			t.Parallel()
@@ -141,6 +147,19 @@ func Test_readTarget(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrRecord)
 		})
 	}
+}
+
+func Test_usedRegions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("home と us-east-1 を辞書順に、home が us-east-1 なら1つだけを返す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{home, other}, usedRegions(home))
+		assert.Equal(t, []string{"eu-west-1", "us-east-1"}, usedRegions("eu-west-1"))
+		assert.Equal(t, []string{"us-east-1", "us-west-2"}, usedRegions("us-west-2"))
+		assert.Equal(t, []string{"us-east-1"}, usedRegions("us-east-1"))
+	})
 }
 
 func Test_target_slrARN(t *testing.T) {
