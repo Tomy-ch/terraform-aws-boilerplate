@@ -218,6 +218,8 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-state-write/workloads"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/sandbox"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/security"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/workloads"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/security"]
