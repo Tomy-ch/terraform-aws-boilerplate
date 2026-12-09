@@ -31,7 +31,6 @@ writes_denial := {
 	"Effect": "Deny",
 	"Principal": {"AWS": "arn:aws:iam::123456789012:root"},
 	"Action": ["ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"],
-	"Resource": "*",
 	"Condition": {"ArnNotEquals": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/tabp-dev-ecr-publish-api"}},
 }
 
@@ -39,7 +38,6 @@ deletion_denial := {
 	"Effect": "Deny",
 	"Principal": {"AWS": "arn:aws:iam::123456789012:root"},
 	"Action": "ecr:BatchDeleteImage",
-	"Resource": "*",
 }
 
 repository_policy(statements) := rc(sprintf("%s.aws_ecr_repository_policy.this", [prefix]), "aws_ecr_repository_policy", {"repository": "tabp-dev/api", "policy": json.marshal({"Statement": statements})})
@@ -88,7 +86,7 @@ test_violation_force_delete if {
 }
 
 test_violation_allow_statement if {
-	allow := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::210987654321:root"}, "Action": "ecr:BatchGetImage", "Resource": "*"}
+	allow := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::210987654321:root"}, "Action": "ecr:BatchGetImage"}
 	fixture.has("[PLAN-ECR-07]", p.deny) with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, allow])))
 }
 
@@ -148,21 +146,17 @@ test_violation_archive_action if {
 	fixture.has("[PLAN-ECR-05]", p.deny) with input as registry(replace(1, lifecycle(lifecycle_doc([r]))))
 }
 
-# ECR は、Resource に ARN を持つ repository policy を受けない。対象の絞りは、文が付く repository が持つ。
+# ECR は、Resource を持つ repository policy を、"*" でも受けない。対象の絞りは、文が付く repository が持つ。
 test_violation_write_deny_resource_shapes if {
 	every patch in [
 		{"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"},
 		{"Resource": ["*"]},
+		{"Resource": "*"},
 		{"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"},
 	] {
 		s := object.union(writes_denial, patch)
 		fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
 	}
-}
-
-test_violation_write_deny_without_resource if {
-	s := object.remove(writes_denial, ["Resource"])
-	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
 }
 
 # push の role の ARN は、Principal の account root と同じ partition とアカウントで組む。
@@ -193,7 +187,7 @@ test_violation_delete_deny_resource_shapes if {
 	every s in [
 		object.union(deletion_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"}),
 		object.union(deletion_denial, {"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"}),
-		object.remove(deletion_denial, ["Resource"]),
+		object.union(deletion_denial, {"Resource": "*"}),
 		object.union(deletion_denial, {"Principal": "*"}),
 		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::123456789012:role/example"}}),
 		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::210987654321:root"}}),
