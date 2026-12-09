@@ -250,19 +250,29 @@ denies(s, action) if {
 
 star_resource(s) if lib.as_array(object.get(s, "Resource", null)) == ["*"]
 
-# NotAction を使えるのは、Resource "*" の Deny だけ。拒む範囲は denies が読む。
+# NotAction を使えるのは、文の形のすべてを専用の規則が閉じる policy（PLAN-ORG-15）の、Action と NotResource を持たない
+# Resource "*" の Deny だけ。ほかの policy の規則は Action だけを読むので、NotAction の文を足すと拒む範囲が黙って広がる。
+not_action_policies := {"deny-unused-regions"}
+
 deny contains msg if {
 	some key in (scp_keys | rcp_keys)
 	some s in statements(key)
-	object.get(s, "NotAction", null) != null
-	not notaction_allowed(s)
-	msg := sprintf("[PLAN-ORG-04] policy %s の文 %v が NotAction を使っています。NotAction を使えるのは Resource \"*\" の Deny だけです", [key, object.get(s, "Sid", "")])
+	"NotAction" in object.keys(s)
+	not notaction_allowed(key, s)
+	msg := sprintf("[PLAN-ORG-04] policy %s の文 %v が NotAction を使っています。NotAction を使えるのは %v の、Action と NotResource を持たない Resource \"*\" の Deny で、空でない文字列の並びだけです", [key, object.get(s, "Sid", ""), not_action_policies])
 }
 
-notaction_allowed(s) if {
+notaction_allowed(key, s) if {
+	key in not_action_policies
 	s.Effect == "Deny"
 	star_resource(s)
-	object.get(s, "Action", null) == null
+	not "Action" in object.keys(s)
+	not "NotResource" in object.keys(s)
+	is_array(s.NotAction)
+	count(s.NotAction) > 0
+	every a in s.NotAction {
+		is_string(a)
+	}
 }
 
 spares_root_session(s) if s.Condition.Null["aws:AssumedRoot"] == "true"
@@ -1225,6 +1235,31 @@ deny contains msg if {
 	some s in statements("deny-unused-regions")
 	not unused_regions_exceptions(s)
 	msg := "[PLAN-ORG-15] deny-unused-regions の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role のちょうど12ではありません"
+}
+
+unused_regions_exception_projects contains m[1] if {
+	some s in statements("deny-unused-regions")
+	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
+	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
+}
+
+# 例外の role の project は、plan の policy の名前（<project>-deny-unused-regions）から読んだ project と一致させる。
+unused_regions_named_project := trim_suffix(name, "-deny-unused-regions") if {
+	name := after(policy_addresses["deny-unused-regions"]).name
+	is_string(name)
+	endswith(name, "-deny-unused-regions")
+}
+
+deny contains msg if {
+	content("deny-unused-regions")
+	not unused_regions_named_project
+	msg := "[PLAN-ORG-15] deny-unused-regions の名前が plan で決まらないか、<project>-deny-unused-regions の形ではありません"
+}
+
+deny contains msg if {
+	some project in unused_regions_exception_projects
+	project != unused_regions_named_project
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外の role の project %s が、policy の名前の project %s と違います", [project, unused_regions_named_project])
 }
 
 unused_regions_exceptions(s) if {

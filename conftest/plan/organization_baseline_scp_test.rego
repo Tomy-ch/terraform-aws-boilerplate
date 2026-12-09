@@ -461,24 +461,47 @@ test_violation_not_action_outside_star_deny if {
 		"Action と並べる Deny": {"Sid": "X", "Effect": "Deny", "Action": ["s3:*"], "NotAction": ["iam:Get*"], "Resource": "*"},
 	}
 	every _, st in statements {
-		fixture.has("[PLAN-ORG-04] policy deny-guardduty-stop の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-guardduty-stop", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+		fixture.has("[PLAN-ORG-04] policy deny-unused-regions の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-unused-regions", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 	}
 }
 
-test_pass_not_action_star_deny_is_not_04 if {
-	docs := with_doc("deny-guardduty-stop", {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "s3:*", "sqs:*"], "Resource": "*"})
-	not fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+# NotAction の形の退化（null の Action・NotResource の併記・空の並び・文字列でない要素）も落とす。
+test_violation_not_action_degenerate_shape if {
+	statements := {
+		"Action が null": {"Sid": "X", "Effect": "Deny", "Action": null, "NotAction": ["iam:*"], "Resource": "*"},
+		"NotResource の併記": {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*"], "Resource": "*", "NotResource": "arn:aws:s3:::x"},
+		"空の NotAction": {"Sid": "X", "Effect": "Deny", "NotAction": [], "Resource": "*"},
+		"文字列の NotAction": {"Sid": "X", "Effect": "Deny", "NotAction": "iam:*", "Resource": "*"},
+		"文字列でない要素": {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", 1], "Resource": "*"},
+	}
+	every _, st in statements {
+		fixture.has("[PLAN-ORG-04] policy deny-unused-regions の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-unused-regions", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
 }
 
-# NotAction の Deny は、一覧に当たらない回復の Action を root のセッションに拒む。
+# 形を専用の規則が閉じない policy は、元の文を残して NotAction の文を足しても落とす（拒む範囲が黙って広がる）。
+test_violation_not_action_added_to_other_policy if {
+	extra := {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "s3:*", "sqs:*"], "Resource": "*"}
+	cases := {"deny-guardduty-stop", "deny-detection-stop", "deny-enable-region", "data-perimeter-org-principals"}
+	every key in cases {
+		docs := object.union(valid_docs, {key: {"Type": valid_docs[key].Type, "Statement": array.concat(valid_docs[key].Statement, [extra])}})
+		fixture.has(sprintf("[PLAN-ORG-04] policy %s の文 X が NotAction を使っています", [key]), p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
+}
+
+test_pass_unused_regions_not_action_is_not_04 if {
+	not fixture.has("[PLAN-ORG-04]", p.deny) with input as valid with data.policy_plan as {"organization_baseline": decl}
+}
+
+# NotAction の Deny は、一覧に当たらない回復の Action を root のセッションに拒む（root のセッションを外す条件が無ければ）。
 test_violation_not_action_denies_root_task_action if {
-	docs := with_doc("deny-guardduty-stop", {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "sqs:*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop が、sts:AssumeRoot の回復の Action s3:", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	docs := unused_with([{"op": "remove", "path": "/Condition/Null"}])
+	fixture.has("[PLAN-ORG-04] SCP deny-unused-regions が、sts:AssumeRoot の回復の Action s3:", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
-test_violation_rcp_not_action_denies_web_identity if {
-	st := {"Sid": "Org", "Effect": "Deny", "Principal": "*", "NotAction": ["s3:*"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}
-	fixture.has("[PLAN-ORG-07] RCP data-perimeter-org-principals が sts:assumerolewithwebidentity を拒みます", p.deny) with input as plan_with(with_doc("data-perimeter-org-principals", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+test_pass_not_action_spares_listed_task_action if {
+	docs := unused_with([{"op": "remove", "path": "/Condition/Null"}, {"op": "replace", "path": "/NotAction", "value": ["s3:*", "sqs:*"]}])
+	not fixture.has("[PLAN-ORG-04] SCP deny-unused-regions が、sts:AssumeRoot", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
 unused_with(patch) := with_doc("deny-unused-regions", json.patch(unused_statement, patch))
@@ -507,6 +530,13 @@ test_violation_unused_regions_exceptions if {
 	every _, v in cases {
 		fixture.has("[PLAN-ORG-15] deny-unused-regions の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 	}
+}
+
+# 12個すべてを別の project に揃えても、policy の名前の project と違えば落とす。
+test_violation_unused_regions_exceptions_other_project if {
+	others := [replace(v, "role/tabp-", "role/other-") | some v in unused_exceptions]
+	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": others}])
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外の role の project other が、policy の名前の project tabp と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_unused_regions_two_statements if {
