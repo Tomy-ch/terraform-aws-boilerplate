@@ -59,17 +59,19 @@ scripts/ci-gate/                      @Tomy-ch
 
 # CI の plan・apply・lock の解除の経路（ADR-0602 決定13・14）。これを変える主体が、CI の role の資格情報がどこへ
 # 届くかと、terraform の全文が公開のログに出ないかと、何がいつ apply され、どの lock がいつ外されるかを決める。
-.makefiles/terraform/operation/ci.mk  @Tomy-ch
-scripts/tf-local/                     @Tomy-ch
-scripts/oidc-job-lint/                @Tomy-ch
-scripts/replica-test/                 @Tomy-ch
-scripts/replica-probe-state-backend/  @Tomy-ch
-scripts/replica-probe-audit-evidence/ @Tomy-ch
-scripts/replica-probe-account-baseline/ @Tomy-ch
-scripts/sandbox-cleanup/              @Tomy-ch
-scripts/lib/replica/                  @Tomy-ch
-scripts/lib/leftover/                 @Tomy-ch
-scripts/lib/publicdiag/               @Tomy-ch
+.makefiles/terraform/operation/ci.mk      @Tomy-ch
+scripts/tf-local/                         @Tomy-ch
+scripts/oidc-job-lint/                    @Tomy-ch
+scripts/replica-test/                     @Tomy-ch
+scripts/replica-probe-state-backend/      @Tomy-ch
+scripts/replica-probe-audit-evidence/     @Tomy-ch
+scripts/replica-probe-account-baseline/   @Tomy-ch
+scripts/replica-probe-private-aws-access/ @Tomy-ch
+scripts/replica-probe-image-registry/     @Tomy-ch
+scripts/sandbox-cleanup/                  @Tomy-ch
+scripts/lib/replica/                      @Tomy-ch
+scripts/lib/leftover/                     @Tomy-ch
+scripts/lib/publicdiag/                   @Tomy-ch
 # 出所の検査と判定の job が run: の閉じた集合の外に置ける download の step の正本と、その比べ方。書き換えると、閉じた集合の
 # 外の run: を正本として通せる。
 .github/actions/go-modules/           @Tomy-ch

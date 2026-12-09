@@ -1,0 +1,36 @@
+{
+  "usecase": "image-registry",
+  "name_prefix": "itir",
+  "project_max_length": 16,
+  "fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],
+  "kinds": {
+    "ecr-repository": {
+      "names": [
+        { "name": "sandbox/api", "output": "api_repository_name" },
+        { "name": "sandbox/worker", "output": "worker_repository_name" }
+      ],
+      "delete": "none"
+    },
+    "kms-key": {
+      "keys": [{ "arn_output": "kms_key_arn", "id_output": "kms_key_id" }],
+      "delete": "none"
+    },
+    "kms-alias": {
+      "names": [{ "name": "sandbox-ecr", "output": "kms_alias_name" }],
+      "delete": "none"
+    },
+    "iam-role": {
+      "names": [
+        { "name": "sandbox-ecr-publish-api", "output": "api_publisher_role_name" },
+        { "name": "sandbox-ecr-publish-worker", "output": "worker_publisher_role_name" }
+      ],
+      "delete": "none"
+    }
+  },
+  "residue": [
+    { "kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24 }
+  ],
+  "probes": ["grants", "settings", "policy-deny", "deny"],
+  "post_probes": ["grants-retired"],
+  "destroy": ["clean"]
+}
