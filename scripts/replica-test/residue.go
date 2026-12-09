@@ -556,8 +556,9 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 		}
 	}
 
-	// 親の名前で見分ける種類は、宣言したこの run の親の1つずつが、宣言の数だけ持つ。合計が合っていても、偏っているか、
-	// 宣言に無い親（消えた親を含む）の分で埋まっていれば、宣言と違う。
+	// 親の名前で見分ける種類は、宣言したこの run の親の1つずつが、宣言の数だけ持つ。宣言した親は 0 件から数えるので、合計が
+	// 合っていても、偏っているか、宣言に無い親（消えた親を含む）の分で埋まっていれば、どれかの親の数が宣言と違う。宣言に無い親の
+	// 分が余るだけなら、合計が宣言を超える。
 	uneven := map[string]bool{}
 
 	for _, k := range listedKinds(d) {
@@ -572,16 +573,12 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 			per[parent.Lead(run)+"-"+suffix] = 0
 		}
 
-		declared := len(per)
-
 		for _, name := range inv.subscriptions {
 			if strings.HasPrefix(name, parent.Lead(run)+"-") {
 				per[name]++
 				got[k.Name]++
 			}
 		}
-
-		uneven[k.Name] = len(per) != declared
 
 		for _, n := range per {
 			uneven[k.Name] = uneven[k.Name] || n != d.Kinds[k.Name].Count
