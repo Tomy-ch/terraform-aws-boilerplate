@@ -14,7 +14,7 @@ TF_PLAN_LOG_DIR ?= tmp/plan
 TF_LOCAL_STATE_DIR = tmp/local
 TF_LOCAL_PROJECT := tabp
 TF_BOOTSTRAP_PROFILE := tabp-bootstrap
-# 日常の入口が管理アカウントの root を黙って使わないよう、共通の既定を置かない（.makefiles/README.md）。
+# bootstrap の資格情報（TF_BOOTSTRAP_PROFILE）をほかの入口の既定にしないよう、共通の既定を置かない（.makefiles/README.md）。
 TF_LOCAL_PROFILE :=
 # state の鍵の alias が無いときに init を失敗させる（fail）か、鍵を渡さずに SSE-S3 で書く（sse-s3）か。
 # sse-s3 は段2-4 で人が明示して選び、Bucket の既定が AES256 のときだけ効く（docs/setup/bootstrap.md）。

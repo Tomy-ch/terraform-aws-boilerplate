@@ -147,7 +147,7 @@ identity root の region で `scripts/bootstrap-check account` を起動する�
 `TF_BOOTSTRAP_PROFILE` で、段1-4 にだけ意味を持つ入口（`aws-login`・`init-admin-identity`・`plan-admin-identity`・
 `bootstrap-check-account`・`setup/bootstrap.mk`）が使う。Terraform を起動する入口の profile（`TF_LOCAL_PROFILE`）に共通の既定は無い。
 `init-admin-identity`・`plan-admin-identity` は `TF_BOOTSTRAP_PROFILE` を既定に使い、CI の各入口は対応する role と同じ名前の profile を
-置く（その1行は `scripts/lib/cientry` が検査する）。手元の入口で空のまま起動すると、`tf-local` が `-profile` の空で拒む。段をまたぐ入口（`bootstrap-verify`・`ci-trail`・`sso-login`）は
+置く（その1行は `scripts/lib/cientry` が検査する）。この2つの入口で `TF_LOCAL_PROFILE` を空にして起動すると、`tf-local` が `-profile` の空で拒む。段をまたぐ入口（`bootstrap-verify`・`ci-trail`・`sso-login`）は
 既定の profile を持たず、`PROFILE` を字面のまま渡す。空なら運用機構が aws を起動せずに失敗する（ADR-0702 決定26）。
 `bootstrap-verify` は `scripts/bootstrap-check verify` を起動し、`STAGE` と、空でなければ `BOOTSTRAP_EXECUTOR`・`POLICY_SOURCE` を渡す。`POLICY_SOURCE=reference` のときは、`make tf-policy` の出力の置き場（`-out`）も `-reference-dir` で渡す。
 aws の起動は bootstrap-check が持つ。
