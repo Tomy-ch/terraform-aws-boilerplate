@@ -162,7 +162,7 @@ func Test_grantsRetired(t *testing.T) {
 		assert.Contains(t, out, "❌ repository の削除の後、待っても鍵の grant が残っている\n診断: count=2\n")
 		assert.Contains(t, out, "残った grant が許す操作\n診断: operation=Decrypt; count=2\n")
 		assert.Contains(t, out, "残った grant が許す操作\n診断: operation=GenerateDataKey; count=1\n")
-		assert.Contains(t, out, "残った grant のうち、retiring principal を持つもの\n診断: count=1\n")
+		assert.Contains(t, out, "残った grant のうち、retiring principal の欄を持つもの\n診断: count=1\n")
 		assertPublic(t, out)
 		assert.Len(t, h.aws.Calls, 10)
 		assert.Equal(t, slices.Repeat([]time.Duration{15 * time.Second}, 9), fc.slept)
@@ -331,7 +331,20 @@ func Test_reportRemaining(t *testing.T) {
 
 		assert.Equal(t, "残った grant が許す操作\n診断: operation=Decrypt; count=2\n"+
 			"残った grant が許す操作\n診断: operation=RetireGrant; count=1\n"+
-			"残った grant のうち、retiring principal を持つもの\n診断: count=1\n", out.String())
+			"残った grant のうち、retiring principal の欄を持つもの\n診断: count=1\n", out.String())
+	})
+
+	t.Run("語彙に無い操作の名前は出さず、その件数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		s, out := newStage(t, newHarness(t, nil), stageArgs("grants-retired"))
+
+		reportRemaining(s, []grant{{owner: workerARN, operations: []string{"Decrypt", "itir123x", ""}}})
+
+		assert.Equal(t, "残った grant が許す操作\n診断: operation=Decrypt; count=1\n"+
+			"残った grant の操作のうち、語彙に無いもの\n診断: masked=2\n"+
+			"残った grant のうち、retiring principal の欄を持つもの\n診断: count=0\n", out.String())
+		assert.NotContains(t, out.String(), "itir123x")
 	})
 
 	t.Run("操作を持たない grant だけなら、retiring principal の件数の行だけを出す", func(t *testing.T) {
@@ -341,6 +354,6 @@ func Test_reportRemaining(t *testing.T) {
 
 		reportRemaining(s, []grant{{owner: workerARN}})
 
-		assert.Equal(t, "残った grant のうち、retiring principal を持つもの\n診断: count=0\n", out.String())
+		assert.Equal(t, "残った grant のうち、retiring principal の欄を持つもの\n診断: count=0\n", out.String())
 	})
 }

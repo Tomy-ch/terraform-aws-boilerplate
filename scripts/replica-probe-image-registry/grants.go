@@ -110,15 +110,28 @@ func grantsRetired(c clock) func(*replica.Stage) error {
 	}
 }
 
-// reportRemaining は、残った grant の操作ごとの件数と、retiring principal を持つ grant の件数を診断の行に出します。
-// 全部が残ったのか一部か、ECR が廃止を送れる grant かを、次の run のログで読めるようにする。
+// grantOperations は、KMS の grant が許せる操作の閉じた語彙（AWS KMS API Reference の CreateGrant の Operations）。
+// 診断の行に操作の名前を出すのは、この語彙に当たる値だけにする。
+var grantOperations = []string{
+	"CreateGrant", "Decapsulate", "Decrypt", "DeriveSharedSecret", "DescribeKey", "Encapsulate", "Encrypt", "GenerateDataKey",
+	"GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext", "GenerateDataKeyWithoutPlaintext", "GenerateMac", "GetPublicKey",
+	"ReEncryptFrom", "ReEncryptTo", "RetireGrant", "Sign", "Verify", "VerifyMac",
+}
+
+// reportRemaining は、残った grant の操作ごとの件数と、retiring principal の欄を持つ grant の件数を診断の行に出します。
+// 全部が残ったのか一部かを、次の run のログで読めるようにする。廃止が拒まれた理由は、この行ではなく CloudTrail で読む。
+// 語彙に無い操作の名前は出さず、その件数だけを数える。
 func reportRemaining(s *replica.Stage, list []grant) {
 	ops := map[string]int{}
-	retiring := 0
+	retiring, unknown := 0, 0
 
 	for _, g := range list {
 		for _, op := range g.operations {
-			ops[op]++
+			if slices.Contains(grantOperations, op) {
+				ops[op]++
+			} else {
+				unknown++
+			}
 		}
 
 		if g.retiring {
@@ -130,7 +143,11 @@ func reportRemaining(s *replica.Stage, list []grant) {
 		s.Report.Line("残った grant が許す操作", []publicdiag.Field{{Name: "operation", Value: op}, {Name: "count", Value: strconv.Itoa(ops[op])}})
 	}
 
-	s.Report.Line("残った grant のうち、retiring principal を持つもの", []publicdiag.Field{{Name: "count", Value: strconv.Itoa(retiring)}})
+	if unknown > 0 {
+		s.Report.Line("残った grant の操作のうち、語彙に無いもの", []publicdiag.Field{{Name: "masked", Value: strconv.Itoa(unknown)}})
+	}
+
+	s.Report.Line("残った grant のうち、retiring principal の欄を持つもの", []publicdiag.Field{{Name: "count", Value: strconv.Itoa(retiring)}})
 }
 
 // grant は、list-grants の grant の1つ。owner は帰属（暗号化コンテキストの repository の ARN）。
