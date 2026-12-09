@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Scope: organization-baseline
-- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201
+- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201
 
 ## Context
 
@@ -31,10 +31,10 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `deny-detection-stop` | 組織の検知を止める操作と隠す操作（組織の trail の停止・削除・変更、その CloudWatch Logs への配送の Log Group・鍵・alarm・role の変更、GuardDuty・Inspector・Security Hub・Config の集約の有効化・無効化・メンバーの外し・組織の設定・抑止の規則の変更、GuardDuty の通知の rule・通知の経路を見る alarm・dead-letter queue とその鍵の変更）。security の CI の apply の role を除く（trail の停止と削除は除かない。dead-letter queue の文は `sts:AssumeRoot` の root のセッションも除く） | Security・Workloads・Sandbox |
    | `deny-baseline-stop` | account-baseline のアカウント単位の安全側の設定の停止と変更（Config の recorder と delivery channel の停止と削除、Access Analyzer の analyzer の削除、EBS の既定の暗号化の無効化、アカウントの Public Access Block・VPC Block Public Access・EMR の block public access・SSM の設定・account alias の変更）。各アカウントの CI の apply の role を除く。Config の Action だけは、sandbox のアカウントの Config の検証の role も除く（account-baseline/ADR-0201 決定2） | Security・Workloads・Sandbox |
    | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm・複製の role の変更。log-archive の CI の apply の role を除く（Bucket の inventory の設定は Batch Replication の role も除く） | Security |
-   | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion） | Security・Workloads・Sandbox |
+   | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion）と、使うリージョン（repository-wide/ADR-0209）の外への要求。後者は、AWS の例の SCP の `NotAction` の Action（global のサービス）と、メンバーの env の CI の plan・apply の role（その env のアカウントの ID で限る）と、`sts:AssumeRoot` の特権のセッションを除く | Security・Workloads・Sandbox |
    | `data-perimeter-prod-resources` | Prod の OU に在る resource への操作（role の引き受けを含む） | NonProd・Sandbox |
 
-   アカウント単位の安全側の設定の停止の拒否と、opt-in のリージョンの有効化の拒否（Security・Workloads・Sandbox）の中身は `account-baseline` が決める。組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty とその通知、Inspector、Security Hub、Config の集約）を止める操作と有効にする操作の拒否（Security・Workloads・Sandbox）の中身は `security-tooling` が決める。監査ログの保管庫と鍵を守る拒否（Security）の中身は `audit-evidence` が決める。この usecase はそれらを付ける。
+   アカウント単位の安全側の設定の停止の拒否と、opt-in のリージョンの有効化の拒否（Security・Workloads・Sandbox）の中身は `account-baseline` が決める。使うリージョンの集合と、その外への要求を拒むことは repository-wide/ADR-0209 が決め、この usecase が文の形を決める。組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty とその通知、Inspector、Security Hub、Config の集約）を止める操作と有効にする操作の拒否（Security・Workloads・Sandbox）の中身は `security-tooling` が決める。監査ログの保管庫と鍵を守る拒否（Security）の中身は `audit-evidence` が決める。この usecase はそれらを付ける。
 
 6. RCP の一覧と最終の付け先を次とする。どちらも S3・KMS・Secrets Manager の resource と role の引き受け（`sts:AssumeRole`）を対象とし、AWS のサービスの主体（`aws:PrincipalIsAWSService`）を外す。Web Identity と SAML の引き受けは対象にしない。GitHub の OIDC と Identity Center の到達がそれを使う。
 
@@ -48,6 +48,24 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 9. break-glass の role を SCP の例外にするのは `deny-state-write` だけとする（repository-wide/ADR-0301 決定19）。
 10. `deny-state-write` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply 系と lock の解除の role の名前を、env を固定して名指す。名前の一部だけが一致する role を例外にしない。立ち上げの構成物の state は管理アカウントの state Bucket に置き（repository-wide/ADR-0604 決定6）、メンバーの state Bucket の object を初めて書くのは、取り込みの CI の apply-identity の role である。立ち上げで `OrganizationAccountAccessRole` が作るのは Bucket とその設定で、その object の書き込みは state Bucket の Bucket Policy の `DenyObjectWriteByOthers`（`modules/s3`）が拒み、`plan.state_backend_write_deny` がその形を見る。そのため `deny-state-write` は立ち上げを待たずに最終の付け先へ付け、作ったアカウントには、そのアカウントが付け先の OU に置かれた時から効く。
 11. 決定4 で SCP の効き目を試す主体は、sandbox のアカウントの break-glass の role（organization-baseline/ADR-0202）とする。この role は `AdministratorAccess` を持つので、試す要求の拒否は IAM の不許可ではなく SCP の拒否として応答に出る。SCP の例外になるのは `deny-state-write` だけなので（決定9）、ほかの SCP の文を試せる。sandbox で Identity Center から入れる permission set は、SCP の文が拒む Action（IAM・Config・GuardDuty・CloudWatch Logs など）を許さないので（organization-baseline/ADR-0204 決定1）、拒否が SCP によるものか IAM の不許可かを分けられない。CI の apply の role は GitHub の OIDC からだけ引き受けられ、人が引き受ける role ではなく、`deny-baseline-stop` の例外でもある（account-baseline/ADR-0201 決定2）。どちらも試しの主体にしない。試す要求は、拒まれなければ何も変えない形に限る（repository-wide/ADR-0702 決定27）。試しは break-glass の使用なので、使った日と目的を Pull Request に書く。`deny-detection-stop` の、鍵と alias の文（組織の trail の Log Group の鍵と、通知の dead-letter queue の鍵）と、dead-letter queue の文は、PolicyStaging でも広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）と Unit Test の文の一致だけが見る（security-tooling/ADR-0201 (detection-stop-denied-by-scp)）。保管庫の名前の仮の resource が在って初めて当たる SCP の文（鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できない）は、PolicyStaging では試さず、最終の付け先へ広げた後に、到達の断を見る alarm が評価を経て OK であることを読み取りで確かめ、その後の断は alarm の通知で見る。通らなければ外す変更を昇格する。resource を持つアカウントの組織の path（`aws:ResourceOrgPaths`）で別の OU の resource を拒む SCP の文（`data-perimeter-prod-resources`）も、PolicyStaging では試さない。Prod の OU には、この文が無ければ sandbox の主体が届く resource を置いていないので、拒まれなければ何も変えない要求は存在しない resource を名指す形になるが、存在しない resource でこの key が要求の文脈に入るかを AWS の文書は述べない。key が無ければ `ForAnyValue` の Deny は効かない。また、アカウントを跨ぐ要求の拒否の応答は、拒んだ policy の種類を1つしか載せず、どれを載せるかを文書にしていない。そのため、resource の側の暗黙の拒否が返ったときに、SCP が効かなかったのか、応答が別の種類を載せたのかを分けられない。最終の付け先へ広げた後は、止めてはならない経路が止まらないことを、付け先を変えた apply の後に走った dev・stg の CI の plan と apply と、sandbox の `sandbox-apply` の成功で確かめる。拒否そのものは確かめない。通らなければ外す変更を昇格する。`deny-state-write` の文も PolicyStaging では試さない（例外が試しの主体を含む）。最終の付け先へ広げた後は、付け先を変えた apply の後に走った security・log-archive・dev・stg・prd の CI の apply と、sandbox の `sandbox-apply` の成功で、止めてはならない書き込みが止まらないことを確かめる。拒否そのものは確かめない。通らなければ外す変更を昇格する。`sandbox-apply` が state の書き込みで落ちて外す変更を昇格できないときは、管理アカウントの人が、その SCP の付け先から `deny-state-write` を手で外す（管理アカウントの主体は SCP を受けない）。その後に、外す変更を昇格して宣言を揃える。
+
+12. 使うリージョンの外への要求の拒否は、AWS の例の SCP（aws-samples/service-control-policy-examples の「Deny access to AWS based on the requested AWS Region」）の形で書く。`Effect` は Deny、`NotAction` は例の一覧のまま、`Resource` は `"*"`、条件は `StringNotEquals aws:RequestedRegion`（使うリージョン）と `ArnNotLike aws:PrincipalArn`（例外）に、決定8 のための `Null aws:AssumedRoot = "true"` を足す。例外は、既定で有効な全リージョンの統制を読み書きするメンバーの env の CI の plan・apply の role で、名前とその env のアカウントの ID の両方で限る。break-glass の role は例外にしない（決定9・11）。PolicyStaging で試す間は、この文を別の SCP `deny-unused-regions` に置き、最終の付け先へ広げる変更で `deny-enable-region` へ移して `deny-unused-regions` を消す。別の SCP のまま広げると、最終の付け先に Sandbox を含むので PolicyStaging に写しが残り、PolicyStaging の SCP が上限に達して次の policy を試せない（決定4）。
+
+## 公式推奨からの逸脱
+
+repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
+
+- 外れる公式推奨: AWS の例の SCP「Deny access to AWS based on the requested AWS Region」の条件の形
+- 外れる理由: 例の条件は `sts:AssumeRoot` の特権のセッションも拒み、使うリージョンの外で回復の Action（決定8）を拒む。`Null aws:AssumedRoot = "true"` を足して外す
+- ユースケース上の制約: どの SCP も回復の Action を root のセッションに拒まない（決定8）
+- 影響
+  - security: root のセッションは、使うリージョンの外でも、task policy が許す Action だけを打てる
+  - availability: 変わらない
+  - cost: 変わらない
+- 代替案: 例の条件のまま（決定8 を破る）
+- 見直し条件: AWS が、AssumeRoot のセッションを SCP の評価で別に扱うと文書にしたとき
+
+`NotAction` の一覧は例のままで、`config:*`・`kms:*`・`sts:*` を含む。例がそれらを外す理由は原文に無い。
 
 ## 検討した代替案
 
@@ -92,6 +110,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 - 保証しないこと: SCP・RCP が実際に要求を拒むこと（AWS の仕様。ライブで逆流を試さない）。付けた直後の確認は人が行う
 - 保証しないこと: 管理アカウントの主体の操作。SCP と RCP は管理アカウントに効かない
 - 保証しないこと: service-linked role の操作。SCP と RCP は service-linked role に効かない
+- 保証しないこと: 使うリージョンの外で、CI の plan・apply の role、service-linked role、管理アカウントの主体が動くこと。例の `NotAction` の Action（global のサービスと、`config:*`・`kms:*` など）が使うリージョンの外で打たれること
 - 保証しないこと: メンバーの中で CI の role を変えられる主体（メンバーの apply-identity の role、break-glass の role）が、CI の role を書き換えて state へ書くこと
 
 ## 検証方法
@@ -100,6 +119,9 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 - Policy Test: `conftest/plan/organization_baseline_scp.rego`（`PLAN-ORG-*`）が、mock の plan の組織・Root・OU の値から組んだ path と ID で、文書と付け先を見る。実 plan には掛けない
 - Policy Test: `PLAN-ORG-09` が、`deny-baseline-stop` が account-baseline の設定を止める・変える Action のすべてを Resource `*` について拒み、例外が、メンバーの env の CI の apply の role と、Config の Action の文に限って sandbox のアカウントを固定した Config の検証の role だけであることと、`deny-enable-region` が `account:EnableRegion` を条件なしに拒むことを見る。拒む Action の一覧の正本は account-baseline/ADR-0201 (baseline-settings-changed-only-by-ci-apply) で、Unit Test も同じ一覧を固定する
 - Policy Test: `PLAN-ORG-12` が、`deny-detection-stop` が security-tooling/ADR-0201 (detection-stop-denied-by-scp) 決定1 の Action と Resource の組のすべてを拒み、例外が security のアカウントの CI の apply の role の ARN と、dead-letter queue の文の root のセッションだけで、trail の停止と削除の文が条件を持たないことを見る。拒む Action の一覧の正本は security-tooling/ADR-0201 (detection-stop-denied-by-scp) で、Unit Test も同じ一覧を固定する
+- Policy Test: `PLAN-ORG-04` が、`NotAction` を、文の形のすべてを専用の規則が閉じる文（使うリージョンの外への要求の拒否）にだけ許し、その文が `Action` と `NotResource` を持たない Resource `"*"` の Deny であることを見る。拒む範囲は一覧に当たらない Action と読み、回復の Action を root のセッションに拒まないことも同じ規則で見る
+- Policy Test: `PLAN-ORG-15` が、使うリージョンの外への要求の拒否の文が1つで、key が Sid・Effect・NotAction・Resource・Condition だけで、`NotAction` が宣言（AWS の例の一覧）と件数まで一致し、条件が使うリージョン・12の例外（宣言のアカウントの ID と policy の名前の project）・`Null aws:AssumedRoot` の3つだけであることを見る
+- 実環境: `staging-probe` が、使うリージョンの外で何も変えない読み取り（`logs:DescribeLogGroups`）を、決定11 の主体で打って SCP の拒否を確かめる。使うリージョンの中で要求が通ることは、3.7 の到達の確かめ（portal・break-glass・`sandbox-apply`）が見る
 - 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。決定11 で試さない文（保管庫の仮の resource が要る文と、resource を持つアカウントの組織の path で拒む文と、`deny-state-write` の文と、`deny-detection-stop` の鍵・alias・dead-letter queue の文）の拒否は、実環境では確かめず、文書の形を `plan.organization_baseline_scp` が見る（組織の path で拒む文は、`PLAN-ORG-07` が、Effect が Deny、Action と Resource が `*` で NotResource が無く、条件が `ForAnyValue:StringLike` の `aws:ResourceOrgPaths` による Prod の OU の path だけであることを見る。`deny-state-write` の文は、`PLAN-ORG-05` が例外の主体をメンバーの env の CI の apply 系と lock の解除の role と break-glass の role に限ることを見る）。組織の path で拒む文については、存在しない resource で `aws:ResourceOrgPaths` が要求の文脈に入るかを AWS の文書が述べないことが、検査の限界である。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の sandbox-apply が緑になることで確かめる
 
 ## 影響
@@ -110,6 +132,7 @@ policy を足す、付け先を広げる変更は、この usecase の変更に�
 
 - 共有のネットワークや ECR のアカウントを作ると決めたとき（Infrastructure の OU）
 - 閉じる運用が始まったとき（Suspended の OU）
+- 使うリージョンの集合を変えるとき（repository-wide/ADR-0209）
 - dev と stg に掛けたい禁止が分かれたとき
 - 公開の経路を持つユースケースが VPC Block Public Access の除外を設計したとき
 - AWS が SCP・RCP の評価の対象（管理アカウント、service-linked role、AssumeRoot のセッション）を変えたとき
