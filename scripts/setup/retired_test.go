@@ -210,6 +210,7 @@ func Test_readRetiredRegion(t *testing.T) {
 		"CountBySeverity の無い応答":        {retiredStats: ok(`{"FindingStatistics":{}}`)},
 		"CountBySeverity が null の応答":   {retiredStats: ok(`{"FindingStatistics":{"CountBySeverity":null}}`)},
 		"describe-hub の成功が object でない": {describeRetiredHub: ok(`[]`)},
+		"describe-hub の成功が null":       {describeRetiredHub: ok(`null`)},
 	}
 
 	for name, over := range degenerate {
@@ -368,6 +369,56 @@ func Test_disableRetiredRegions(t *testing.T) {
 		out, err := run(t, f, "tabp\n")
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ 止めた後: eu-west-1: GuardDuty の detector（finding 0 件）")
+	})
+
+	// 確認の前に finding が在った detector は、確認の後に 0 件と読めても消さない（人が見た差分の外へ広げない）。
+	t.Run("確認の前に finding が在った detector は、後で 0 件になっても消さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		f.seq = map[string][]awsResult{retiredStats: {ok(`{"FindingStatistics":{"CountBySeverity":{"LOW":1}}}`)}}
+		out, err := run(t, f, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.Empty(t, f.writes())
+		assert.Contains(t, out, "finding が 1 件あるので消しません")
+	})
+
+	// 読み直しは確認の入力の後で、消すのはその後。
+	t.Run("finding の読み直しは確認の入力の後で、消すのはその後", func(t *testing.T) {
+		t.Parallel()
+
+		f := retiredWorld(t, `{}`, nil)
+		term, _ := tty("tabp\n")
+		require.NoError(t, disableRetiredRegions(retiredOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term))
+
+		var order []string
+		for _, c := range f.calls {
+			switch strings.Join(stripCommon(c), " ") {
+			case retiredStats, deleteRetiredDet:
+				order = append(order, strings.Join(stripCommon(c), " "))
+			}
+		}
+
+		// 確認の前に1回、確認の後の読み直しに1回、消して、止めた後の読み直しでは detector が無いので読まない。
+		assert.Equal(t, []string{retiredStats, retiredStats, deleteRetiredDet}, order)
+	})
+
+	t.Run("hub の無効化を、そのリージョンへ打ち、後のリージョンの残りも読み直す", func(t *testing.T) {
+		t.Parallel()
+
+		hub := ok(`{"HubArn":"x"}`)
+		f := retiredWorld(t, `{}`, &hub)
+		f.responses[listRetiredDetectors] = ok(`{"DetectorIds":[]}`)
+		f.after = nil
+		// 止めた後の読み直しで、最初のリージョンは止まり、後の2つは hub が残る。
+		f.seq = map[string][]awsResult{describeRetiredHub: {hub, hub, hub, hubMissing(t), hub, hub}}
+		term, out := tty("tabp\n")
+		err := disableRetiredRegions(threeRegionOptions(), testClient(f, "guardduty delete-detector", "securityhub disable-security-hub"), term)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, []string{"eu-west-1", "eu-west-2", "eu-west-3"}, calledRegionsOf(f, disableRetiredHub))
+		assert.Contains(t, out.String(), "✅ 止めた後: eu-west-1: GuardDuty の detector も Security Hub も無い")
+		assert.Contains(t, out.String(), "❌ 止めた後: eu-west-2: Security Hub が有効")
+		assert.Contains(t, out.String(), "❌ 止めた後: eu-west-3: Security Hub が有効")
 	})
 
 	t.Run("finding の在る detector は消さずに errNG", func(t *testing.T) {

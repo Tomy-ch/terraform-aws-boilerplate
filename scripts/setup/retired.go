@@ -102,7 +102,7 @@ func readHub(c *client, region string) (bool, error) {
 	res, err := c.call(region, "securityhub", "describe-hub")
 	if err == nil {
 		var v map[string]any
-		if json.Unmarshal(res.stdout, &v) != nil {
+		if json.Unmarshal(res.stdout, &v) != nil || v == nil {
 			return false, xerrors.Wrap(errAWSResponse, "securityhub describe-hub（"+region+"）: JSON の object として読めません")
 		}
 
@@ -270,6 +270,15 @@ func disableRetiredRegions(o options, c *client, t *terminal) error {
 		fmt.Fprintln(t.out, "  "+describeRetired(s))
 	}
 
+	// 消す候補は、確認の前に finding が 0 件だった detector だけ。確認の後に読み直して 0 件になっても、候補に足さない。
+	for _, s := range states {
+		for _, id := range s.detectors {
+			if n := s.findings[id]; n > 0 {
+				fmt.Fprintf(t.out, "  %s: detector の finding が %d 件あるので消しません（読んでから決める）\n", s.region, n)
+			}
+		}
+	}
+
 	pending := slices.DeleteFunc(slices.Clone(states), retiredRegion.clean)
 	if len(pending) == 0 {
 		fmt.Fprintln(t.out, "✅ どのリージョンにも GuardDuty の detector も Security Hub もありません。止めるものはありません")
@@ -287,6 +296,12 @@ func disableRetiredRegions(o options, c *client, t *terminal) error {
 
 	for _, s := range pending {
 		for _, id := range s.detectors {
+			if s.findings[id] > 0 {
+				r.ng(fmt.Sprintf("%s: GuardDuty の detector を消していない（finding %d 件。読んでから決める）", s.region, s.findings[id]))
+
+				continue
+			}
+
 			stopDetector(c, r, s.region, id)
 		}
 
