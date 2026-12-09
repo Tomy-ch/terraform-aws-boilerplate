@@ -275,7 +275,7 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = { "aws:SourceAccount" = local.config } }
     }],
-    # 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Key Policy の例のまま。
+    # Action と条件キーは GuardDuty User Guide「Exporting generated findings to Amazon S3」の Key Policy の例のもの。
     length(local.detectors) == 0 ? [] : [{
       Sid       = "GuardDutyEncrypt"
       Effect    = "Allow"

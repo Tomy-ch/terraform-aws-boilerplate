@@ -293,8 +293,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が暗号化を許すアカウント %v が一致しません", [address("landing_bucket_policy"), landing_config, address("key_policy"), key_config])
 }
 
-# GuardDuty の export は、保管庫が書き込みを許す detector と、鍵が暗号化を許す detector が揃わないと書けない（片方だけの
-# detector は、書けないか、書かないのに鍵を使える）。
 deny contains msg if {
 	bucket_policy
 	key_policy

@@ -234,7 +234,6 @@ run "governance_conditions" {
   }
 }
 
-# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の Allow 2文。
 run "with_guardduty" {
   command = apply
 

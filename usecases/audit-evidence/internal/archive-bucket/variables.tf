@@ -97,7 +97,7 @@ variable "writers" {
     error_message = "writers.guardduty.account_id は12桁のアカウントの ID にしてください。"
   }
 
-  # detector の ID の長さは GuardDuty API Reference「GetDetector」の DetectorId の制約。
+  # 形は usecase の入力 writers.guardduty.detectors と同じにする。
   validation {
     condition     = var.writers.guardduty == null || (length(var.writers.guardduty.detectors) > 0 && alltrue([for r, id in var.writers.guardduty.detectors : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))]))
     error_message = "writers.guardduty.detectors は、リージョンの名前（例: ap-northeast-1）から detector の ID（英数字の 1-300 文字）への1件以上の map にしてください。"
