@@ -29,6 +29,19 @@ func Test_steps(t *testing.T) {
 		assert.ElementsMatch(t, decl.Probes, slices.Collect(maps.Keys(steps())))
 	})
 
+	t.Run("backend-write は、backend を書く構成（backend-write）を受け、ほかの段は fixture を受けない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, s := range steps() {
+			want := ""
+			if name == "backend-write" {
+				want = "backend-write"
+			}
+
+			assert.Equal(t, want, s.Fixture, name)
+		}
+	})
+
 	t.Run("テストの宣言の probes も、同じ集合", func(t *testing.T) {
 		t.Parallel()
 
