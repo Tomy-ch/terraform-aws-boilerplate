@@ -186,13 +186,14 @@ hosts = [
 ]
 
 # workload root のアカウントとリージョンの安全側の設定（account-baseline）の型の宛先。リージョンごとの設定は
-# repository-wide/ADR-0209 の集合の各リージョンに置き、代替の連絡先は us-east-1 の Account の endpoint を呼ぶ。
+# repository-wide/ADR-0209 の集合の各リージョンに、Config の記録は使うリージョンの各リージョンに置き、代替の連絡先は
+# us-east-1 の Account の endpoint を呼ぶ。
 # identity root の job には持たせない。
 [class.aws-baseline]
 includes = ["aws"]
 hosts = [
   "access-analyzer.{default-regions}.amazonaws.com",
-  "config.{default-regions}.amazonaws.com",
+  "config.{used-regions}.amazonaws.com",
   "ec2.{default-regions}.amazonaws.com",
   "elasticmapreduce.{default-regions}.amazonaws.com",
   "ssm.{default-regions}.amazonaws.com",
@@ -214,6 +215,14 @@ regions = ["ap-northeast-1", "us-east-1"]
 # 委任管理者の指定を使うリージョンへ絞る移行の間だけ、使うリージョンの外の指定を消す apply と、state に残る指定を読み直す plan が
 # 呼ぶ宛先（#1024）。指定が state から消えた後に、これと admin の identity の job の extra を消す。
 [region_set.retiring-delegated-admin]
+regions = [
+  "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1",
+  "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2",
+]
+
+# Config の記録を使うリージョンへ絞る移行の間だけ、使うリージョンの外の recorder を消す apply と、state に残る recorder を読み直す
+# plan が呼ぶ宛先（#1024）。recorder が全 env の state から消えた後に、これと workload root の job の extra を消す。
+[region_set.retiring-config-recorder]
 regions = [
   "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1",
   "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2",
@@ -373,7 +382,7 @@ hosts = ["access-analyzer.{default-regions}.amazonaws.com"]
 hosts = ["account.us-east-1.amazonaws.com"]
 
 [type.aws_config_]
-hosts = ["config.{default-regions}.amazonaws.com"]
+hosts = ["config.{used-regions}.amazonaws.com"]
 
 [type.aws_ebs_]
 hosts = ["ec2.{default-regions}.amazonaws.com"]
@@ -579,6 +588,9 @@ extra = [
 
 [job."deploy-gate.yaml:plan-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-security-identity"]
 classes = ["terraform", "aws"]
@@ -588,27 +600,42 @@ classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-dev-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-stg-identity"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-stg-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-prd-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."deploy-gate.yaml:plan-log-archive-identity"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-log-archive-workload"]
 classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -623,6 +650,9 @@ extra = [
 
 [job."terraform-plan.yaml:admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan-security.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -644,21 +674,33 @@ classes = ["terraform", "aws"]
 
 [job."terraform-plan-dev.yaml:dev-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan-stg.yaml:stg-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-stg.yaml:stg-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan-prd.yaml:prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-prd.yaml:prd-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan-security.yaml:security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-plan-log-archive.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -668,6 +710,9 @@ classes = ["terraform", "aws"]
 
 [job."terraform-plan-log-archive.yaml:log-archive-workload"]
 classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply.yaml:apply-infra-code-gate"]
 classes = ["mise"]
@@ -696,6 +741,10 @@ extra = [
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 
 # apply-revert は scripts/ から go で建てる。GitHub API は base が許す。
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
+
 [job."terraform-apply.yaml:revert-plan"]
 classes = ["mise"]
 
@@ -759,21 +808,33 @@ classes = ["terraform", "aws"]
 
 [job."terraform-apply-dev.yaml:apply-dev-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply-stg.yaml:apply-stg-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-stg.yaml:apply-stg-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply-prd.yaml:apply-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-prd.yaml:apply-prd-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply-security.yaml:apply-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply-security.yaml:revert-plan"]
 classes = ["mise"]
@@ -816,6 +877,9 @@ classes = ["terraform", "aws"]
 
 [job."terraform-apply-log-archive.yaml:apply-log-archive-workload"]
 classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-apply-log-archive.yaml:revert-plan"]
 classes = ["mise"]
@@ -837,6 +901,9 @@ extra = [
 
 [job."terraform-lock-hold.yaml:hold-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-lock-hold-security.yaml:hold-infra-code-gate"]
 classes = ["mise"]
@@ -858,21 +925,33 @@ classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-dev.yaml:hold-dev-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-lock-hold-stg.yaml:hold-stg-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-stg.yaml:hold-stg-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-lock-hold-prd.yaml:hold-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-prd.yaml:hold-prd-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-lock-hold-security.yaml:hold-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
 classes = ["mise"]
@@ -884,6 +963,10 @@ classes = ["terraform", "aws"]
 classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 # tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
+
 [job."terraform-drift.yaml:drift-target-admin"]
 classes = ["mise"]
 
@@ -901,6 +984,9 @@ extra = [
 
 [job."terraform-drift.yaml:drift-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-target-security"]
 classes = ["mise"]
@@ -934,21 +1020,33 @@ classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-dev-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-stg-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-stg-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-prd-workload"]
 classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
 
 [job."terraform-drift.yaml:drift-target-log-archive"]
 classes = ["mise"]
@@ -963,6 +1061,10 @@ classes = ["terraform", "aws"]
 classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 # tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
+extra = [
+  "config.{retiring-config-recorder}.amazonaws.com",
+]
+
 [job."terraform-drift.yaml:report"]
 classes = ["mise"]
 
