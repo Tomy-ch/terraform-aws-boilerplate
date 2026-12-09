@@ -121,10 +121,15 @@ sec_policies := sprintf("%s:policy/tabp-admin-sec-*", [iam])
 
 to_cloudtrail := {"StringEquals": {"iam:PassedToService": ["cloudtrail.amazonaws.com"]}}
 
+to_config := {"StringEquals": {"iam:PassedToService": ["config.amazonaws.com"]}}
+
+config_role := sprintf("%s:role/tabp-admin-sec-config-org", [iam])
+
 valid_security_tooling := [
 	{"Effect": "Allow", "Action": ["cloudtrail:CreateTrail", "cloudtrail:UpdateTrail"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:*:trail/tabp-organization"},
 	{"Effect": "Allow", "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRole"], "Resource": [sec_roles], "Condition": sec_pb},
 	{"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": to_cloudtrail},
+	{"Effect": "Allow", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_config},
 ]
 
 valid_security_tooling_read := [{"Effect": "Allow", "Action": "cloudtrail:DescribeTrails", "Resource": "*"}]
@@ -215,7 +220,7 @@ decl := {
 		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address, "audit-evidence": audit_boundary_address, "image-registry": ecr_boundary_address},
 		"usecases": {
 			"ops-notification": {"prefix": "ops-", "passed_to_services": ["chatbot.amazonaws.com", "scheduler.amazonaws.com"]},
-			"security-tooling": {"prefix": "sec-", "passed_to_services": ["cloudtrail.amazonaws.com"]},
+			"security-tooling": {"prefix": "sec-", "passed_to_services": ["cloudtrail.amazonaws.com", "config.amazonaws.com"], "passed_roles": {"config.amazonaws.com": ["config-org"]}},
 			"audit-evidence": {"prefix": "audit-", "passed_to_services": ["s3.amazonaws.com"]},
 			"image-registry": {"prefix": "ecr-", "passed_to_services": []},
 		},
@@ -296,6 +301,17 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": [""]}],
 		[{"op": "remove", "path": "/workload/usecases/ops-notification/passed_to_services"}],
 		[{"op": "add", "path": "/workload/usecases/ops-notification/boundary", "value": boundary_address}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": ["config-org"]}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": null}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": []}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": "config-org"}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": {"x": "config-org"}}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": ["config-*"]}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": [""]}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": ["Config-Org"]}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": [1]}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"s3.amazonaws.com": ["config-org"]}}],
 		[{"op": "replace", "path": "/workload/usecases/ops-notification", "value": "ops-"}],
 		[{"op": "remove", "path": "/workload/usecases/security-tooling"}],
 		[{"op": "add", "path": "/workload/usecases/other", "value": {"prefix": "oth-", "passed_to_services": ["x.amazonaws.com"]}}],
@@ -804,6 +820,92 @@ test_violation_pass_role_to_other_usecase_service if {
 	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ops_roles], "Condition": to_cloudtrail}
 	msgs := security_messages_for(array.concat(without(valid_security_world, workload_address), [workload_rc(replace(valid_workload, 4, s))]), decl)
 	fixture.has(awp03_usecase(workload_address, "ops-notification", ops_roles), msgs)
+}
+
+awp03_named(address, k, r, svc) := sprintf("[PLAN-AWP-03] p.json: %s の Allow が usecase %s の role %s を %s へ渡すことを許しています。", [address, k, r, svc])
+
+# 渡してよい role を名指したサービスへは、その role の wildcard の無い ARN だけを渡せる。
+test_violation_pass_other_role_to_named_service if {
+	every r in [
+		sec_roles,
+		sprintf("%s:role/tabp-admin-sec-other", [iam]),
+		sprintf("%s:role/tabp-admin-sec-config-org-2", [iam]),
+		sprintf("%s:role/tabp-admin-sec-config-*", [iam]),
+		sprintf("%s:role/tabp-admin-sec-config-or?", [iam]),
+		"arn:aws-us-gov:iam::123456789012:role/tabp-admin-sec-config-org",
+	] {
+		s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [config_role, r], "Condition": to_config}
+		fixture.has(awp03_named(security_tooling_address, "security-tooling", r, "config.amazonaws.com"), security_messages(replace(valid_security_tooling, 3, s)))
+	}
+}
+
+# 正しい文を残したまま足した文も、Resource が文字列でも、Action の大文字と wildcard でも落とす。
+test_violation_pass_other_role_to_named_service_in_added_statement if {
+	every s in [
+		{"Effect": "Allow", "Action": "IAM:PASSROLE", "Resource": sec_roles, "Condition": to_config},
+		{"Effect": "Allow", "Action": "iam:Pass*", "Resource": sec_roles, "Condition": to_config},
+		{"Effect": "Allow", "Action": ["iam:GetRole", "iam:PassRole"], "Resource": sec_roles, "Condition": to_config},
+	] {
+		fixture.has(awp03_named(security_tooling_address, "security-tooling", sec_roles, "config.amazonaws.com"), security_messages(array.concat(valid_security_tooling, [s])))
+	}
+}
+
+# Resource が空か無い PassRole の Allow は、渡す role を見られないので落とす。
+test_violation_pass_role_without_resource if {
+	every s in [
+		{"Effect": "Allow", "Action": "iam:PassRole", "Resource": [], "Condition": to_config},
+		{"Effect": "Allow", "Action": "iam:PassRole", "Condition": to_config},
+	] {
+		fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の iam:PassRole の Allow が Resource を持ちません", [security_tooling_address]), security_messages(array.concat(valid_security_tooling, [s])))
+	}
+	not fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の iam:PassRole の Allow が Resource を持ちません", [security_tooling_address]), security_messages(valid_security_tooling))
+}
+
+# 名指したサービスとほかの渡し先を1つの文に並べると、接頭辞の role が名指したサービスへも渡る。
+test_violation_pass_prefix_roles_to_named_and_other_service if {
+	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": {"StringEquals": {"iam:PassedToService": ["cloudtrail.amazonaws.com", "config.amazonaws.com"]}}}
+	fixture.has(awp03_named(security_tooling_address, "security-tooling", sec_roles, "config.amazonaws.com"), security_messages(replace(valid_security_tooling, 2, s)))
+}
+
+# 名指した role を、名指していない渡し先へ渡す文は、usecase の渡し先の規則のまま通る。名指しは、ほかのサービスを狭めない。
+test_pass_named_role_and_prefix_roles if {
+	count(security_messages(valid_security_tooling)) == 0
+	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [config_role], "Condition": to_cloudtrail}
+	not fixture.has("[PLAN-AWP-03]", security_messages(array.concat(valid_security_tooling, [s])))
+}
+
+# 名指しを宣言から外すと、接頭辞のどの role も Config へ渡せる形が通る。名指しが効いていることの対照。
+test_pass_prefix_roles_without_named_declaration if {
+	d := json.patch(decl, [{"op": "remove", "path": "/workload/usecases/security-tooling/passed_roles"}])
+	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": to_config}
+	count(security_messages_for(security_world(replace(valid_security_tooling, 3, s)), d)) == 0
+}
+
+# 名指した role と渡し先の組を使う Allow が無ければ落とす。宣言だけが残って、検査が何も見ない状態を作らない。
+test_violation_named_role_unused if {
+	unused := sprintf("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles の %s を config.amazonaws.com へ渡す iam:PassRole の Allow が、入力にありません。", [config_role])
+	without_pass := array.slice(valid_security_tooling, 0, 3)
+	fixture.has(unused, security_messages(without_pass))
+	to_other := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_cloudtrail}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, to_other)))
+	denied := {"Effect": "Deny", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_config}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, denied)))
+	read_only := {"Effect": "Allow", "Action": "iam:GetRole", "Resource": config_role, "Condition": to_config}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, read_only)))
+	d := json.patch(decl, [{"op": "add", "path": "/workload/usecases/security-tooling/passed_roles/config.amazonaws.com/1", "value": "unused-role"}])
+	fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles の arn:aws:iam::123456789012:role/tabp-admin-sec-unused-role を", security_messages_for(valid_security_world, d))
+	not fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles", security_messages(valid_security_tooling))
+}
+
+# env security でない instance には security-tooling の boundary が無く、名指しの組も求めない。
+test_pass_named_role_not_required_outside_security if {
+	not fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles", messages_for(valid_world, decl))
+}
+
+# 実の宣言で、Config へ渡してよい role が1つに名指されている。
+test_real_declaration_passed_roles if {
+	us := data.policy_plan.deployment_identity.workload.usecases
+	{k: u.passed_roles | some k, u in us; "passed_roles" in object.keys(u)} == {"security-tooling": {"config.amazonaws.com": ["config-org"]}}
 }
 
 # env security でない instance では、security-tooling の渡し先は宣言した渡し先に入らない。

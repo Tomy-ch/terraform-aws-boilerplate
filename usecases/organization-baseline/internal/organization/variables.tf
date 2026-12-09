@@ -38,3 +38,14 @@ variable "delegated_admin_regions" {
     error_message = "delegated_admin_regions は空にできません。"
   }
 }
+
+variable "used_regions" {
+  description = "使うリージョンの集合（provider のリージョンと us-east-1。repository-wide/ADR-0209）。メンバーでは、この外への要求を SCP が拒む。"
+  type        = set(string)
+  nullable    = false
+
+  validation {
+    condition     = length(var.used_regions) > 0
+    error_message = "used_regions は空にできません。"
+  }
+}

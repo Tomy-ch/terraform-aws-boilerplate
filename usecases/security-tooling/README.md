@@ -178,7 +178,7 @@ mock では検出できない故障モード:
 - 共通の組織の Config のルールと、conformance pack の一様な配布（SRA と、その checklist）: [security-tooling/ADR-0301](docs/adr/0301-no-organization-config-rules.md) の「公式推奨からの逸脱」
 - Code Security と AMI の scan、提供の無いリージョンの Lambda code scanning（AWS SRA の checklist）: [security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) の「公式推奨からの逸脱」
 - 委任管理者の組織の設定（新しいアカウントの自動の有効化）だけで有効にする方式: [security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) の案A・案B
-- `ALL_SUPPORTED` で書くこと（syntax の頁）: 委任管理者の指定の無いリージョンと、将来のリージョンまで宣言する（organization-baseline/ADR-0101 決定12）
+- `ALL_SUPPORTED` で書くこと（syntax の頁）: 委任管理者の指定の無いリージョンと、将来のリージョンまで宣言する（organization-baseline/ADR-0101 決定13）
 
 - EventBridge の鍵の文の例（Condition を持たない）: 要求元を限らない Allow は `PLAN-KMS-05` が拒む。アカウントで限る文と、rule と queue の ARN で限る文の2つを置く。EventBridge がどちらのキーを載せるかは文書で決まらない
 - dead-letter queue の送り直し（Lambda か SQS の消費者）: どちらも message を消す。SCP と CI の role の権限が、message の削除を持たない

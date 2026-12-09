@@ -259,7 +259,7 @@ run "identity_center_partition" {
 
   override_module {
     target  = module.default_regions
-    outputs = { by_partition = { "aws-us-gov" = toset(["us-gov-west-1"]) } }
+    outputs = { by_partition = { "aws-us-gov" = toset(["us-gov-west-1"]) }, used_by_partition = { "aws-us-gov" = toset(["us-gov-west-1"]) } }
   }
 
   override_data {
@@ -286,7 +286,7 @@ run "inspector_regions_follow_default_regions" {
 
   override_module {
     target  = module.default_regions
-    outputs = { by_partition = { aws = toset(["us-east-1", "us-west-1"]) } }
+    outputs = { by_partition = { aws = toset(["us-east-1", "us-west-1"]) }, used_by_partition = { aws = toset(["us-east-1"]) } }
   }
 
   assert {

@@ -101,24 +101,22 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 
 | 層 | 道具 | 何を見るか |
 | --- | --- | --- |
-| Unit | `internal/interface-endpoints/tests/`、`internal/gateway-endpoint/tests/`、`tests/composition.tftest.hcl` | 消費者と機能から導いた endpoint・Security Group・規則の集合の完全一致、endpoint policy の文の完全一致、private DNS、alarm の形、endpoint policy を持てない service と別のアカウントの Topic の拒否、名前 |
+| Unit | `internal/interface-endpoints/tests/`、`internal/gateway-endpoint/tests/`、`tests/composition.tftest.hcl`、`tests/integration/replica/tests/plan.tftest.hcl` | 消費者と機能から導いた endpoint・Security Group・規則の集合の完全一致、endpoint policy の文の完全一致、private DNS、alarm の形、endpoint policy を持てない service と別のアカウントの Topic の拒否、名前、消費者の Security Group の ID が apply まで決まらないまま plan が通ること |
 | Contract | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` | 出力の配線と型とキー、入力の許容値の境界 |
 | Policy | `conftest/plan/private_aws_access.rego`（入力は `reference/tests/policy-input.tftest.hcl` の plan） | reference の構成の endpoint・Security Group・規則・alarm が宣言と両方向で一致すること、Allow の文の条件が宣言のアカウントを指すこと、宣言の外の型が無いこと |
-| Integration / E2E | sandbox の実環境テスト | 下の「保証しないもの」の各項。まだ無い |
+| Integration | sandbox の実環境テスト（fixture は `tests/integration/replica/`、宣言は `scripts/replica-test/expected/private-aws-access.json`、中身は `scripts/replica-probe-private-aws-access/`。`terraform-test-sandbox.yaml` の定時と手動の起動） | 作成、endpoint の状態・private DNS・関連付けの読み戻し、格納された endpoint policy、alarm の次元の endpoint の ID、apply の直後の plan の差分 0、帯域外で変えた関連付け（Security Group の追加、subnet と Route Table の追加と取り外し）が plan に出て apply で戻ること、破棄、残存 0 |
+| E2E | まだ無い | VPC の中からの到達（下の「保証しないもの」） |
 
 ## 保証しないもの
 
-- 実際の AWS での作成と破棄。このユースケースを呼ぶ env の root も、sandbox の実環境テストも、まだ無い
+- このユースケースを呼ぶ env の root は、まだ無い。作成と破棄は、sandbox の実環境テストが、reference と同じ消費者の構成（`app`・`batch`）の1つの形だけで見る
 - **endpoint policy の条件の下で、機能の操作（pull・ログの書き込み・secret の読み取り）が実際に通ること。** 資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。暗号化した secret の読み取りが KMS の endpoint なしで通ることも同じである
 - 許可した Security Group からだけ endpoint に届き、ほかからは届かないこと（実物の通信では確かめていない）
-- 帯域外で足した Security Group・subnet・Route Table の関連付けが、次の plan の差分に出ること
-- 消費者の Security Group の ID が apply まで決まらないとき（消費者と同じ apply で作るとき）に、plan が通ること。reference もほかのテストも、決まった ID だけを渡す。実環境テストの fixture を書くときに、消費者の役の Security Group を同じ apply で作って見る
 - endpoint の Security Group に帯域外で足された規則が、次の plan の差分に出ること。Security Group は規則を inline で持たないので、Provider は足された規則を差分にしない
-- `route = []` で経路を排他に持つ `network-foundation` の Route Table に gateway 型を関連付けたとき、次の plan が差分を出さないこと。Provider は gateway 型の endpoint の経路を読み取りから外すが、実物では確かめていない
 - `subnet_ids` が同じ VPC の、AZ ごとに1つの、private の tier の subnet であること。`route_table_ids` が private の tier の Route Table の全部であること。入力の検査は個数と重複だけを見る。一部の Route Table を渡し忘れると、その subnet からは layer を取得できない
 - stg と prd で同じ機能の endpoint が在ること。集合は env が渡した消費者から導く
 - endpoint の不調のうち、通信の途絶と、endpoint policy・Security Group による拒否を通知すること。alarm が見るのは落とされた packet だけである
-- destroy が止まらないこと。GuardDuty の Runtime Monitoring が同じ VPC に作る endpoint との、private DNS の衝突の有無
+- GuardDuty の Runtime Monitoring が同じ VPC に作る endpoint との、private DNS の衝突の有無と、その endpoint が在る VPC の destroy（実環境テストの VPC には workload が無い）
 - Policy が掛かるのは reference の plan だけである。env の plan に掛けるかは、env への配線の変更が決める
 - `terraform test` は子の module の resource を assert から参照できないので、このユースケースの直下のテストは子の module の出力だけを見る。resource の中身は、子の module のテストと Policy が見る
 
@@ -132,6 +130,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 - IAM User Guide の「AWS global condition context keys」
 - AWS Provider v6.73.0 の `aws_vpc_endpoint`・`aws_vpc_endpoint_policy`・3つの association 型・`aws_vpc_security_group_ingress_rule`・`aws_vpc_endpoint_service` の文書と、`internal/service/ec2/` の `vpc_endpoint.go`・`vpc_endpoint_policy.go`・`vpc_route_table.go`
 - aws-samples の `data-perimeter-policy-examples` の `vpc_endpoint_policies/`（単独の根拠にしていない）
+- 検証の fixture（`tests/integration/replica/`）: AWS Security Hub の EC2.2・EC2.6・EC2.15・SNS.1
 
 AWS が publisher の Terraform Registry の module の endpoint の実装は、参照していない。
 
@@ -144,6 +143,7 @@ AWS が publisher の Terraform Registry の module の endpoint の実装は、
 - S3 の gateway 型の policy を、ECR の layer の Bucket の `s3:GetObject` の1文にする（ECR User Guide の「Minimum Amazon S3 Bucket Permissions for Amazon ECR」）
 - 機能の Action を、Fargate の task execution role が要る Action に合わせる（`AmazonECSTaskExecutionRolePolicy`、ECS Developer Guide）
 - S3 は gateway 型で持つ（PrivateLink Guide。VPC の中からの到達に追加の料金が掛からない）
+- 検証の fixture の subnet は、公開 IP を自動で割り当てない（EC2.15）。Topic は KMS の鍵で暗号化する（SNS.1）
 
 採用しなかった知見と理由:
 
@@ -153,10 +153,13 @@ AWS が publisher の Terraform Registry の module の endpoint の実装は、
 - data perimeter の例の、AWS の service の主体（`aws:PrincipalIsAWSService`）と AWS 所有の Bucket の一覧の文: それを要る呼び出しを VPC の中から行う消費者が居ない
 - `aws_vpc_endpoint_policy` と3つの association 型: [private-aws-access/ADR-0101](docs/adr/0101-endpoints-derived-from-consumer-capabilities.md) 案D、[ADR-0201](docs/adr/0201-endpoint-policy-boundary.md) 決定5
 - Security Hub の EC2.10・EC2.57・EC2.58・EC2.60: 下の逸脱
+- Security Hub の EC2.2・EC2.6（検証の fixture の VPC）: 下の逸脱
 
 ## 公式推奨からの逸脱（[ADR-0207](../../docs/adr/0207-default-value-policy.md) 決定11）
 
 AWS Security Hub の EC2.10・EC2.57・EC2.58・EC2.60 に従わない。`image_pull` を使う消費者が居ない VPC では、EC2.55・EC2.56 にも従わない。その service を VPC の中から呼ぶ消費者が居ない endpoint を、コントロールを満たすためだけに置かない。記録は [private-aws-access/ADR-0101](docs/adr/0101-endpoints-derived-from-consumer-capabilities.md) 決定8 が持つ。
+
+検証の fixture（`tests/integration/replica/`）の VPC は、AWS Security Hub の EC2.2・EC2.6 に従わない。既定の Security Group を Terraform の管理下に置かず、Flow Logs を置かない。この VPC は1回の run の間だけ在り、ENI を持つ計算資源を載せない。記録は [private-aws-access/ADR-0301](docs/adr/0301-disposable-fixture-vpc-deviations.md) が持つ。
 
 alarm の閾値は、AWS の推奨値が無いので、このリポジトリの判断である（[private-aws-access/ADR-0202](docs/adr/0202-endpoint-alarm.md) 決定3）。
 

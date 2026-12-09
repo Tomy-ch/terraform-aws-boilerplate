@@ -19,7 +19,7 @@ Lambda code scanning は、Inspector が提供するリージョンが限られ�
 
 ## Decision
 
-1. Inspector の scan type の有効・無効は、AWS Organizations の Amazon Inspector policy で配る。policy の型の有効化・文書の形・付け先は `organization-baseline` が持ち（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定12）、有効にする scan type とリージョンは、この ADR が決める。
+1. Inspector の scan type の有効・無効は、AWS Organizations の Amazon Inspector policy で配る。policy の型の有効化・文書の形・付け先は `organization-baseline` が持ち（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定13）、有効にする scan type とリージョンは、この ADR が決める。
 2. 有効にする scan type とリージョンを次とする。scan type とリージョンの列挙を持つのは、この決定だけである（repository-wide/ADR-0701 (documentation-ownership-and-language) 決定1）。
 
    | scan type（policy の key） | 有効にするリージョン |
@@ -41,7 +41,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。照らし�
 
 - 外れる公式推奨
   - "Amazon Inspector code security scanning SHOULD be enabled." policy に書かない（決定2）
-  - "Amazon Inspector Lambda code scanning SHOULD be enabled." のうち、Inspector が提供しない 7 リージョン（us-west-1・ca-central-1・sa-east-1・eu-west-3・ap-northeast-2・ap-northeast-3・ap-south-1）の分。リージョンを単位にする設定を集合のすべてに置く方針（repository-wide/ADR-0209 決定7）からの例外としての記録は、organization-baseline/ADR-0101 決定12 の下が持つ
+  - "Amazon Inspector Lambda code scanning SHOULD be enabled." のうち、Inspector が提供しない 7 リージョン（us-west-1・ca-central-1・sa-east-1・eu-west-3・ap-northeast-2・ap-northeast-3・ap-south-1）の分。リージョンを単位にする設定を集合のすべてに置く方針（repository-wide/ADR-0209 決定7）からの例外としての記録は、organization-baseline/ADR-0101 決定13 の下が持つ
 - 外れる理由
   - Code Security は、何を走査の対象にし、何に課金されるかを、このリポジトリが確かめていない。対象になるコードのリポジトリとの接続を、このリポジトリは持たない
   - Lambda code scanning は、7 リージョンで提供が無い

@@ -27,10 +27,10 @@ statement_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
-	"deny-detection-stop",
+	"deny-detection-stop", "deny-unused-regions",
 }
 
-# Inspector の policy の宣言（organization-baseline/ADR-0101 決定12、security-tooling/ADR-0401 決定2）。
+# Inspector の policy の宣言（organization-baseline/ADR-0101 決定13、security-tooling/ADR-0401 決定2）。
 inspector_decl := object.get(ob, "inspector", null)
 
 # リージョンの集合は repository-wide/ADR-0209 の写し（data.policy_plan.default_regions。正は modules/default-regions）。
@@ -282,13 +282,43 @@ covers(patterns, action) if {
 	glob.match(p, [], action)
 }
 
-# NotAction の Deny は、拒む Action を列挙できず、どの規則の covers も読めない。
+# denies は、文 s が action を拒む Action に含むか。NotAction の文は、一覧に当たらない Action を拒む。
+denies(s, action) if {
+	object.get(s, "NotAction", null) == null
+	covers(object.get(s, "Action", []), action)
+}
+
+denies(s, action) if {
+	not_actions := object.get(s, "NotAction", null)
+	not_actions != null
+	not covers(not_actions, action)
+}
+
+star_resource(s) if lib.as_array(object.get(s, "Resource", null)) == ["*"]
+
+# NotAction を使えるのは、文の形のすべてを専用の規則が閉じる policy（PLAN-ORG-15）の、Action と NotResource を持たない
+# Resource "*" の Deny だけ。ほかの policy の規則は Action だけを読むので、NotAction の文を足すと拒む範囲が黙って広がる。
+not_action_policies := {"deny-unused-regions"}
+
 deny contains msg if {
 	some key in (scp_keys | rcp_keys)
 	some s in statements(key)
+	"NotAction" in object.keys(s)
+	not notaction_allowed(key, s)
+	msg := sprintf("[PLAN-ORG-04] policy %s の文 %v が NotAction を使っています。NotAction を使えるのは %v の、Action と NotResource を持たない Resource \"*\" の Deny で、空でない文字列の並びだけです", [key, object.get(s, "Sid", ""), not_action_policies])
+}
+
+notaction_allowed(key, s) if {
+	key in not_action_policies
 	s.Effect == "Deny"
-	object.get(s, "NotAction", null) != null
-	msg := sprintf("[PLAN-ORG-04] policy %s の Deny が NotAction を使っています。拒む Action を列挙してください", [key])
+	star_resource(s)
+	not "Action" in object.keys(s)
+	not "NotResource" in object.keys(s)
+	is_array(s.NotAction)
+	count(s.NotAction) > 0
+	every a in s.NotAction {
+		is_string(a)
+	}
 }
 
 spares_root_session(s) if s.Condition.Null["aws:AssumedRoot"] == "true"
@@ -308,7 +338,7 @@ deny contains msg if {
 	some s in statements(key)
 	s.Effect == "Deny"
 	some action in task_actions
-	covers(object.get(s, "Action", []), action)
+	denies(s, action)
 	not spares_root_session(s)
 	msg := sprintf("[PLAN-ORG-04] SCP %s が、sts:AssumeRoot の回復の Action %s を root のセッションに拒みます", [key, action])
 }
@@ -432,7 +462,7 @@ deny contains msg if {
 	some key in rcp_keys
 	some s in statements(key)
 	some action in {"sts:assumerolewithwebidentity", "sts:assumerolewithsaml"}
-	covers(object.get(s, "Action", []), action)
+	denies(s, action)
 	msg := sprintf("[PLAN-ORG-07] RCP %s が %s を拒みます", [key, action])
 }
 
@@ -1170,7 +1200,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-10] アカウント %s が宣言した OU %s に置かれていないか、置き先が plan で決まりません", [env, a.ou])
 }
 
-# Inspector の有効化の policy（organization-baseline/ADR-0101 決定12。scan type とリージョンは security-tooling/ADR-0401 決定2）。
+# Inspector の有効化の policy（organization-baseline/ADR-0101 決定13。scan type とリージョンは security-tooling/ADR-0401 決定2）。
 inspector_key := "inspector-scans"
 
 inspector_changes := [c | some c in policy_changes; object.get(c.rc.change.after, "type", null) == "INSPECTOR_POLICY"]
@@ -1325,4 +1355,149 @@ deny contains msg if {
 	extra := code_unavailable - region_set
 	count(extra) > 0
 	msg := sprintf("[PLAN-ORG-13] 宣言の lambda_code_unavailable_regions に default_regions.aws の外のリージョン %v があります", [extra])
+}
+
+# 使うリージョンの外への要求の拒否（repository-wide/ADR-0209、organization-baseline/ADR-0101）。宣言 unused_regions の
+# not_actions は AWS の例の SCP の NotAction、used_regions は使うリージョン。
+unused_regions := object.get(ob, "unused_regions", {})
+
+declared_used_regions := {r | some r in lib.as_array(object.get(unused_regions, "used_regions", []))}
+
+declared_not_actions := {a | some a in lib.as_array(object.get(unused_regions, "not_actions", []))}
+
+unused_exception_pattern := `^arn:aws:iam::([0-9]{12}):role/([a-z0-9]+)-(security|log-archive|sandbox|dev|stg|prd)-ci-(plan|apply)$`
+
+deny contains msg if {
+	count(declared_used_regions) == 0
+	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions が空です"
+}
+
+deny contains msg if {
+	count(declared_not_actions) == 0
+	msg := "[PLAN-ORG-15] 宣言 unused_regions.not_actions が空です"
+}
+
+deny contains msg if {
+	count(declared_used_regions) > 0
+	not "us-east-1" in declared_used_regions
+	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions に us-east-1 がありません"
+}
+
+deny contains msg if {
+	content("deny-unused-regions")
+	count(statements("deny-unused-regions")) != 1
+	msg := "[PLAN-ORG-15] deny-unused-regions の文が1つではありません"
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	not unused_regions_frame(s)
+	msg := "[PLAN-ORG-15] deny-unused-regions の文が、Sid・Effect・NotAction・Resource・Condition だけを持つ、Resource \"*\" の Deny ではありません"
+}
+
+unused_regions_frame(s) if {
+	object.keys(s) - {"Sid", "Effect", "NotAction", "Resource", "Condition"} == set()
+	s.Effect == "Deny"
+	star_resource(s)
+	object.get(s, "Action", null) == null
+	object.get(s, "NotResource", null) == null
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	listed := lib.as_array(object.get(s, "NotAction", []))
+	got := {a | some a in listed}
+	not unused_not_actions_match(listed, got)
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います（余分 %v、不足 %v）", [got - declared_not_actions, declared_not_actions - got])
+}
+
+# 集合の比較は重複を消すので、件数も宣言と同じことを求める。
+unused_not_actions_match(listed, got) if {
+	got == declared_not_actions
+	count(listed) == count(got)
+	count(lib.as_array(object.get(unused_regions, "not_actions", []))) == count(declared_not_actions)
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	got := object.keys(object.get(s, "Condition", {}))
+	got != {"StringNotEquals", "ArnNotLike", "Null"}
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の条件の演算子 %v が、StringNotEquals・ArnNotLike・Null ではありません", [got])
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	not unused_regions_requested(s)
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の条件が、aws:RequestedRegion が宣言の使うリージョン %v の外のときだけを拒む形ではありません", [declared_used_regions])
+}
+
+unused_regions_requested(s) if {
+	c := s.Condition.StringNotEquals
+	object.keys(c) == {"aws:RequestedRegion"}
+	{r | some r in lib.as_array(c["aws:RequestedRegion"])} == declared_used_regions
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	not s.Condition.Null == {"aws:AssumedRoot": "true"}
+	msg := "[PLAN-ORG-15] deny-unused-regions が、条件 Null aws:AssumedRoot = true で sts:AssumeRoot の特権のセッションを外していません（organization-baseline/ADR-0101 決定8）"
+}
+
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	not unused_regions_exceptions(s)
+	msg := "[PLAN-ORG-15] deny-unused-regions の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role の、アカウントの ID を持つ ARN のちょうど12ではありません"
+}
+
+unused_regions_exception_projects contains m[2] if {
+	some s in statements("deny-unused-regions")
+	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
+	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
+}
+
+# 例外の role の project は、plan の policy の名前（<project>-deny-unused-regions）から読んだ project と一致させる。
+unused_regions_named_project := trim_suffix(name, "-deny-unused-regions") if {
+	name := after(policy_addresses["deny-unused-regions"]).name
+	is_string(name)
+	endswith(name, "-deny-unused-regions")
+}
+
+deny contains msg if {
+	content("deny-unused-regions")
+	not unused_regions_named_project
+	msg := "[PLAN-ORG-15] deny-unused-regions の名前が plan で決まらないか、<project>-deny-unused-regions の形ではありません"
+}
+
+deny contains msg if {
+	some project in unused_regions_exception_projects
+	project != unused_regions_named_project
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外の role の project %s が、policy の名前の project %s と違います", [project, unused_regions_named_project])
+}
+
+unused_regions_exceptions(s) if {
+	c := s.Condition.ArnNotLike
+	object.keys(c) == {"aws:PrincipalArn"}
+	values := lib.as_array(c["aws:PrincipalArn"])
+	every v in values {
+		regex.match(unused_exception_pattern, v)
+	}
+	parts := {[m[2], m[3], m[4]] | some v in values; m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]}
+	count(parts) == 12
+	count(values) == 12
+	count({x[0] | some x in parts}) == 1
+}
+
+declared_account_id(env) := after(accounts[env].address).id
+
+# not の中の関数の呼び出しは not の外へ出されるので、ID が未定義のとき規則ごと黙る。比べは別の規則に置く。
+declared_account_id_is(env, id) if declared_account_id(env) == id
+
+# 例外の ARN のアカウントは、その env の宣言したアカウントの plan の ID でなければならない（名前だけでは、別のアカウントの
+# 同じ名前の role も外す）。
+deny contains msg if {
+	some s in statements("deny-unused-regions")
+	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
+	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
+	not declared_account_id_is(m[3], m[1])
+	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外 %s のアカウントが、宣言の %s のアカウントの ID ではないか、その ID が plan で決まりません", [v, m[3]])
 }

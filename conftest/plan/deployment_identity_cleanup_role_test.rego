@@ -29,6 +29,7 @@ decl := {
 		"audit-evidence": {"prefix": "itae", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence\"]"])]},
 		"account-baseline": {"prefix": "itab"},
 		"private-aws-access": {"prefix": "itpa", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-private-aws-access\"]"])]},
+		"image-registry": {"prefix": "itir", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-image-registry\"]"])]},
 	},
 }
 
@@ -80,6 +81,8 @@ alarm_denial := {"Sid": "DenyResidentAlarms", "Effect": "Deny", "Action": "*", "
 
 trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudtrail:*:111111111111:trail/tabp-*"}
 
+ecr_denial := {"Sid": "DenyResidentRepositories", "Effect": "Deny", "NotAction": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:*:111111111111:repository/tabp-*"}
+
 topic_denial := {"Sid": "DenyResidentTopics", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sns:*:111111111111:tabp-*"}
 
 ec2_denial := {
@@ -90,7 +93,7 @@ ec2_denial := {
 	"Condition": {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}},
 }
 
-resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial]
+resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial]
 
 # resource type を持たない Action は Resource "*" の文で許す。
 unscoped := [{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
@@ -248,7 +251,13 @@ test_violation_replica_tags_malformed if {
 
 usecases_message := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が"
 
-with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})
+# 見たい違いのほかで、表の key の集合を揃える。
+with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": with_image_registry(u)})
+
+with_image_registry(u) := object.union({"image-registry": {"prefix": "zzir"}}, u) if {
+	is_object(u)
+	count(u) > 0
+} else := u
 
 test_violation_replica_usecases_malformed if {
 	fixture.has(usecases_message, messages_with_decl(input_with(valid), object.remove(decl, ["replica_usecases"])))
@@ -312,7 +321,7 @@ two_usecase_names := {
 }
 
 messages_with_two_usecases(u) := msgs if {
-	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(with_usecases(u)) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as management with p.usecase_names as two_usecase_names
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as management with p.usecase_names as two_usecase_names
 }
 
 # 2つの usecase の接頭辞は、宣言のどちらの順でも、互いの前方一致を受けない。
@@ -769,7 +778,7 @@ test_violation_uncleaned_tag_condition_for_key_deletion if {
 
 # 両方から消すと、01 の部分集合の検査は通る。
 test_violation_new_resident_denials_absent_in_both_roles if {
-	every c in [["DenyResidentLogs", "Logs"], ["DenyResidentAlarms", "alarm"], ["DenyResidentTrails", "trail"]] {
+	every c in [["DenyResidentLogs", "Logs"], ["DenyResidentAlarms", "alarm"], ["DenyResidentTrails", "trail"], ["DenyResidentRepositories", "ECR"]] {
 		kept := [s | some s in resident_denials; s.Sid != c[0]]
 		both := fixture.plan([role, policy(without(valid, c[0])), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy])
 		msgs := messages_for(both)
@@ -861,6 +870,71 @@ test_violation_listed_statement_with_extra_condition if {
 	msgs := messages_for(input_with(array.concat(valid, [x])))
 	fixture.has(extra_message, msgs)
 	count(msgs) == 1
+}
+
+# --- image-registry の複製（決定24 の image-registry の項） ---
+
+# 検証の role の Deny も同じ文に揃えて、部分集合の検査（同じ文であること）でなく形の検査で落ちることを見る。
+test_violation_ecr_deny_weakened if {
+	every x in [
+		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "ecr:*"}),
+		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "*"}),
+		object.union(ecr_denial, {"NotAction": []}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", null]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DescribeRepositories"]}),
+		object.union(ecr_denial, {"NotAction": "ecr:Describe*"}),
+		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
+		object.union(ecr_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
+		object.union(ecr_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/tabp-*"}),
+		object.union(ecr_denial, {"Resource": ["arn:aws:ecr:*:111111111111:repository/tabp-*", "arn:aws:ecr:*:111111111111:repository/other-*"]}),
+		object.union(ecr_denial, {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
+		object.union(object.remove(ecr_denial, ["Resource"]), {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
+	] {
+		kept := array.concat([s | some s in resident_denials; s.Sid != "DenyResidentRepositories"], [x])
+		both := fixture.plan([role, policy(replaced(valid, "DenyResidentRepositories", x)), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy, exclusive([])])
+		fixture.has(resident_message("ECR"), messages_for(both))
+	}
+}
+
+# 2つの role の Deny を同じ表記に揃えて、1要素の配列と大文字小文字の違いを受けることを見る。
+test_pass_ecr_deny_case_and_array if {
+	every spared in [["ecr:DescribeRepositories"], "ECR:describeREPOSITORIES", ["ECR:DESCRIBEREPOSITORIES"]] {
+		x := object.union(ecr_denial, {"NotAction": spared})
+		kept := array.concat([s | some s in resident_denials; s.Sid != "DenyResidentRepositories"], [x])
+		both := fixture.plan([role, policy(replaced(valid, "DenyResidentRepositories", x)), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy, exclusive([])])
+		count(messages_for(both)) == 0
+	}
+}
+
+test_violation_ecr_deny_missing_in_cleanup_only if {
+	only_resident_missing(messages_for(input_with(without(valid, "DenyResidentRepositories"))), "ECR")
+}
+
+test_violation_ecr_allow_on_cleanup_role if {
+	every a in ["ecr:DescribeRepositories", "ecr:ListTagsForResource", "ecr:DeleteRepository", "ecr:BatchDeleteImage"] {
+		x := {"Sid": "Extra", "Effect": "Allow", "Action": a, "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"}
+		fixture.has(action_message(a), messages_for(input_with(array.concat(valid, [x]))))
+	}
+}
+
+test_violation_allow_on_image_registry_replica if {
+	count(messages_for(input_with(valid))) == 0
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itir*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "image-registry"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteRole", "Resource": "arn:aws:iam::111111111111:role/itir*-sandbox-ecr-publish-*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/itir*-sandbox-ecr"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itir*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "image-registry"}}},
+	] {
+		fixture.has(uncleaned_message, messages_for(input_with(array.concat(valid, [x]))))
+	}
+}
+
+test_pass_image_registry_is_uncleaned if {
+	"image-registry" in p.uncleaned
+	p.usecase_names["image-registry"] == {}
 }
 
 # --- private-aws-access（01 の Topic と EC2 の Deny、09） ---
