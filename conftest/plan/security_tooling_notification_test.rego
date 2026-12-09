@@ -629,7 +629,8 @@ test_violation_notification_rate_queries_in_real_provider_shape if {
 		json.patch(n_queries_real, [{"op": "replace", "path": "/0/expression", "value": "attempts"}]),
 		json.patch(n_queries_real, [{"op": "replace", "path": "/1/metric/0/unit", "value": "Bytes"}]),
 		json.patch(n_queries_real, [{"op": "replace", "path": "/2/expression", "value": ""}]),
-		json.patch(n_queries_real, [{"op": "replace", "path": "/0/period", "value": 0}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/0/period", "value": 60}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/0/metric/0/period", "value": 0}]),
 		json.patch(n_queries_real, [{"op": "replace", "path": "/1/metric/0/stat", "value": ""}]),
 	] {
 		n_msgs(n_with({"success-rate": with_after(n_rate_alarm, "metric_query", qs)})) == {n_rate_msg}
@@ -681,4 +682,99 @@ test_violation_notification_declared_outside_module if {
 test_pass_notification_other_types_in_module if {
 	x := rc(concat("", [ndecl.module, "aws_cloudwatch_log_group.extra"]), "aws_cloudwatch_log_group", {"name": "x"})
 	count(n_msgs(array.concat(n_valid, [x]))) == 0
+}
+
+# 在る資源の plan（変更の無い plan）は、state から読み戻した値を after に持つ。実の Provider は、書かない文字列の欄を空の文字列、
+# alarm の period を 0、dimensions を空の map で読み戻す。
+n_read(rc_value, overrides) := json.patch(rc_value, [{"op": "add", "path": sprintf("/change/after/%s", [k]), "value": v} | some k, v in overrides])
+
+n_rule_read := n_read(n_rule, {"event_bus_name": "default", "schedule_expression": "", "role_arn": ""})
+
+n_target_read := n_read(n_target, {"event_bus_name": "default", "role_arn": "", "input": "", "input_path": ""})
+
+n_count_alarm_read(kind) := n_read(n_count_alarm(kind), {"unit": "", "extended_statistic": ""})
+
+n_queries_read := [json.patch(q, [{"op": "replace", "path": "/period", "value": 0}]) | some q in n_queries_real]
+
+n_rate_alarm_read := n_read(n_rate_alarm, {"namespace": "", "metric_name": "", "statistic": "", "unit": "", "extended_statistic": "", "period": 0, "dimensions": {}, "metric_query": n_queries_read})
+
+n_read_parts := {
+	"rule": n_rule_read,
+	"target": n_target_read,
+	"failed": n_count_alarm_read("failed"),
+	"dlq-sent": n_count_alarm_read("dlq-sent"),
+	"dlq-failed": n_count_alarm_read("dlq-failed"),
+	"success-rate": n_rate_alarm_read,
+}
+
+test_pass_notification_existing_resources_shape if {
+	count(n_msgs(n_with(n_read_parts))) == 0
+}
+
+# object.union は object の値を再帰で合わせるので、1つの鍵を丸ごと差し替える形で組む。
+n_read_with(key, x) := object.union(object.remove(n_read_parts, [key]), {key: x})
+
+n_read_only(key, attr, value, id) if {
+	got := n_msgs(n_with(n_read_with(key, with_after(n_read_parts[key], attr, value))))
+	count(got) == 1
+	every m in got { startswith(m, id) }
+}
+
+# 読み替えるのは、書かない欄の空の値だけである。値の在る欄は、在る資源の形でも落ちる。
+test_violation_notification_existing_rule if {
+	n_read_only("rule", "schedule_expression", "rate(5 minutes)", "[PLAN-SECTOOL-09]")
+	n_read_only("rule", "role_arn", "arn:aws:iam::123456789012:role/x", "[PLAN-SECTOOL-09]")
+	n_read_only("rule", "name", "", "[PLAN-SECTOOL-09]")
+	n_read_only("rule", "state", "", "[PLAN-SECTOOL-09]")
+	n_read_only("rule", "event_bus_name", "", "[PLAN-SECTOOL-09]")
+	n_read_only("rule", "event_pattern", "", "[PLAN-SECTOOL-09]")
+}
+
+test_violation_notification_existing_target if {
+	n_read_only("target", "role_arn", "arn:aws:iam::123456789012:role/x", "[PLAN-SECTOOL-10]")
+	n_read_only("target", "input", "{}", "[PLAN-SECTOOL-10]")
+	n_read_only("target", "input_path", "$.detail", "[PLAN-SECTOOL-10]")
+	n_read_only("target", "arn", "", "[PLAN-SECTOOL-10]")
+	n_read_only("target", "dead_letter_config", [{"arn": ""}], "[PLAN-SECTOOL-10]")
+	n_read_only("target", "retry_policy", [{"maximum_event_age_in_seconds": 0, "maximum_retry_attempts": 0}], "[PLAN-SECTOOL-10]")
+}
+
+test_violation_notification_existing_count_alarms if {
+	every kind in ["failed", "dlq-sent", "dlq-failed"] {
+		n_read_only(kind, "unit", "Bytes", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "extended_statistic", "p99", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "namespace", "", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "metric_name", "", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "statistic", "", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "period", 0, "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "dimensions", {}, "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "threshold", 0, "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "alarm_name", "", "[PLAN-SECTOOL-12]")
+	}
+}
+
+test_violation_notification_existing_rate_alarm if {
+	n_read_only("success-rate", "namespace", "AWS/Events", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "metric_name", "FailedInvocations", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "statistic", "Sum", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "unit", "Percent", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "extended_statistic", "p99", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "period", 300, "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "dimensions", {"RuleName": "tabp-security-sec-guardduty"}, "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "threshold", 0, "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "treat_missing_data", "", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "metric_query", [], "[PLAN-SECTOOL-12]")
+}
+
+test_violation_notification_existing_rate_queries if {
+	every qs in [
+		json.patch(n_queries_read, [{"op": "replace", "path": "/0/period", "value": 60}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/0/metric/0/period", "value": 0}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/1/metric/0/dimensions", "value": {}}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/1/metric/0/namespace", "value": ""}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/2/expression", "value": ""}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/2/return_data", "value": false}]),
+	] {
+		n_msgs(n_with(n_read_with("success-rate", with_after(n_rate_alarm_read, "metric_query", qs)))) == {n_rate_msg}
+	}
 }
