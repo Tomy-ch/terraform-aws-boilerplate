@@ -80,7 +80,6 @@ import (
 )
 
 var (
-	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
 	errUsage = xerrors.New("使い方: replica-test project|apply|present|drift|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
@@ -288,7 +287,7 @@ func (o options) invalid() string {
 		return "-out は絶対パスにします"
 	case o.repo != "" && !filepath.IsAbs(o.repo):
 		return "-repo は絶対パスにします"
-	case o.roleARN != "" && !roleARNPattern.MatchString(o.roleARN):
+	case o.roleARN != "" && !replica.IntegrationRolePattern.MatchString(o.roleARN):
 		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
 	case o.resident != "" && !residentPattern.MatchString(o.resident):
 		return "-resident が常駐の project の形に当たりません"

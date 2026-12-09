@@ -1215,6 +1215,18 @@ func Test_job_checkProbeBinary(t *testing.T) {
 		assert.Empty(t, check(declarationsRepo(t)))
 	})
 
+	t.Run("検証の中身の binary の directory が無ければ、宣言の検査の入口が、その行を出して 1 で終える", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		delete(h.fs.Files, probeMain("state-backend"))
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Contains(t, out, "❌ usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: state-backend\n")
+		assert.NotContains(t, out, "✅")
+	})
+
 	t.Run("検証の中身の binary の directory が無ければ、その行を出す", func(t *testing.T) {
 		t.Parallel()
 

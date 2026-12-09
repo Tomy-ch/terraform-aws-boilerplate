@@ -22,6 +22,10 @@ import (
 var (
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
+	// IntegrationRolePattern は、検証の role（ADR-0602 決定13）の ARN の形。検証の driver と検証の入口が、fixture へ渡す前と
+	// 段を起動する前に、同じ形で確かめる。
+	IntegrationRolePattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
+
 	// ErrUsage は、引数が、段の入口の形に当たらないことを表します。
 	ErrUsage = xerrors.New("使い方: <道具> <段> -decl <宣言> -run <複製の project> -work <作業> [段ごとの flag]")
 	// ErrNoChecks は、段が確かめ（OK か Fail）を1つも出さずに終えたことを表します。

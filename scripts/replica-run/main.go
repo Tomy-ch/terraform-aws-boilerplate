@@ -2,9 +2,10 @@
 // usecase の検証の中身（scripts/replica-probe-<usecase>）を、宣言（Declaration.Steps）の段の順に、子として1つずつ起動する。
 // 自分では aws も terraform も起動しない（ADR-0702 決定24。道具を起動するのは子の目的ごとの binary）。
 //
-//	replica-run -decl <宣言> -work <作業> -bin <binary の置き場> -region <region> -resident <常駐の project> -profile <profile>
+//	replica-run -usecase <usecase> -work <作業> -bin <binary の置き場> -region <region> -resident <常駐の project> -profile <profile>
 //
-// 起動の前に、引数の形、宣言、2つの binary、検証の中身の段の登録（`replica-probe-<usecase> steps`）が宣言の probes と
+// 宣言は `scripts/replica-test/expected/<usecase>.json`（起動した directory からの相対）で、その usecase が -usecase と同じでなければ
+// 段を起動しない。起動の前に、引数の形、宣言、profile から組む検証の role の ARN と -resident の形（子と同じ規則）、2つの binary、検証の中身の段の登録（`replica-probe-<usecase> steps`）が宣言の probes と
 // post_probes とちょうど同じこと、段が受ける fixture の directory、環境の CI_ACCOUNT_ID を確かめ、どれかが当たらなければ
 // 段を1つも起動せずに 2 で終える。次に `replica-test project` で複製の project を受け取り、失敗すれば後を起動せずに 2 で終える。
 // その後はどの段が失敗しても、後片付け（destroy・residue）を含む残りの段を順に起動し、最後に `replica-test verdict` の
@@ -14,7 +15,7 @@
 // `usecases/<usecase>/tests/integration/replica`）・-lock（`usecases/<usecase>/reference/.terraform.lock.hcl`）・-role-arn
 // （`arn:aws:iam::<CI_ACCOUNT_ID>:role/<profile>`）、検証の中身の段には、段の登録（replica.Step.Flags）が持つ flag だけを
 // -region・-resident・-fixture（`usecases/<usecase>/tests/integration/<replica.Step.Fixture>`）の値で。path は起動した
-// directory（リポジトリの根）から絶対にする。子の環境は、親の環境から awsenv.Unset の変数を外し、AWS_PROFILE と
+// directory（リポジトリの根）から絶対にし、-bin も絶対にする。公開の面（CI のログ）へ出す行は replica.PublicLine に通す。子の環境は、親の環境から awsenv.Unset の変数を外し、AWS_PROFILE と
 // AWS_EC2_METADATA_DISABLED=true を足したもの（ADR-0702 決定26）。
 package main
 
@@ -44,14 +45,16 @@ const (
 	driver      = "replica-test"
 	probePrefix = "replica-probe-"
 	accountEnv  = "CI_ACCOUNT_ID"
+	declDir     = "scripts/replica-test/expected"
 )
 
 var (
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 	profilePattern  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	accountPattern  = regexp.MustCompile(`^[0-9]{12}$`)
+	usecasePattern  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-	errUsage   = xerrors.New("使い方: replica-run -decl <宣言> -work <作業> -bin <binary の置き場> -region <region> -resident <常駐の project> -profile <profile>")
+	errUsage   = xerrors.New("使い方: replica-run -usecase <usecase> -work <作業> -bin <binary の置き場> -region <region> -resident <常駐の project> -profile <profile>")
 	errPrecond = xerrors.New("❌ 検証の段を起動する前提が無いので、段を1つも起動しません")
 	errProject = xerrors.New("❌ 複製の project を受け取れないので、後の段を起動しません")
 	errLaunch  = xerrors.New("❌ 段を起動できませんでした")
@@ -76,6 +79,7 @@ type deps struct {
 }
 
 type options struct {
+	usecase  string
 	decl     string
 	work     string
 	bin      string
@@ -133,14 +137,14 @@ func hostExec(c child) ([]byte, int, error) {
 func run(argv []string, d deps) int {
 	p, err := prepare(argv, d)
 	if err != nil {
-		fmt.Fprintln(d.stdout, err.Error())
+		publish(d.stdout, err, "")
 
 		return 2
 	}
 
 	runName, err := p.project(d)
 	if err != nil {
-		fmt.Fprintln(d.stdout, err.Error())
+		publish(d.stdout, err, "")
 
 		return 2
 	}
@@ -150,7 +154,7 @@ func run(argv []string, d deps) int {
 	for _, step := range p.decl.Steps() {
 		path, args := p.stepArgs(step, runName)
 		if _, _, err := d.exec(child{path: path, args: args, env: p.env}); err != nil {
-			fmt.Fprintln(d.stdout, xerrors.Wrap(errLaunch, step).Error())
+			publish(d.stdout, xerrors.Wrap(errLaunch, step), runName)
 
 			launched = false
 		}
@@ -158,7 +162,7 @@ func run(argv []string, d deps) int {
 
 	_, code, err := d.exec(child{path: p.binary(driver), args: []string{"verdict", "-decl", p.o.decl, "-work", p.o.work}, env: p.env})
 	if err != nil {
-		fmt.Fprintln(d.stdout, xerrors.Wrap(errLaunch, "verdict").Error())
+		publish(d.stdout, xerrors.Wrap(errLaunch, "verdict"), runName)
 
 		return 2
 	}
@@ -168,6 +172,12 @@ func run(argv []string, d deps) int {
 	}
 
 	return code
+}
+
+// publish は、err の文を、公開の面へ出せる形（replica.PublicLine。run は複製の project で、まだ無ければ空文字）で w へ書きます。
+func publish(w io.Writer, err error, run string) {
+	line, _ := replica.PublicLine(err.Error(), run)
+	fmt.Fprintln(w, line)
 }
 
 // prepare は、引数と、段を起動する前提を確かめます。当たらなければ errUsage か errPrecond（どちらも段を起動しない）。
@@ -191,9 +201,25 @@ func prepare(argv []string, d deps) (plan, error) {
 		return plan{}, xerrors.Wrap(errPrecond, "起動した directory を読めない")
 	}
 
+	if !filepath.IsAbs(p.o.bin) {
+		p.o.bin = filepath.Join(p.root, p.o.bin)
+	}
+
 	p.decl, err = replica.ReadDeclaration(d.readFile, o.decl)
 	if err != nil {
 		return plan{}, xerrors.Wrap(errPrecond, "宣言を読めない")
+	}
+
+	if p.decl.Usecase != o.usecase {
+		return plan{}, xerrors.Wrap(errPrecond, "宣言の usecase が -usecase と違う")
+	}
+
+	if !replica.IntegrationRolePattern.MatchString(p.roleARN) {
+		return plan{}, xerrors.Wrap(errPrecond, "-profile から組む role の ARN が、検証の role の形でない")
+	}
+
+	if strings.HasPrefix(o.resident, p.decl.NamePrefix) {
+		return plan{}, xerrors.Wrap(errPrecond, "-resident が複製の接頭辞で始まる")
 	}
 
 	for _, name := range []string{driver, probePrefix + p.decl.Usecase} {
@@ -223,7 +249,7 @@ func parseArgs(argv []string) (options, error) {
 	fs.SetOutput(io.Discard)
 
 	values := map[string]*string{
-		"decl": &o.decl, "work": &o.work, "bin": &o.bin, "region": &o.region, "resident": &o.resident, "profile": &o.profile,
+		"usecase": &o.usecase, "work": &o.work, "bin": &o.bin, "region": &o.region, "resident": &o.resident, "profile": &o.profile,
 	}
 	for name, p := range values {
 		fs.StringVar(p, name, "", "")
@@ -240,6 +266,8 @@ func parseArgs(argv []string) (options, error) {
 	}
 
 	switch {
+	case !usecasePattern.MatchString(o.usecase):
+		return options{}, xerrors.Wrap(errUsage, "-usecase が usecase の名前の形でない")
 	case !filepath.IsAbs(o.work):
 		return options{}, xerrors.Wrap(errUsage, "-work は絶対パスにする")
 	case !publicdiag.IsRegion(o.region):
@@ -249,6 +277,8 @@ func parseArgs(argv []string) (options, error) {
 	case !profilePattern.MatchString(o.profile):
 		return options{}, xerrors.Wrap(errUsage, "-profile が profile の名前の形でない")
 	}
+
+	o.decl = declDir + "/" + o.usecase + ".json"
 
 	return o, nil
 }

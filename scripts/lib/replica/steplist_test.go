@@ -93,12 +93,14 @@ func TestParseSteps(t *testing.T) {
 	})
 
 	for name, raw := range map[string]string{
-		"空":                              ``,
-		"JSON でない":                       `steps`,
-		"段が0件":                           `{"steps":[]}`,
-		"steps の欄が無い":                    `{}`,
-		"知らない欄":                          `{"steps":[{"name":"e2e","flags":[],"tool":"aws"}]}`,
-		"JSON の後ろに続き":                    `{"steps":[{"name":"e2e","flags":[]}]} {}`,
+		"空":           ``,
+		"JSON でない":    `steps`,
+		"段が0件":        `{"steps":[]}`,
+		"steps の欄が無い": `{}`,
+		"知らない欄":       `{"steps":[{"name":"e2e","flags":[],"tool":"aws"}]}`,
+		"JSON の後ろに続き": `{"steps":[{"name":"e2e","flags":[]}]} {}`,
+		"JSON の後ろに閉じ括弧が1つ余る":             `{"steps":[{"name":"e2e","flags":[]}]}}`,
+		"steps の鍵が2つ":                    `{"steps":[{"name":"x","flags":[]}],"steps":[{"name":"e2e","flags":[]}]}`,
 		"名前の重なり":                         `{"steps":[{"name":"e2e","flags":[]},{"name":"e2e","flags":["region"]}]}`,
 		"名前が形の外":                         `{"steps":[{"name":"E2E","flags":[]}]}`,
 		"名前が driver の段":                  `{"steps":[{"name":"residue","flags":[]}]}`,

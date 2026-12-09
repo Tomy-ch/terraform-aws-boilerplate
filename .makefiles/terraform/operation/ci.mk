@@ -120,15 +120,17 @@ endef
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
-# $(1)=env $(2)=use case。段の順と引数は scripts/replica-run が宣言（CI_TEST_DECL）と検証の中身の段の登録から組み、検証の driver
+# $(1)=env $(2)=use case。段の順と引数は scripts/replica-run が宣言（CI_TEST_DECL と同じ file）と検証の中身の段の登録から組み、検証の driver
 # （scripts/replica-test）と検証の中身（scripts/replica-probe-<use case>）を順に起動する。どの段が落ちても後片付けまで起動し、
-# verdict の終了コードで終える。段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
+# verdict の終了コードで終える。段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。最後の verdict は、
+# replica-run が起動されなかったとき、段の結果が1つも無いことを 2 として落とす（runner は run ごとに新しい作業ディレクトリを持つ）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
 @$(call BUILD_SCRIPT_HOST,replica-run)
-@./$(SCRIPT_BIN)/replica-run -decl $(call CI_TEST_DECL,$(2)) -work "$(call CI_TEST_WORK,$(1),$(2))" -bin $(abspath $(SCRIPT_BIN)) -region "$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)"))" -resident $(TF_LOCAL_PROJECT) -profile $(TF_LOCAL_PROFILE)
+@./$(SCRIPT_BIN)/replica-run -usecase $(2) -work "$(call CI_TEST_WORK,$(1),$(2))" -bin $(abspath $(SCRIPT_BIN)) -region "$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)"))" -resident $(TF_LOCAL_PROJECT) -profile $(TF_LOCAL_PROFILE)
+@./$(SCRIPT_BIN)/replica-test verdict -decl $(call CI_TEST_DECL,$(2)) -work "$(call CI_TEST_WORK,$(1),$(2))"
 endef
 
 # 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。

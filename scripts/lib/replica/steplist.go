@@ -3,6 +3,7 @@ package replica
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"slices"
@@ -82,8 +83,8 @@ func listSteps(tool string, steps map[string]Step, rest []string, w io.Writer) i
 	return 0
 }
 
-// ParseSteps は、ListCommand の出力 raw を読み、段の登録を出力の順で返します。知らない欄、段の0件、名前の重なり、形に当たらない
-// 段（StepSpec.invalid）は ErrSteps にする。
+// ParseSteps は、ListCommand の出力 raw を読み、段の登録を出力の順で返します。知らない欄、JSON の後ろの続き、同じ object の
+// 同じ鍵、段の0件、名前の重なり、形に当たらない段（StepSpec.invalid）は ErrSteps にする。
 func ParseSteps(raw []byte) ([]StepSpec, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -93,8 +94,12 @@ func ParseSteps(raw []byte) ([]StepSpec, error) {
 		return nil, xerrors.Wrap(ErrSteps, "JSON として読めない")
 	}
 
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, xerrors.Wrap(ErrSteps, "JSON の後ろに続きが在る")
+	}
+
+	if DuplicateKeyExact(raw) {
+		return nil, xerrors.Wrap(ErrSteps, "同じ object に同じ鍵が2つ在る")
 	}
 
 	if len(l.Steps) == 0 {

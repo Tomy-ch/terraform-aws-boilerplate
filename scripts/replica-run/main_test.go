@@ -15,13 +15,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/fakeexec"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 // 合成の値。アカウント ID は 111111111111 だけを使う。
 const (
 	repo     = "/repo"
-	bin      = "/repo/bin"
+	bin      = "/opt/bin"
 	work     = "/work/test-sandbox-state-backend"
 	declPath = "scripts/replica-test/expected/state-backend.json"
 	thisRun  = "itsb1a2b3c4d1"
@@ -33,6 +34,8 @@ const (
 	sbDir   = "/repo/usecases/state-backend/tests/integration/"
 	roleARN = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
 	lock    = "/repo/usecases/state-backend/reference/.terraform.lock.hcl"
+	driverB = bin + "/replica-test"
+	probeB  = bin + "/replica-probe-state-backend"
 )
 
 // versionsDecl は、版を消す destroy の3段を持つ宣言。
@@ -50,8 +53,11 @@ const versionsSteps = `{"steps":[{"name":"backend-write","flags":["fixture"],"fi
 
 const postSteps = `{"steps":[{"name":"after","flags":["fixture"],"fixture":"replica"},{"name":"e2e","flags":["region"]}]}`
 
+// extraStep は、宣言に無い段を、JSON として読める形で1つ足した段の登録。
+var extraStep = strings.Replace(versionsSteps, `]}]}`, `]},{"name":"x","flags":[]}]}`, 1)
+
 var validArgs = []string{
-	"-decl", declPath, "-work", work, "-bin", bin, "-region", region, "-resident", resident, "-profile", profile,
+	"-usecase", "state-backend", "-work", work, "-bin", bin, "-region", region, "-resident", resident, "-profile", profile,
 }
 
 // fakeInfo は、stat が返す file か directory。
@@ -70,17 +76,22 @@ func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.dir }
 func (i fakeInfo) Sys() any           { return nil }
 
+// call は、起動した子の binary の path と引数。
+type call struct {
+	path string
+	args []string
+}
+
 // harness は、子の起動を記録し、段ごとの応答を返す。
 type harness struct {
 	environ []string
-	decl    string
+	decls   map[string]string // 宣言の path → 中身
 	steps   string
 	// stepCode と stepErr は、段の名前（子の最初の引数。destroy は destroy-<expect>）ごとの終了コードと起動の失敗。
 	stepCode map[string]int
 	stepErr  map[string]bool
 	project  string
 	files    map[string]bool // path → directory か
-	readErr  bool
 	getwdErr bool
 	calls    []child
 	out      bytes.Buffer
@@ -89,11 +100,9 @@ type harness struct {
 func newHarness(decl, steps string) *harness {
 	return &harness{
 		environ: []string{"PATH=/bin", "HOME=/h", "GITHUB_RUN_ID=9", "CI_ACCOUNT_ID=" + account},
-		decl:    decl, steps: steps, stepCode: map[string]int{}, stepErr: map[string]bool{}, project: thisRun + "\n",
-		files: map[string]bool{
-			bin + "/replica-test": false, bin + "/replica-probe-state-backend": false,
-			sbDir + "replica": true, sbDir + "backend-write": true,
-		},
+		decls:   map[string]string{declPath: decl}, steps: steps,
+		stepCode: map[string]int{}, stepErr: map[string]bool{}, project: thisRun + "\n",
+		files: map[string]bool{driverB: false, probeB: false, sbDir + "replica": true, sbDir + "backend-write": true},
 	}
 }
 
@@ -116,11 +125,12 @@ func (h *harness) deps() deps {
 			return repo, nil
 		},
 		readFile: func(path string) ([]byte, error) {
-			if h.readErr || path != declPath {
+			decl, ok := h.decls[path]
+			if !ok {
 				return nil, os.ErrNotExist
 			}
 
-			return []byte(h.decl), nil
+			return []byte(decl), nil
 		},
 		stat: func(path string) (fs.FileInfo, error) {
 			dir, ok := h.files[path]
@@ -155,20 +165,46 @@ func (h *harness) run(argv []string) int {
 	return run(argv, h.deps())
 }
 
-// launched は、起動した子を「binary の名前 引数」の行で返す。
-func (h *harness) launched() []string {
-	lines := make([]string, 0, len(h.calls))
+// launched は、起動した子を、binary の path と引数の組のまま返す。
+func (h *harness) launched() []call {
+	var out []call
 	for _, c := range h.calls {
-		lines = append(lines, filepath.Base(c.path)+" "+strings.Join(c.args, " "))
+		out = append(out, call{c.path, c.args})
 	}
 
-	return lines
+	return out
 }
+
+// 期待の列は Declaration.Steps から作らない（段の順の取り違えを、同じ関数の写しで見落とさない）。
+var (
+	common     = []string{"-decl", declPath, "-run", thisRun, "-work", work}
+	withRegion = slices.Concat(common, []string{"-region", region})
+
+	listCall    = call{probeB, []string{"steps"}}
+	projectCall = call{driverB, []string{"project", "-decl", declPath, "-work", work}}
+	applyCall   = call{driverB, slices.Concat([]string{"apply"}, withRegion,
+		[]string{"-fixture", sbDir + "replica", "-lock", lock, "-role-arn", roleARN})}
+	presentCall = call{driverB, slices.Concat([]string{"present"}, withRegion)}
+	driftCall   = call{driverB, slices.Concat([]string{"drift"}, withRegion, []string{"-fixture", sbDir + "replica", "-role-arn", roleARN})}
+	bwCall      = call{probeB, slices.Concat([]string{"backend-write"}, common, []string{"-fixture", sbDir + "backend-write"})}
+	e2eCall     = call{probeB, slices.Concat([]string{"e2e"}, withRegion)}
+	denyCall    = call{probeB, slices.Concat([]string{"deny"}, withRegion, []string{"-resident", resident})}
+	notEmpty    = call{driverB, slices.Concat([]string{"destroy"}, withRegion,
+		[]string{"-fixture", sbDir + "replica", "-role-arn", roleARN, "-expect", "not-empty"})}
+	emptyVers = call{driverB, slices.Concat([]string{"empty-versions"}, withRegion)}
+	clean     = call{driverB, slices.Concat([]string{"destroy"}, withRegion,
+		[]string{"-fixture", sbDir + "replica", "-role-arn", roleARN, "-expect", "clean"})}
+	residueCall = call{driverB, slices.Concat([]string{"residue"}, withRegion)}
+	verdictCall = call{driverB, []string{"verdict", "-decl", declPath, "-work", work}}
+
+	versionsCalls = []call{
+		listCall, projectCall, applyCall, presentCall, driftCall, bwCall, e2eCall, denyCall,
+		notEmpty, emptyVers, clean, residueCall, verdictCall,
+	}
+)
 
 func Test_run(t *testing.T) {
 	t.Parallel()
-
-	common := " -decl " + declPath + " -run " + thisRun + " -work " + work
 
 	t.Run("版を消す宣言では、宣言の段の順に、閉じた集合の引数で子を起動し、verdict の終了コードで終える", func(t *testing.T) {
 		t.Parallel()
@@ -177,22 +213,8 @@ func Test_run(t *testing.T) {
 		h.stepCode["verdict"] = 1
 
 		require.Equal(t, 1, h.run(validArgs))
-		// 期待の列は Declaration.Steps から作らない（段の順の取り違えを、同じ関数の写しで見落とさない）。
-		assert.Equal(t, []string{
-			"replica-probe-state-backend steps",
-			"replica-test project -decl " + declPath + " -work " + work,
-			"replica-test apply" + common + " -region " + region + " -fixture " + sbDir + "replica -lock " + lock + " -role-arn " + roleARN,
-			"replica-test present" + common + " -region " + region,
-			"replica-test drift" + common + " -region " + region + " -fixture " + sbDir + "replica -role-arn " + roleARN,
-			"replica-probe-state-backend backend-write" + common + " -fixture " + sbDir + "backend-write",
-			"replica-probe-state-backend e2e" + common + " -region " + region,
-			"replica-probe-state-backend deny" + common + " -region " + region + " -resident " + resident,
-			"replica-test destroy" + common + " -region " + region + " -fixture " + sbDir + "replica -role-arn " + roleARN + " -expect not-empty",
-			"replica-test empty-versions" + common + " -region " + region,
-			"replica-test destroy" + common + " -region " + region + " -fixture " + sbDir + "replica -role-arn " + roleARN + " -expect clean",
-			"replica-test residue" + common + " -region " + region,
-			"replica-test verdict -decl " + declPath + " -work " + work,
-		}, h.launched())
+		assert.Equal(t, versionsCalls, h.launched())
+		assert.Empty(t, h.out.String())
 	})
 
 	t.Run("destroy が clean だけの宣言では、版を消す2段を起動せず、後の段を最後の destroy と residue の間で起動する", func(t *testing.T) {
@@ -201,17 +223,48 @@ func Test_run(t *testing.T) {
 		h := newHarness(postDecl, postSteps)
 
 		require.Equal(t, 0, h.run(validArgs))
-		assert.Equal(t, []string{
-			"replica-probe-state-backend steps",
-			"replica-test project -decl " + declPath + " -work " + work,
-			"replica-test apply" + common + " -region " + region + " -fixture " + sbDir + "replica -lock " + lock + " -role-arn " + roleARN,
-			"replica-test present" + common + " -region " + region,
-			"replica-test drift" + common + " -region " + region + " -fixture " + sbDir + "replica -role-arn " + roleARN,
-			"replica-probe-state-backend e2e" + common + " -region " + region,
-			"replica-test destroy" + common + " -region " + region + " -fixture " + sbDir + "replica -role-arn " + roleARN + " -expect clean",
-			"replica-probe-state-backend after" + common + " -fixture " + sbDir + "replica",
-			"replica-test residue" + common + " -region " + region,
-			"replica-test verdict -decl " + declPath + " -work " + work,
+		assert.Equal(t, []call{
+			listCall, projectCall, applyCall, presentCall, driftCall, e2eCall, clean,
+			{probeB, slices.Concat([]string{"after"}, common, []string{"-fixture", sbDir + "replica"})},
+			residueCall, verdictCall,
+		}, h.launched())
+	})
+
+	t.Run("別の usecase では、その usecase の binary・fixture・lock を使い、相対の -bin を起動した directory から絶対にする", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			otherPath = "scripts/replica-test/expected/other-uc.json"
+			otherDecl = `{"usecase":"other-uc","name_prefix":"itzz","project_max_length":16,"fixture_vars":[],
+"kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
+"residue":[],"probes":["check"],"destroy":["clean"]}`
+			d = "/repo/tmp/bin/replica-test"
+			p = "/repo/tmp/bin/replica-probe-other-uc"
+			f = "/repo/usecases/other-uc/tests/integration/"
+		)
+
+		h := newHarness(otherDecl, `{"steps":[{"name":"check","flags":["fixture","resident"],"fixture":"probe-fixture"}]}`)
+		h.decls = map[string]string{otherPath: otherDecl}
+		h.project = "itzz1a2b3c4d1\n"
+		h.files = map[string]bool{d: false, p: false, f + "replica": true, f + "probe-fixture": true}
+
+		args := slices.Clone(validArgs)
+		args[1], args[5] = "other-uc", "tmp/bin"
+
+		require.Equal(t, 0, h.run(args))
+
+		c := []string{"-decl", otherPath, "-run", "itzz1a2b3c4d1", "-work", work}
+		assert.Equal(t, []call{
+			{p, []string{"steps"}},
+			{d, []string{"project", "-decl", otherPath, "-work", work}},
+			{d, slices.Concat([]string{"apply"}, c, []string{"-region", region, "-fixture", f + "replica",
+				"-lock", "/repo/usecases/other-uc/reference/.terraform.lock.hcl", "-role-arn", roleARN})},
+			{d, slices.Concat([]string{"present"}, c, []string{"-region", region})},
+			{d, slices.Concat([]string{"drift"}, c, []string{"-region", region, "-fixture", f + "replica", "-role-arn", roleARN})},
+			{p, slices.Concat([]string{"check"}, c, []string{"-fixture", f + "probe-fixture", "-resident", resident})},
+			{d, slices.Concat([]string{"destroy"}, c, []string{"-region", region, "-fixture", f + "replica", "-role-arn", roleARN, "-expect", "clean"})},
+			{d, slices.Concat([]string{"residue"}, c, []string{"-region", region})},
+			{d, []string{"verdict", "-decl", otherPath, "-work", work}},
 		}, h.launched())
 	})
 
@@ -222,7 +275,7 @@ func Test_run(t *testing.T) {
 		h.environ = append(h.environ, "AWS_ACCESS_KEY_ID=x", "AWS_PROFILE=other", "TF_VAR_project=y", "ACTIONS_ID_TOKEN_REQUEST_TOKEN=z")
 
 		h.run(validArgs)
-		require.NotEmpty(t, h.calls)
+		require.Len(t, h.calls, len(versionsCalls))
 
 		want := []string{
 			"PATH=/bin", "HOME=/h", "GITHUB_RUN_ID=9", "CI_ACCOUNT_ID=" + account,
@@ -233,50 +286,49 @@ func Test_run(t *testing.T) {
 		}
 	})
 
-	t.Run("段が 1 や 2 で終わっても、後片付けと verdict まで起動する", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		codes map[string]int
+		want  int
+	}{
+		"途中の段が 2 でも verdict が 0 なら 0":                 {map[string]int{"apply": 2, "e2e": 1}, 0},
+		"途中の段が 2 で verdict が 1 なら 1":                  {map[string]int{"apply": 2, "verdict": 1}, 1},
+		"どの段も 0 で verdict が 2 なら 2":                   {map[string]int{"verdict": 2}, 2},
+		"後片付けの段が落ちても、残りの段と verdict まで起動して verdict の値": {map[string]int{"destroy-not-empty": 1, "residue": 2, "verdict": 1}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		h := newHarness(versionsDecl, versionsSteps)
-		h.stepCode["apply"] = 2
-		h.stepCode["e2e"] = 1
-		h.stepCode["destroy-not-empty"] = 1
-		h.stepCode["verdict"] = 2
+			h := newHarness(versionsDecl, versionsSteps)
+			h.stepCode = c.codes
 
-		require.Equal(t, 2, h.run(validArgs))
-		assert.Len(t, h.calls, 13)
-		assert.Equal(t, "verdict", h.calls[len(h.calls)-1].args[0])
-	})
+			require.Equal(t, c.want, h.run(validArgs))
+			assert.Equal(t, versionsCalls, h.launched())
+		})
+	}
 
-	t.Run("段を起動できなければ、後の段と verdict まで起動し、verdict が 0 でも 2 で終える", func(t *testing.T) {
-		t.Parallel()
+	for name, verdict := range map[string]int{"0": 0, "1": 1} {
+		t.Run("段を起動できなければ、後の段と verdict まで起動し、verdict が "+name+" でも 2 で終える", func(t *testing.T) {
+			t.Parallel()
 
-		h := newHarness(versionsDecl, versionsSteps)
-		h.stepErr["deny"] = true
+			h := newHarness(versionsDecl, versionsSteps)
+			h.stepErr["deny"] = true
+			h.stepCode["verdict"] = verdict
 
-		require.Equal(t, 2, h.run(validArgs))
-		assert.Len(t, h.calls, 13)
-		assert.Contains(t, h.out.String(), "deny: ❌ 段を起動できませんでした")
-	})
+			require.Equal(t, 2, h.run(validArgs))
+			assert.Equal(t, versionsCalls, h.launched())
+			assert.Equal(t, "deny: ❌ 段を起動できませんでした\n", h.out.String())
+		})
+	}
 
-	t.Run("前提が無ければ、その行を出し、段を1つも起動せずに 2", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(versionsDecl, versionsSteps)
-		delete(h.files, sbDir+"backend-write")
-
-		require.Equal(t, 2, h.run(validArgs))
-		assert.Equal(t, []string{"steps"}, firstArgs(h.calls))
-		assert.Contains(t, h.out.String(), "段を1つも起動しません")
-	})
-
-	t.Run("verdict を起動できなければ 2", func(t *testing.T) {
+	t.Run("verdict を起動できなければ、すべての段を起動したうえで 2", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(versionsDecl, versionsSteps)
 		h.stepErr["verdict"] = true
 
 		require.Equal(t, 2, h.run(validArgs))
-		assert.Contains(t, h.out.String(), "verdict: ❌ 段を起動できませんでした")
+		assert.Equal(t, versionsCalls, h.launched())
+		assert.Equal(t, "verdict: ❌ 段を起動できませんでした\n", h.out.String())
 	})
 
 	for name, setup := range map[string]func(h *harness){
@@ -294,19 +346,69 @@ func Test_run(t *testing.T) {
 			setup(h)
 
 			require.Equal(t, 2, h.run(validArgs))
-			assert.Equal(t, []string{"steps", "project"}, firstArgs(h.calls))
-			assert.Contains(t, h.out.String(), "複製の project を受け取れない")
+			assert.Equal(t, []call{listCall, projectCall}, h.launched())
+			assert.Equal(t, errProject.Error()+"\n", h.out.String())
 		})
 	}
-}
 
-func firstArgs(calls []child) []string {
-	out := make([]string, 0, len(calls))
-	for _, c := range calls {
-		out = append(out, c.args[0])
+	// 前提が無いときは、段を1つも起動しない。宣言を読んだ後の前提は、段の登録の起動の前か後かで、起動の列が違う。
+	for name, c := range map[string]struct {
+		setup func(h *harness)
+		args  []string
+		want  []call
+	}{
+		"引数が足りない":                          {func(*harness) {}, validArgs[:4], nil},
+		"CI_ACCOUNT_ID が無い":                {func(h *harness) { h.environ = h.environ[:3] }, validArgs, nil},
+		"宣言を読めない":                          {func(h *harness) { h.decls = nil }, validArgs, nil},
+		"driver の binary が無い":              {func(h *harness) { delete(h.files, driverB) }, validArgs, nil},
+		"段の登録を出す目的が 2 で終わる":                {func(h *harness) { h.stepCode["steps"] = 2 }, validArgs, []call{listCall}},
+		"登録に宣言に無い段が在る":                     {func(h *harness) { h.steps = extraStep }, validArgs, []call{listCall}},
+		"登録の段の数は同じで、1つの名前が違う":              {func(h *harness) { h.steps = strings.Replace(versionsSteps, `"name":"deny"`, `"name":"denny"`, 1) }, validArgs, []call{listCall}},
+		"driver の fixture の directory が無い": {func(h *harness) { delete(h.files, sbDir+"replica") }, validArgs, []call{listCall}},
+	} {
+		t.Run(name+"なら、その行を出し、段を1つも起動せずに 2", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(versionsDecl, versionsSteps)
+			c.setup(h)
+
+			require.Equal(t, 2, h.run(c.args))
+			assert.Equal(t, c.want, h.launched())
+			assert.NotEmpty(t, h.out.String())
+		})
 	}
 
-	return out
+	t.Run("前提の失敗の行が識別子の形を含めば、伏せて出す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(versionsDecl, `{"steps":[{"name":"backend-write","flags":["fixture"],"fixture":"fx-123456789012"},`+
+			`{"name":"deny","flags":["region","resident"]},{"name":"e2e","flags":["region"]}]}`)
+
+		require.Equal(t, 2, h.run(validArgs))
+		assert.Equal(t, replica.Withheld+"\n", h.out.String())
+	})
+}
+
+func Test_publish(t *testing.T) {
+	t.Parallel()
+
+	t.Run("公開できる文はそのまま1行で書く", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		publish(&out, errLaunch, thisRun)
+		assert.Equal(t, errLaunch.Error()+"\n", out.String())
+	})
+
+	t.Run("複製の project を含む文は伏せる", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		publish(&out, errors.New("x "+thisRun), thisRun)
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+	})
 }
 
 func Test_prepare(t *testing.T) {
@@ -323,7 +425,7 @@ func Test_prepare(t *testing.T) {
 		assert.Equal(t, repo, p.root)
 		assert.Equal(t, "state-backend", p.decl.Usecase)
 		assert.Equal(t, []string{"backend-write", "deny", "e2e"}, slices.Sorted(maps.Keys(p.specs)))
-		assert.Equal(t, []string{"steps"}, firstArgs(h.calls))
+		assert.Equal(t, []call{listCall}, h.launched())
 	})
 
 	t.Run("引数の誤りは errUsage で、何も起動しない", func(t *testing.T) {
@@ -336,20 +438,24 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
+	// 段の登録を起動する前の前提。
 	for name, setup := range map[string]func(h *harness){
 		"CI_ACCOUNT_ID が無い":         func(h *harness) { h.environ = h.environ[:3] },
 		"CI_ACCOUNT_ID が12桁でない":     func(h *harness) { h.environ[3] = "CI_ACCOUNT_ID=11111111111" },
 		"起動した directory を読めない":      func(h *harness) { h.getwdErr = true },
-		"宣言を読めない":                   func(h *harness) { h.readErr = true },
-		"宣言が形に当たらない":                func(h *harness) { h.decl = `{"usecase":"state-backend"}` },
-		"driver の binary が無い":       func(h *harness) { delete(h.files, bin+"/replica-test") },
-		"検証の中身の binary が無い":         func(h *harness) { delete(h.files, bin+"/replica-probe-state-backend") },
-		"検証の中身の binary が directory": func(h *harness) { h.files[bin+"/replica-probe-state-backend"] = true },
-		"driver の fixture が無い":      func(h *harness) { delete(h.files, sbDir+"replica") },
-		"段の fixture が無い":            func(h *harness) { delete(h.files, sbDir+"backend-write") },
-		"段の fixture が file":         func(h *harness) { h.files[sbDir+"backend-write"] = false },
+		"宣言を読めない":                   func(h *harness) { h.decls = nil },
+		"宣言が形に当たらない":                func(h *harness) { h.decls[declPath] = `{"usecase":"state-backend"}` },
+		"driver の binary が無い":       func(h *harness) { delete(h.files, driverB) },
+		"検証の中身の binary が無い":         func(h *harness) { delete(h.files, probeB) },
+		"検証の中身の binary が directory": func(h *harness) { h.files[probeB] = true },
+		"宣言の usecase が -usecase と違う": func(h *harness) {
+			h.decls[declPath] = strings.Replace(versionsDecl, `"usecase":"state-backend"`, `"usecase":"audit-evidence"`, 1)
+		},
+		"-resident が複製の接頭辞で始まる": func(h *harness) {
+			h.decls[declPath] = strings.Replace(versionsDecl, `"name_prefix":"itsb"`, `"name_prefix":"tab"`, 1)
+		},
 	} {
-		t.Run(name+"なら、段を1つも起動せずに 2", func(t *testing.T) {
+		t.Run(name+"なら errPrecond で、何も起動しない", func(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(versionsDecl, versionsSteps)
@@ -357,21 +463,40 @@ func Test_prepare(t *testing.T) {
 
 			_, err := prepare(validArgs, h.deps())
 			require.ErrorIs(t, err, errPrecond)
-			assert.NotContains(t, firstArgs(h.calls), "project")
+			assert.Empty(t, h.calls)
 		})
 	}
 
+	t.Run("profile から組む role の ARN が検証の role の形でなければ、errPrecond で、何も起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(versionsDecl, versionsSteps)
+		args := slices.Clone(validArgs)
+		args[slices.Index(args, "-profile")+1] = "tabp-sandbox-ci-cleanup"
+
+		_, err := prepare(args, h.deps())
+		require.ErrorIs(t, err, errPrecond)
+		assert.Empty(t, h.calls)
+	})
+
+	// 段の登録を起動した後の前提。
 	for name, setup := range map[string]func(h *harness){
-		"段の登録を出す目的が 2 で終わる": func(h *harness) { h.stepCode["steps"] = 2 },
-		"段の登録を出す目的を起動できない":  func(h *harness) { h.stepErr["steps"] = true },
-		"段の登録が JSON でない":    func(h *harness) { h.steps = "backend-write e2e deny" },
-		"登録に宣言の段が欠ける":       func(h *harness) { h.steps = `{"steps":[{"name":"e2e","flags":["region"]},{"name":"deny","flags":[]}]}` },
-		"登録に宣言に無い段が在る":      func(h *harness) { h.steps = strings.Replace(versionsSteps, `]}`, `,{"name":"x","flags":[]}]}`, 1) },
+		"段の登録を出す目的が 2 で終わる":    func(h *harness) { h.stepCode["steps"] = 2 },
+		"段の登録を出す目的を起動できない":     func(h *harness) { h.stepErr["steps"] = true },
+		"段の登録が JSON でない":       func(h *harness) { h.steps = "backend-write e2e deny" },
+		"段の登録の JSON の後ろに続きが在る": func(h *harness) { h.steps = versionsSteps + "}" },
+		"段の登録が0件":              func(h *harness) { h.steps = `{"steps":[]}` },
+		"登録に宣言の段が欠ける":          func(h *harness) { h.steps = `{"steps":[{"name":"e2e","flags":["region"]},{"name":"deny","flags":[]}]}` },
+		"登録に宣言に無い段が在る":         func(h *harness) { h.steps = extraStep },
+		"登録の段の数は同じで、1つの名前が違う":  func(h *harness) { h.steps = strings.Replace(versionsSteps, `"name":"deny"`, `"name":"denny"`, 1) },
 		"登録の fixture が形に当たらない": func(h *harness) {
 			h.steps = strings.Replace(versionsSteps, `"fixture":"backend-write"`, `"fixture":"../x"`, 1)
 		},
+		"driver の fixture が無い": func(h *harness) { delete(h.files, sbDir+"replica") },
+		"段の fixture が無い":       func(h *harness) { delete(h.files, sbDir+"backend-write") },
+		"段の fixture が file":    func(h *harness) { h.files[sbDir+"backend-write"] = false },
 	} {
-		t.Run(name+"なら、段の登録のほかは起動せずに 2", func(t *testing.T) {
+		t.Run(name+"なら errPrecond で、段の登録のほかは起動しない", func(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(versionsDecl, versionsSteps)
@@ -379,40 +504,50 @@ func Test_prepare(t *testing.T) {
 
 			_, err := prepare(validArgs, h.deps())
 			require.ErrorIs(t, err, errPrecond)
-			assert.Equal(t, []string{"steps"}, firstArgs(h.calls))
+			assert.Equal(t, []call{listCall}, h.launched())
 		})
 	}
+
+	t.Run("宣言に無い段を足した登録は、JSON としては読める（拒むのは集合の比較）", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := replica.ParseSteps([]byte(extraStep))
+		require.NoError(t, err)
+		assert.Len(t, got, 4)
+	})
 }
 
 func Test_parseArgs(t *testing.T) {
 	t.Parallel()
 
-	t.Run("すべての flag が形に当たれば読む", func(t *testing.T) {
+	t.Run("すべての flag が形に当たれば読み、宣言の path を usecase から導く", func(t *testing.T) {
 		t.Parallel()
 
 		o, err := parseArgs(validArgs)
 		require.NoError(t, err)
-		assert.Equal(t, options{decl: declPath, work: work, bin: bin, region: region, resident: resident, profile: profile}, o)
+		assert.Equal(t, options{
+			usecase: "state-backend", decl: declPath, work: work, bin: bin, region: region, resident: resident, profile: profile,
+		}, o)
 	})
 
 	for i := 0; i < len(validArgs); i += 2 {
 		t.Run(validArgs[i]+" が無ければ errUsage", func(t *testing.T) {
 			t.Parallel()
 
-			args := slices.Delete(slices.Clone(validArgs), i, i+2)
-
-			_, err := parseArgs(args)
+			_, err := parseArgs(slices.Delete(slices.Clone(validArgs), i, i+2))
 			require.ErrorIs(t, err, errUsage)
 		})
 	}
 
 	for name, c := range map[string]struct{ flag, value string }{
-		"相対の -work": {"-work", "tmp/test"},
+		"-usecase が path を含む": {"-usecase", "../state-backend"},
+		"-usecase が大文字":       {"-usecase", "State-backend"},
+		"空の -usecase":         {"-usecase", ""},
+		"相対の -work":           {"-work", "tmp/test"},
 		"-region がリージョンの形でない": {"-region", "tokyo"},
 		"-resident が形の外":      {"-resident", "Tabp"},
 		"-profile が形の外":       {"-profile", "tabp sandbox"},
 		"-profile が - で終わる":   {"-profile", "tabp-"},
-		"空の -decl":            {"-decl", ""},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -425,23 +560,14 @@ func Test_parseArgs(t *testing.T) {
 		})
 	}
 
-	t.Run("知らない flag と、flag の後ろの語は errUsage", func(t *testing.T) {
+	t.Run("知らない flag（置き換える前の -decl を含む）と、flag の後ろの語は errUsage", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := parseArgs(append(slices.Clone(validArgs), "-fixture", "/x"))
+		_, err := parseArgs(append(slices.Clone(validArgs), "-decl", declPath))
 		require.ErrorIs(t, err, errUsage)
 
 		_, err = parseArgs(append(slices.Clone(validArgs), "extra"))
 		require.ErrorIs(t, err, errUsage)
-	})
-
-	t.Run("引数の誤りでは段を1つも起動せずに 2", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(versionsDecl, versionsSteps)
-
-		require.Equal(t, 2, h.run(validArgs[:4]))
-		assert.Empty(t, h.calls)
 	})
 }
 
@@ -462,39 +588,36 @@ func Test_lookup(t *testing.T) {
 	assert.Empty(t, lookup(environ, "C"))
 }
 
+// Test_hostExec は、親の環境に資格情報の変数を置くので、並行に走らせない（t.Setenv は t.Parallel と両立しない）。
+//
+//nolint:paralleltest // t.Setenv を使う。
 func Test_hostExec(t *testing.T) {
-	t.Parallel()
-
 	dir := t.TempDir()
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "parent-only")
 
-	script := func(name, body string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700)) //nolint:gosec // テストの子の script。
+	t.Run("子へ、渡した引数（空白を含む）と、渡した環境だけを渡し、stdout と終了コードを返す", func(t *testing.T) {
+		path := filepath.Join(dir, "echo")
+		fakeexec.Write(t, path, "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" \"$2\" \"X=$X\" \"KEY=${AWS_SECRET_ACCESS_KEY:-none}\"\nexit 3\n", 0o700)
 
-		return path
-	}
-
-	t.Run("capture では stdout を返し、終了コードを返す", func(t *testing.T) {
-		t.Parallel()
-
-		out, code, err := hostExec(child{path: script("ok", "echo \"$X\"\nexit 1\n"), env: []string{"X=y"}, capture: true})
+		out, code, err := hostExec(child{path: path, args: []string{"a b", "-c"}, env: []string{"X=y"}, capture: true})
 		require.NoError(t, err)
-		assert.Equal(t, "y\n", string(out))
-		assert.Equal(t, 1, code)
+		assert.Equal(t, "2\na b\n-c\nX=y\nKEY=none\n", string(out))
+		assert.Equal(t, 3, code)
 	})
 
 	t.Run("起動できなければ errLaunch", func(t *testing.T) {
-		t.Parallel()
-
 		_, _, err := hostExec(child{path: filepath.Join(dir, "missing")})
 		require.ErrorIs(t, err, errLaunch)
 	})
 
-	t.Run("シグナルで終われば errLaunch", func(t *testing.T) {
-		t.Parallel()
+	t.Run("子が起動した後にシグナルで終われば errLaunch", func(t *testing.T) {
+		path := filepath.Join(dir, "killed")
+		mark := filepath.Join(dir, "started")
+		fakeexec.Write(t, path, "#!/bin/sh\n: > \""+mark+"\"\nkill -9 $$\n", 0o700)
 
-		_, _, err := hostExec(child{path: script("killed", "kill -9 $$\n")})
+		_, _, err := hostExec(child{path: path})
 		require.ErrorIs(t, err, errLaunch)
+		assert.FileExists(t, mark)
 	})
 }
 
@@ -510,7 +633,7 @@ func testPlan(t *testing.T) plan {
 func Test_plan_binary(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, bin+"/replica-test", testPlan(t).binary("replica-test"))
+	assert.Equal(t, driverB, testPlan(t).binary("replica-test"))
 }
 
 func Test_plan_integration(t *testing.T) {
@@ -531,7 +654,7 @@ func Test_plan_loadSpecs(t *testing.T) {
 
 		require.NoError(t, p.loadSpecs(h.deps()))
 		assert.Equal(t, "replica", p.specs["after"].Fixture)
-		require.Len(t, h.calls, 1)
+		assert.Equal(t, []call{listCall}, h.launched())
 		assert.True(t, h.calls[0].capture)
 		assert.Equal(t, p.env, h.calls[0].env)
 	})
@@ -549,18 +672,10 @@ func Test_plan_loadSpecs(t *testing.T) {
 func Test_plan_fixtureDirs(t *testing.T) {
 	t.Parallel()
 
-	t.Run("driver の fixture と段の fixture を、重なりなく返す", func(t *testing.T) {
-		t.Parallel()
+	p := testPlan(t)
+	p.specs["again"] = replica.StepSpec{Name: "again", Flags: []string{"fixture"}, Fixture: "replica"}
 
-		p := testPlan(t)
-		p.specs["again"] = specOf("again", "replica")
-
-		assert.Equal(t, []string{sbDir + "backend-write", sbDir + "replica"}, p.fixtureDirs())
-	})
-}
-
-func specOf(name, fixture string) replica.StepSpec {
-	return replica.StepSpec{Name: name, Flags: []string{"fixture"}, Fixture: fixture}
+	assert.Equal(t, []string{sbDir + "backend-write", sbDir + "replica"}, p.fixtureDirs())
 }
 
 func Test_plan_project(t *testing.T) {
@@ -574,7 +689,7 @@ func Test_plan_project(t *testing.T) {
 		got, err := testPlan(t).project(h.deps())
 		require.NoError(t, err)
 		assert.Equal(t, thisRun, got)
-		require.Len(t, h.calls, 1)
+		assert.Equal(t, []call{projectCall}, h.launched())
 		assert.True(t, h.calls[0].capture)
 	})
 
@@ -594,18 +709,15 @@ func Test_plan_stepArgs(t *testing.T) {
 	t.Parallel()
 
 	p := testPlan(t)
-	common := []string{"-decl", declPath, "-run", thisRun, "-work", work}
 
 	t.Run("driver の段は driver を、検証の中身の段は usecase の binary を起動する", func(t *testing.T) {
 		t.Parallel()
 
 		path, args := p.stepArgs("residue", thisRun)
-		assert.Equal(t, bin+"/replica-test", path)
-		assert.Equal(t, slices.Concat([]string{"residue"}, common, []string{"-region", region}), args)
+		assert.Equal(t, residueCall, call{path, args})
 
 		path, args = p.stepArgs("deny", thisRun)
-		assert.Equal(t, bin+"/replica-probe-state-backend", path)
-		assert.Equal(t, slices.Concat([]string{"deny"}, common, []string{"-region", region, "-resident", resident}), args)
+		assert.Equal(t, denyCall, call{path, args})
 	})
 
 	t.Run("登録の flag の順に、登録した flag だけを渡す", func(t *testing.T) {
