@@ -2274,19 +2274,28 @@ test_pass_inspector_follows_declared_used_regions if {
 # 正しい文書から scan type ごとに enable_in_regions だけを壊し、その scan type の不一致だけが出ることを見る。
 west_enablement := west_inspector_doc.inspector.enablement
 
-broken_enable(entry) := object.union(entry, {"enable_in_regions": {"@@assign": ["ap-northeast-1", "us-east-1"]}})
+with_enable(entry, regions) := object.union(entry, {"enable_in_regions": {"@@assign": regions}})
 
+# 足りないだけ（us-west-1 を除く）と、余るだけ（ap-northeast-1 を足す）を別々に壊す。
 test_violation_inspector_each_scan_type_follows_declared_used_regions if {
-	every name, doc in {
-		"ec2_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ec2_scanning": broken_enable(west_enablement.ec2_scanning)})}},
-		"ecr_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ecr_scanning": broken_enable(west_enablement.ecr_scanning)})}},
-		"lambda_standard_scanning": {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": broken_enable(west_enablement.lambda_standard_scanning)})}},
-		"lambda_standard_scanning.lambda_code_scanning": {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": object.union(west_enablement.lambda_standard_scanning, {"lambda_code_scanning": inspector_scan(["us-east-1", "us-west-1"])})})}},
-	} {
+	every regions in [["us-east-1"], ["ap-northeast-1", "us-east-1", "us-west-1"]] {
+		every name, doc in {
+			"ec2_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ec2_scanning": with_enable(west_enablement.ec2_scanning, regions)})}},
+			"ecr_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ecr_scanning": with_enable(west_enablement.ecr_scanning, regions)})}},
+			"lambda_standard_scanning": {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": with_enable(west_enablement.lambda_standard_scanning, regions)})}},
+		} {
+			msgs := org13(inspector_msgs(inspector_input(doc), west_decl))
+			count(msgs) == 1
+			some m in msgs
+			startswith(m, sprintf("[PLAN-ORG-13] inspector-scans の %s の enable_in_regions が", [name]))
+		}
+	}
+	every code in [[], ["us-east-1", "us-west-1"]] {
+		doc := {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": object.union(west_enablement.lambda_standard_scanning, {"lambda_code_scanning": inspector_scan(code)})})}}
 		msgs := org13(inspector_msgs(inspector_input(doc), west_decl))
 		count(msgs) == 1
 		some m in msgs
-		startswith(m, sprintf("[PLAN-ORG-13] inspector-scans の %s の enable_in_regions が", [name]))
+		startswith(m, "[PLAN-ORG-13] inspector-scans の lambda_standard_scanning.lambda_code_scanning の enable_in_regions が")
 	}
 }
 
