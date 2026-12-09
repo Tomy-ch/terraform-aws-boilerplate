@@ -688,6 +688,8 @@ page_expected("audit-evidence", 0, prefix) := {
 	statement(["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"], roles, {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
 	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], roles, {}),
 	statement(["iam:PassRole"], [roles[0]], {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}),
+	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
+	statement(["cloudtrail:DescribeTrails"], ["*"], {}),
 } if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	vault := sprintf("arn:%s:s3:::%s-%s-%s-an", [partition, name, account, region])
@@ -709,14 +711,14 @@ page_expected("audit-evidence", 1, prefix) := ({
 		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): "audit-evidence"},
 	}),
+	statement(["logs:TagResource"], [sprintf("%s:delivery:*", [logs])], request_tag_condition("audit-evidence", prefix)),
 	statement(["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"], deliveries, {
 		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): "audit-evidence"},
 	}),
 	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
 	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
-	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
-} | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeDeliverySources", "logs:DescribeDeliveryDestinations"]} if {
+} | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeDeliverySources", "logs:DescribeDeliveryDestinations"]} if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	buckets := [sprintf("arn:%s:s3:::%s%s-%s-%s-an", [partition, name, n, account, region]) | some n in ["", "-cfg"]]
 	logs := sprintf("arn:%s:logs:%s:%s", [partition, region, account])

@@ -721,12 +721,13 @@ func trailProbe(sid, action, operation, command string, flags ...string) staging
 	}, func(n stagingNames) string { return "trail " + n.decl.trailName })
 }
 
-// stagingProbeWrites は、probes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
-func stagingProbeWrites(probes []stagingProbe, n stagingNames) []string {
+// stagingProbeWrites は、probes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。named は、要求を打つ client が
+// 名指しした読み取り。
+func stagingProbeWrites(named []string, probes []stagingProbe, n stagingNames) []string {
 	var out []string
 
 	for _, p := range probes {
-		if isRead(p.args(n)) {
+		if isRead(named, p.args(n)) {
 			continue
 		}
 
