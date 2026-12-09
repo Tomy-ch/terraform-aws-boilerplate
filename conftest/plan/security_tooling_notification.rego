@@ -173,6 +173,22 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-08] %s の %s が plan で決まりません", [addr, attr])
 }
 
+# 書かない欄は、plan の種類で形が違う。mock の plan は null、実の Provider の作成の plan は、metric_query の要素の文字列の欄を
+# 空の文字列で出す。在る資源の plan（state から読み戻した値）は、文字列の欄を空の文字列、alarm の period を 0、dimensions を
+# 空の map で出す。どれも「書いていない」として比べる。空の文字列は ARN・式・名前にならず、0 は CloudWatch の周期にならず、
+# 空の map は dimension を1つも持たない。読み替えるのは、下で名指した欄だけである。
+unset(v) := null if v == ""
+
+unset(v) := v if v != ""
+
+unset_number(v) := null if v == 0
+
+unset_number(v) := v if v != 0
+
+unset_map(v) := null if v == {}
+
+unset_map(v) := v if v != {}
+
 # rule（決定1）。event_bus_name を書かない rule は default の event bus に置かれる。
 default_bus(a) if object.get(a, "event_bus_name", null) == null
 
@@ -207,7 +223,7 @@ deny contains msg if {
 deny contains msg if {
 	a := after_of(decl.rule)
 	some attr in ["schedule_expression", "role_arn"]
-	not object.get(a, attr, null) == null
+	not unset(object.get(a, attr, null)) == null
 	msg := sprintf("[PLAN-SECTOOL-09] %s が %s を持っています", [decl.rule, attr])
 }
 
@@ -239,7 +255,7 @@ deny contains msg if {
 deny contains msg if {
 	a := after_of(decl.target)
 	some attr in ["role_arn", "input", "input_path"]
-	not object.get(a, attr, null) == null
+	not unset(object.get(a, attr, null)) == null
 	msg := sprintf("[PLAN-SECTOOL-10] %s が %s を持っています", [decl.target, attr])
 }
 
@@ -599,11 +615,24 @@ alarm_values(kind) := count_alarm_values(kind) if count_metrics[kind]
 
 alarm_values("success-rate") := rate_alarm_values
 
+alarm_string_attrs := {"namespace", "metric_name", "statistic", "extended_statistic", "unit"}
+
+alarm_value(a, attr) := unset(object.get(a, attr, null)) if attr in alarm_string_attrs
+
+alarm_value(a, "period") := unset_number(object.get(a, "period", null))
+
+alarm_value(a, "dimensions") := unset_map(object.get(a, "dimensions", null))
+
+alarm_value(a, attr) := object.get(a, attr, null) if {
+	not attr in alarm_string_attrs
+	not attr in {"period", "dimensions"}
+}
+
 deny contains msg if {
 	some kind, addr in object.get(decl, "alarms", {})
 	a := after_of(addr)
 	some attr, want in alarm_values(kind)
-	not object.get(a, attr, null) == want
+	not alarm_value(a, attr) == want
 	msg := sprintf("[PLAN-SECTOOL-12] %s の %s %v が、%v ではありません", [addr, attr, object.get(a, attr, null), want])
 }
 
@@ -615,19 +644,13 @@ rate_queries := {
 	"attempts": {"expression": null, "return_data": false, "account_id": null, "period": null, "metric": rate_metric("InvocationAttempts")},
 }
 
-# metric_query の要素の、書かない文字列の欄（account_id・expression・unit）は、実の Provider の plan では空の文字列で、mock の
-# plan では null で出る。どちらも「書いていない」として比べる。
-unset(v) := null if v == ""
-
-unset(v) := v if v != ""
-
 metric_shape(m) := object.union({k: object.get(m, k, null) | some k in ["namespace", "metric_name", "dimensions", "stat", "period"]}, {"unit": unset(object.get(m, "unit", null))})
 
 query_shape(q) := {
 	"expression": unset(object.get(q, "expression", null)),
 	"return_data": object.get(q, "return_data", null),
 	"account_id": unset(object.get(q, "account_id", null)),
-	"period": object.get(q, "period", null),
+	"period": unset_number(object.get(q, "period", null)),
 	"metric": [metric_shape(m) | some m in object.get(q, "metric", [])],
 }
 

@@ -24,11 +24,12 @@ usecase_names := {
 		"alias": `(tfstate|tfoutput)`,
 	},
 	"audit-evidence": {},
+	"account-baseline": {},
 	"private-aws-access": {},
 }
 
-# 決定24 の audit-evidence の項と private-aws-access の項。
-uncleaned := {"audit-evidence", "private-aws-access"}
+# 決定24 の audit-evidence の項と private-aws-access の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+uncleaned := {"audit-evidence", "account-baseline", "private-aws-access"}
 
 in_module(a) if {
 	is_string(a)

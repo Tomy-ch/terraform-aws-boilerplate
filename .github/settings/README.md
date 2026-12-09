@@ -74,6 +74,7 @@
   - use case を対象とする種別の role（検証の入口の integration と掃除の入口の cleanup）の名前は `protected` だけを受けます。検証の role と掃除の role の environment は保護ブランチを許し、起動をデフォルトブランチに限るのは workflow の起動条件と job の条件です（ADR-0602 決定14）。
   - 例外として、`branches.json` の `validation.env` の env の、`push` で起動する種別の role（apply と apply-identity）の名前は `pull-requests` だけを受けます（ADR-0602 決定14 の例外）。lock の解除の role（unlock と unlock-identity）の名前は `deploy-env-branches` だけを受けます。sandbox はデプロイブランチを持たず、sandbox への apply を起動する Pull Request の base は env を持つデプロイブランチで、デプロイブランチは Pull Request の merge でだけ進むためです（同 決定14）。その env の plan の role の名前は上の規則のままです。
 - 新しい environment を参照する workflow は、その environment を `make apply-environments` で宣言から作り、必要な secret を置いてから merge します。先に merge すると、走った workflow が GitHub に保護なしの environment を作らせます。手順は [`docs/setup/bootstrap.md`](../../docs/setup/bootstrap.md) の段5 が持ちます。
+  - environment を信頼条件に持つ role を足す変更は、その environment を参照する workflow をまだ足さなくても、role が作られる前に同じ手順を行います。role の信頼条件は environment の名前で限り、ブランチの制限は environment が持つので（ADR-0602 決定14）、environment が無いまま role が在ると、その名前を workflow に書いたブランチが、保護なしの environment を GitHub に作らせて role を引き受けられます。検証の器の env（sandbox）の role は、昇格の Pull Request で走る job `apply-sandbox-identity` が作るので、その変更を運ぶ昇格の Pull Request を開く前に行います。
 - 承認者と待機時間は持たず、突合は実態にそれらが無いことを要求します。ADR-0601 決定7 が任意とする機構を使わない選択です。
   - このリポジトリで承認者を置かないのは、単独メンテナで承認できる人が自分しかいないためです。 <!-- sample:line -->
 - `copilot` は Copilot coding agent が作る environment です。宣言に含め、管理者の迂回を無効にします。
