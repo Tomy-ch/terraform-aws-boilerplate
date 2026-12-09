@@ -99,8 +99,11 @@ func passed(s *replica.Stage, step string) bool {
 }
 
 // awaitDelivery は、保管庫の prefix の下の版を、deliveryInterval を空けて deliveryAttempts 回まで読み、最初に見つけた
-// 版を返します。届かなければ errNotDelivered にする。
+// ログの版を返します。届かなければ errNotDelivered にする。ログの形でない版を飛ばしたときは、そのことを固定の文で出す
+// （飛ばした版しか無いまま上限に達しても、合格にはしない）。
 func awaitDelivery(s *replica.Stage, c clock, bucket, region, prefix string) (deliveredVersion, error) {
+	skipped := false
+
 	for i := range deliveryAttempts {
 		if i > 0 {
 			c.sleep(deliveryInterval)
@@ -111,31 +114,52 @@ func awaitDelivery(s *replica.Stage, c clock, bucket, region, prefix string) (de
 			return deliveredVersion{}, err
 		}
 
-		v, found, err := firstVersion(raw, prefix)
-		if err != nil || found {
+		v, n, found, err := logVersion(raw, prefix)
+		skipped = skipped || n > 0
+
+		if err != nil {
 			return v, err
 		}
+
+		if found {
+			if skipped {
+				s.Report.Note(skippedNote)
+			}
+
+			return v, nil
+		}
+	}
+
+	if skipped {
+		s.Report.Note(skippedNote)
 	}
 
 	return deliveredVersion{}, errNotDelivered
 }
 
-// firstVersion は、list-object-versions の応答から、prefix の下の最初の版を返します。空の stdout と、Versions の欄が無いか
-// 空の配列の object は版が無いものとし、object でない応答、配列でない Versions、Key・VersionId・LastModified の欠けた版、
-// prefix の外の版は replica.ErrResponse にする。
-func firstVersion(raw []byte, prefix string) (deliveredVersion, bool, error) {
+// skippedNote は、ログの形でない版を飛ばしたことの文。key の全文とアカウントは出さない。
+const skippedNote = "保管庫の配信の prefix の下に、ログの形（prefix より深く、.json.gz で終わる key）でない版が在り、飛ばした"
+
+// logSuffix は、CloudTrail が配信するログの object の key の末尾。
+const logSuffix = ".json.gz"
+
+// logVersion は、list-object-versions の応答から、prefix の下の最初のログの版と、それより前に飛ばしたログの形でない
+// 版の数を返します。空の stdout と、Versions の欄が無いか空の配列の object は版が無いものとする。key が prefix と同じか
+// logSuffix で終わらない版は飛ばす。object でない応答、配列でない Versions、prefix の外の key、VersionId・LastModified の
+// 欠けたログの版は replica.ErrResponse にし、どれに当たったかを固定の文で添える。
+func logVersion(raw []byte, prefix string) (deliveredVersion, int, bool, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return deliveredVersion{}, false, nil
+		return deliveredVersion{}, 0, false, nil
 	}
 
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
-		return deliveredVersion{}, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions")
+		return deliveredVersion{}, 0, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions")
 	}
 
 	list, ok := body["Versions"]
 	if !ok {
-		return deliveredVersion{}, false, nil
+		return deliveredVersion{}, 0, false, nil
 	}
 
 	var versions []struct {
@@ -144,21 +168,35 @@ func firstVersion(raw []byte, prefix string) (deliveredVersion, bool, error) {
 		LastModified json.RawMessage `json:"LastModified"`
 	}
 	if err := json.Unmarshal(list, &versions); err != nil || versions == nil {
-		return deliveredVersion{}, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions")
+		return deliveredVersion{}, 0, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions")
 	}
 
-	if len(versions) == 0 {
-		return deliveredVersion{}, false, nil
+	skipped := 0
+
+	for _, v := range versions {
+		if !strings.HasPrefix(v.Key, prefix) {
+			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: 版の Key が prefix の外")
+		}
+
+		if v.Key == prefix || !strings.HasSuffix(v.Key, logSuffix) {
+			skipped++
+
+			continue
+		}
+
+		if v.VersionID == "" || v.VersionID == "null" {
+			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: ログの版の VersionId が無いか null")
+		}
+
+		modified, err := awstime.Parse(v.LastModified)
+		if err != nil || modified.IsZero() {
+			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: ログの版の LastModified を読めない")
+		}
+
+		return deliveredVersion{key: v.Key, versionID: v.VersionID, modified: modified}, skipped, true, nil
 	}
 
-	v := versions[0]
-
-	modified, err := awstime.Parse(v.LastModified)
-	if err != nil || modified.IsZero() || v.VersionID == "" || v.VersionID == "null" || !strings.HasPrefix(v.Key, prefix) || v.Key == prefix {
-		return deliveredVersion{}, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: 版の Key か VersionId か LastModified")
-	}
-
-	return deliveredVersion{key: v.Key, versionID: v.VersionID, modified: modified}, true, nil
+	return deliveredVersion{}, skipped, false, nil
 }
 
 // checkRetention は、版の保持が defaultMode で、期限が版の最終更新から defaultDays 日（前後 retainTolerance）で
