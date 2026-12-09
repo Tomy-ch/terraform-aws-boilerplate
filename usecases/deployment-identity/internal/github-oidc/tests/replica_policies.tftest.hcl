@@ -198,9 +198,16 @@ run "replica_policies_in_sandbox" {
           Resource  = "arn:aws:iam::111111111111:role/itae*-sandbox-audit-cfg-replication"
           Condition = { StringEquals = { "iam:PassedToService" = "s3.amazonaws.com" } }
         },
+        {
+          Sid      = "ManageAuditReplicaTrail"
+          Effect   = "Allow"
+          Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
+          Resource = "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"
+        },
+        { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       ]
     }
-    error_message = "検証の role の audit-evidence の1枚目（S3・KMS の alias・IAM）が、決定23 の項の文とちょうど同じではありません。"
+    error_message = "検証の role の audit-evidence の1枚目（S3・KMS の alias・IAM・CloudTrail）が、決定23 の項の文とちょうど同じではありません。"
   }
 
   assert {
@@ -247,6 +254,17 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
+          Sid      = "TagAuditReplicaDeliveries"
+          Effect   = "Allow"
+          Action   = "logs:TagResource"
+          Resource = "arn:aws:logs:ap-northeast-1:111111111111:delivery:*"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itae*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+        {
           Sid      = "ManageAuditReplicaDeliveries"
           Effect   = "Allow"
           Action   = ["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"]
@@ -269,16 +287,9 @@ run "replica_policies_in_sandbox" {
           Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
           Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
         },
-        {
-          Sid      = "ManageAuditReplicaTrail"
-          Effect   = "Allow"
-          Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
-          Resource = "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"
-        },
-        { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       ]
     }
-    error_message = "検証の role の audit-evidence の2枚目（CloudWatch Logs・CloudWatch・CloudTrail）が、決定23 の項の文とちょうど同じではありません。"
+    error_message = "検証の role の audit-evidence の2枚目（CloudWatch Logs・CloudWatch）が、決定23 の項の文とちょうど同じではありません。"
   }
 
   assert {
@@ -611,8 +622,9 @@ run "audit_evidence_prefix_follows_input" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Condition if contains(["CreateAuditReplicaDeliveries", "ManageAuditReplicaDeliveries"], s.Sid)] == [
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Condition if contains(["CreateAuditReplicaDeliveries", "TagAuditReplicaDeliveries", "ManageAuditReplicaDeliveries"], s.Sid)] == [
       { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" } },
+      { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } },
       { StringLike = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
     ]
     error_message = "delivery の文の tag の条件が、入力の接頭辞になっていません。"
@@ -769,6 +781,11 @@ run "replica_policy_length" {
       Resource = "arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"
     }]
     error_message = "境界の入力で、repository の一覧の文が、入力の partition・リージョン・アカウントの repository/* への ecr:DescribeRepositories の1文ではありません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Resource if s.Sid == "TagAuditReplicaDeliveries"] == ["arn:aws-us-gov:logs:us-isof-south-1:123456789012:delivery:*"]
+    error_message = "delivery の tag の書き込みの Resource が、provider の partition・リージョン・アカウントの delivery:* になっていません。"
   }
 
   assert {
