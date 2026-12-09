@@ -1,0 +1,304 @@
+package plan.security_tooling_aggregator_test
+
+import data.plan.fixture
+import data.plan.security_tooling_aggregator as p
+
+d := data.policy_plan.security_tooling.aggregator
+
+role_arn := "arn:aws:iam::123456789012:role/tabp-security-sec-config-org"
+
+boundary := "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
+
+rc(address, type, after) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {}}}
+
+trust_statement := {"Effect": "Allow", "Principal": {"Service": "config.amazonaws.com"}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}}
+
+role_with(statements) := rc(d.role, "aws_iam_role", {
+	"arn": role_arn,
+	"name": "tabp-security-sec-config-org",
+	"permissions_boundary": boundary,
+	"assume_role_policy": json.marshal({"Version": "2012-10-17", "Statement": statements}),
+})
+
+role := role_with([trust_statement])
+
+read := {"Effect": "Allow", "Action": ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"], "Resource": "*"}
+
+role_policy_with(statements) := rc(d.role_policy, "aws_iam_role_policy", {
+	"name": "read-organization",
+	"role": "tabp-security-sec-config-org",
+	"policy": json.marshal({"Version": "2012-10-17", "Statement": statements}),
+})
+
+role_policy := role_policy_with([read])
+
+policies_exclusive := rc(d.policies_exclusive, "aws_iam_role_policies_exclusive", {"role_name": "tabp-security-sec-config-org", "policy_names": ["read-organization"]})
+
+attachments_exclusive := rc(d.attachments_exclusive, "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-security-sec-config-org", "policy_arns": []})
+
+# apply の後の plan と同じ値。
+aggregator := rc(d.aggregator, "aws_config_configuration_aggregator", {
+	"name": "tabp-organization",
+	"account_aggregation_source": [],
+	"organization_aggregation_source": [{"all_regions": true, "regions": null, "role_arn": role_arn}],
+	"tags": null,
+})
+
+valid := [aggregator, role, role_policy, policies_exclusive, attachments_exclusive]
+
+patch(x, ops) := json.patch(x, ops)
+
+with_after(x, k, v) := patch(x, [{"op": "add", "path": sprintf("/change/after/%s", [k]), "value": v}])
+
+without_after(x, k) := patch(x, [{"op": "remove", "path": sprintf("/change/after/%s", [k])}])
+
+with_source(k, v) := patch(aggregator, [{"op": "add", "path": sprintf("/change/after/organization_aggregation_source/0/%s", [k]), "value": v}])
+
+replace(rcs, i, x) := array.concat(array.concat(array.slice(rcs, 0, i), [x]), array.slice(rcs, i + 1, count(rcs)))
+
+msgs(rcs) := got if {
+	got := p.deny with input as fixture.plan(rcs)
+}
+
+only(prefix, got) if {
+	count(got) == 1
+	fixture.has(prefix, got)
+}
+
+declaration(x) := object.union(object.remove(data.policy_plan, ["security_tooling"]), {"security_tooling": object.union(object.remove(data.policy_plan.security_tooling, ["aggregator"]), x)})
+
+test_pass_applied_shape if {
+	count(msgs(valid)) == 0
+}
+
+# 作成の plan では、role の ARN と、aggregator が渡す role_arn が決まらない。
+created_aggregator := patch(aggregator, [
+	{"op": "remove", "path": "/change/after/organization_aggregation_source/0/role_arn"},
+	{"op": "add", "path": "/change/after_unknown/organization_aggregation_source", "value": [{"all_regions": false, "regions": false, "role_arn": true}]},
+	{"op": "add", "path": "/change/after_unknown/arn", "value": true},
+])
+
+created_role := patch(without_after(role, "arn"), [{"op": "add", "path": "/change/after_unknown/arn", "value": true}])
+
+test_pass_create_plan_shape if {
+	count(msgs([created_aggregator, created_role, role_policy, policies_exclusive, attachments_exclusive])) == 0
+}
+
+test_real_declaration if {
+	object.keys(d) == {"aggregator", "role", "role_policy", "policies_exclusive", "attachments_exclusive"}
+	every _, a in d {
+		startswith(a, "module.security_tooling.module.config_aggregator.")
+	}
+}
+
+test_violation_declaration_malformed if {
+	every x in [
+		{},
+		{"aggregator": ""},
+		{"aggregator": []},
+		{"aggregator": object.remove(d, ["role"])},
+		{"aggregator": object.union(d, {"role": ""})},
+		{"aggregator": object.union(d, {"role": 1})},
+		{"aggregator": object.union(d, {"role": d.aggregator})},
+		{"aggregator": object.union(d, {"other": "module.x.aws_iam_role.this"})},
+	] {
+		got := p.deny with input as fixture.plan(valid) with data.policy_plan as declaration(x)
+		only("[PLAN-SECTOOL-15] 宣言 security_tooling.aggregator が、", got)
+	}
+}
+
+test_violation_declared_resource_absent if {
+	every i, _ in valid {
+		rest := array.concat(array.slice(valid, 0, i), array.slice(valid, i + 1, count(valid)))
+		fixture.has(sprintf("[PLAN-SECTOOL-15] 宣言した %s が入力にありません", [valid[i].address]), msgs(rest))
+	}
+	count(msgs([])) == 5
+	count(msgs([fixture.role_policy([fixture.allow("s3:GetObject")])])) == 5
+}
+
+# 削除の plan（after が null）は、宣言した resource が入力に無いことと同じに落とす。
+test_violation_declared_resource_deleted if {
+	deleted := patch(aggregator, [{"op": "replace", "path": "/change/after", "value": null}, {"op": "replace", "path": "/change/actions", "value": ["delete"]}])
+	fixture.has(sprintf("[PLAN-SECTOOL-15] 宣言した %s が入力にありません", [d.aggregator]), msgs(replace(valid, 0, deleted)))
+}
+
+test_violation_undeclared_aggregator if {
+	other := rc("module.other.aws_config_configuration_aggregator.this", "aws_config_configuration_aggregator", aggregator.change.after)
+	only(sprintf("[PLAN-SECTOOL-15] p.json: module.other.aws_config_configuration_aggregator.this は、宣言した aggregator %s ではありません", [d.aggregator]), msgs(array.concat(valid, [other])))
+}
+
+test_violation_source_count if {
+	every v in [[], null, [aggregator.change.after.organization_aggregation_source[0], aggregator.change.after.organization_aggregation_source[0]], "x"] {
+		only(sprintf("[PLAN-SECTOOL-15] %s が organization_aggregation_source をちょうど1つ持ちません", [d.aggregator]), msgs(replace(valid, 0, with_after(aggregator, "organization_aggregation_source", v))))
+	}
+	only(sprintf("[PLAN-SECTOOL-15] %s が organization_aggregation_source をちょうど1つ持ちません", [d.aggregator]), msgs(replace(valid, 0, without_after(aggregator, "organization_aggregation_source"))))
+}
+
+test_violation_account_source if {
+	only(sprintf("[PLAN-SECTOOL-15] %s が account_aggregation_source を書いています", [d.aggregator]), msgs(replace(valid, 0, with_after(aggregator, "account_aggregation_source", [{"account_ids": ["111111111111"], "all_regions": true}]))))
+}
+
+test_violation_all_regions if {
+	every v in [false, null, "true", 1] {
+		only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の all_regions が true ではありません", [d.aggregator]), msgs(replace(valid, 0, with_source("all_regions", v))))
+	}
+}
+
+test_violation_regions_listed if {
+	only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source が regions を書いています", [d.aggregator]), msgs(replace(valid, 0, with_source("regions", ["ap-northeast-1"]))))
+}
+
+test_violation_tags if {
+	only(sprintf("[PLAN-SECTOOL-15] %s が tags を書いています", [d.aggregator]), msgs(replace(valid, 0, with_after(aggregator, "tags", {"k": "v"}))))
+}
+
+test_violation_name_unknown if {
+	only(sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [d.aggregator]), msgs(replace(valid, 0, without_after(aggregator, "name"))))
+}
+
+test_violation_unknown_arguments if {
+	every attr in ["account_aggregation_source", "organization_aggregation_source", "tags"] {
+		x := patch(aggregator, [{"op": "add", "path": sprintf("/change/after_unknown/%s", [attr]), "value": true}])
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の %s が plan で決まりません", [d.aggregator, attr]), msgs(replace(valid, 0, x)))
+	}
+	every u in [
+		[{"all_regions": true, "role_arn": true}],
+		[{"regions": true}],
+		[{"regions": [true]}],
+		[{"role_arn": true}, {"role_arn": true}],
+	] {
+		x := patch(aggregator, [{"op": "add", "path": "/change/after_unknown/organization_aggregation_source", "value": u}])
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source が plan で決まりません", [d.aggregator]), msgs(replace(valid, 0, x)))
+	}
+}
+
+test_violation_source_role if {
+	every v in [
+		"arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs",
+		"arn:aws:iam::999999999999:role/tabp-security-sec-config-org",
+		"arn:aws:iam::123456789012:role/x/tabp-security-sec-config-org",
+		"arn:aws:iam::123456789012:role/tabp-security-sec-config-org-2",
+		"tabp-security-sec-config-org",
+		"",
+		null,
+		1,
+	] {
+		only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(replace(valid, 0, with_source("role_arn", v))))
+	}
+}
+
+# role の ARN が決まらない plan でも、aggregator の側が決まった値で別の role を指していれば落とす。
+test_violation_source_role_with_unknown_role_arn if {
+	rcs := [with_source("role_arn", "arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs"), created_role, role_policy, policies_exclusive, attachments_exclusive]
+	only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(rcs))
+	count(msgs(replace(rcs, 0, aggregator))) == 0
+}
+
+test_violation_role_name_unknown if {
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [d.role]), msgs(replace(valid, 1, without_after(role, "name"))))
+}
+
+test_violation_boundary if {
+	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling"] {
+		only(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
+	}
+	only(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
+}
+
+test_violation_trust_unreadable if {
+	every v in [null, "{", 1] {
+		only(sprintf("[PLAN-SECTOOL-15] %s の assume_role_policy が plan で決まらないか、JSON として読めません", [d.role]), msgs(replace(valid, 1, with_after(role, "assume_role_policy", v))))
+	}
+}
+
+trust_msg := sprintf("[PLAN-SECTOOL-15] %s の信頼が、config.amazonaws.com だけを、", [d.role])
+
+test_violation_trust if {
+	every statements in [
+		[],
+		[trust_statement, trust_statement],
+		[object.remove(trust_statement, ["Condition"])],
+		[object.union(trust_statement, {"Effect": "Deny"})],
+		[object.union(trust_statement, {"Principal": {"Service": "cloudtrail.amazonaws.com"}})],
+		[object.union(trust_statement, {"Principal": {"Service": ["config.amazonaws.com", "cloudtrail.amazonaws.com"]}})],
+		[object.union(trust_statement, {"Principal": {"Service": "config.amazonaws.com", "AWS": "arn:aws:iam::123456789012:root"}})],
+		[object.union(trust_statement, {"Principal": "*"})],
+		[object.union(trust_statement, {"Action": ["sts:AssumeRole", "sts:TagSession"]})],
+		[object.union(trust_statement, {"Action": "sts:*"})],
+		[object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": "999999999999"}}})],
+		[object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": ["123456789012", "999999999999"]}}})],
+		[object.union(trust_statement, {"Condition": {"StringLike": {"aws:SourceAccount": "*"}}})],
+		[object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}, "Bool": {"aws:SecureTransport": "false"}}})],
+		[object.union(object.remove(trust_statement, ["Principal"]), {"NotPrincipal": {"Service": "ec2.amazonaws.com"}})],
+		[object.union(object.remove(trust_statement, ["Action"]), {"NotAction": "sts:AssumeRoleWithSAML"})],
+	] {
+		only(trust_msg, msgs(replace(valid, 1, role_with(statements))))
+	}
+}
+
+# 信頼の条件のアカウントは、boundary の ARN のアカウントと比べる。両方を別のアカウントに揃えた入力は通る。
+test_pass_trust_account_follows_boundary if {
+	other := with_after(role_with([object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": "999999999999"}}})]), "permissions_boundary", "arn:aws:iam::999999999999:policy/b")
+	not fixture.has(trust_msg, msgs(replace(valid, 1, other)))
+}
+
+test_violation_role_policy_unreadable if {
+	every v in [null, "{", 1] {
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の policy が plan で決まらないか、JSON として読めません", [d.role_policy]), msgs(replace(valid, 2, with_after(role_policy, "policy", v))))
+	}
+}
+
+test_violation_role_policy_on_other_role if {
+	only(sprintf("[PLAN-SECTOOL-15] %s が role %s に付いていないか、", [d.role_policy, d.role]), msgs(replace(valid, 2, with_after(role_policy, "role", "tabp-security-sec-cloudtrail-logs"))))
+}
+
+test_violation_role_policy_empty if {
+	only(sprintf("[PLAN-SECTOOL-15] %s が文を持ちません", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([]))))
+}
+
+test_violation_role_policy_statement if {
+	every s in [
+		object.union(read, {"Action": ["organizations:ListAccounts", "organizations:ListRoots"]}),
+		object.union(read, {"Action": "organizations:*"}),
+		object.union(read, {"Action": "organizations:List*"}),
+		object.union(read, {"Action": []}),
+		object.union(read, {"Action": "config:PutConfigurationAggregator"}),
+		object.union(read, {"Effect": "Deny"}),
+		object.union(read, {"Resource": ["*", "arn:aws:s3:::b"]}),
+		object.union(read, {"Resource": "arn:aws:organizations::123456789012:organization/o-x"}),
+		object.union(read, {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}),
+		object.union(object.remove(read, ["Action"]), {"NotAction": "iam:*"}),
+		object.union(object.remove(read, ["Resource"]), {"NotResource": "arn:aws:s3:::b"}),
+	] {
+		only(sprintf("[PLAN-SECTOOL-15] %s の文 ", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([s]))))
+		only(sprintf("[PLAN-SECTOOL-15] %s の文 ", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([read, s]))))
+	}
+}
+
+# IAM は Action の大文字と小文字を区別しない。4つのうちの一部だけの文も通す。
+test_pass_role_policy_action_case_and_subset if {
+	count(msgs(replace(valid, 2, role_policy_with([object.union(read, {"Action": "ORGANIZATIONS:listaccounts"})])))) == 0
+}
+
+test_violation_policies_exclusive if {
+	every x in [
+		with_after(policies_exclusive, "role_name", "tabp-security-sec-cloudtrail-logs"),
+		with_after(policies_exclusive, "policy_names", []),
+		with_after(policies_exclusive, "policy_names", ["read-organization", "other"]),
+		with_after(policies_exclusive, "policy_names", ["other"]),
+		without_after(policies_exclusive, "policy_names"),
+	] {
+		only(sprintf("[PLAN-SECTOOL-15] %s が、role %s の inline policy を", [d.policies_exclusive, d.role]), msgs(replace(valid, 3, x)))
+	}
+}
+
+test_violation_attachments_exclusive if {
+	every x in [
+		with_after(attachments_exclusive, "role_name", "tabp-security-sec-cloudtrail-logs"),
+		with_after(attachments_exclusive, "policy_arns", ["arn:aws:iam::aws:policy/service-role/AWSConfigRoleForOrganizations"]),
+		with_after(attachments_exclusive, "policy_arns", null),
+		without_after(attachments_exclusive, "policy_arns"),
+	] {
+		only(sprintf("[PLAN-SECTOOL-15] %s が、role %s の managed policy を無しに", [d.attachments_exclusive, d.role]), msgs(replace(valid, 4, x)))
+	}
+}

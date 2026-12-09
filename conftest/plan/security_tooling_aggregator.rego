@@ -1,0 +1,284 @@
+# security-tooling の Config の組織の aggregator と、Config が引き受ける role の不変条件（security-tooling/ADR-0302 決定1-4）。
+# CI の実 plan の規則の数は名前空間の rego ファイルで数えるので、package を分ける。
+package plan.security_tooling_aggregator
+
+import data.plan.lib
+
+decl := object.get(object.get(data.policy_plan, "security_tooling", {}), "aggregator", null)
+
+declared_keys := {"aggregator", "role", "role_policy", "policies_exclusive", "attachments_exclusive"}
+
+well_formed if {
+	is_object(decl)
+	object.keys(decl) == declared_keys
+	every _, a in decl {
+		is_string(a)
+		a != ""
+	}
+	count({a | some _, a in decl}) == count(declared_keys)
+}
+
+deny contains msg if {
+	not well_formed
+	msg := sprintf("[PLAN-SECTOOL-15] 宣言 security_tooling.aggregator が、互いに異なる空でない文字列の %v だけを持つ object ではありません", [sort(declared_keys)])
+}
+
+address(key) := decl[key] if well_formed
+
+change(key) := c.rc.change if {
+	some c in lib.changes
+	c.rc.address == address(key)
+	is_object(c.rc.change.after)
+}
+
+after(key) := change(key).after
+
+deny contains msg if {
+	some key in declared_keys
+	address(key)
+	not after(key)
+	msg := sprintf("[PLAN-SECTOOL-15] 宣言した %s が入力にありません", [address(key)])
+}
+
+# 宣言の外の aggregator は、この usecase の検査を受けない。
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	c.rc.type == "aws_config_configuration_aggregator"
+	c.rc.address != address("aggregator")
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s は、宣言した aggregator %s ではありません", [c.path, c.rc.address, address("aggregator")])
+}
+
+known_string(key, attr) := v if {
+	v := object.get(after(key), attr, null)
+	is_string(v)
+	v != ""
+}
+
+empty(x) if x == null
+
+empty(x) if {
+	is_array(x)
+	count(x) == 0
+}
+
+empty(x) if {
+	is_object(x)
+	count(x) == 0
+}
+
+# --- aggregator ---
+
+source := s if {
+	ss := object.get(after("aggregator"), "organization_aggregation_source", null)
+	is_array(ss)
+	count(ss) == 1
+	s := ss[0]
+	is_object(s)
+}
+
+deny contains msg if {
+	after("aggregator")
+	not source
+	msg := sprintf("[PLAN-SECTOOL-15] %s が organization_aggregation_source をちょうど1つ持ちません", [address("aggregator")])
+}
+
+deny contains msg if {
+	a := after("aggregator")
+	not empty(object.get(a, "account_aggregation_source", null))
+	msg := sprintf("[PLAN-SECTOOL-15] %s が account_aggregation_source を書いています", [address("aggregator")])
+}
+
+deny contains msg if {
+	source
+	not object.get(source, "all_regions", null) == true
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の all_regions が true ではありません", [address("aggregator")])
+}
+
+deny contains msg if {
+	source
+	not empty(object.get(source, "regions", null))
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source が regions を書いています", [address("aggregator")])
+}
+
+deny contains msg if {
+	a := after("aggregator")
+	not empty(object.get(a, "tags", null))
+	msg := sprintf("[PLAN-SECTOOL-15] %s が tags を書いています", [address("aggregator")])
+}
+
+deny contains msg if {
+	after("aggregator")
+	not known_string("aggregator", "name")
+	msg := sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [address("aggregator")])
+}
+
+deny contains msg if {
+	after("aggregator")
+	some attr in ["account_aggregation_source", "organization_aggregation_source", "tags"]
+	lib.unknown_value(object.get(object.get(change("aggregator"), "after_unknown", {}), attr, false))
+	not partially_known(attr)
+	msg := sprintf("[PLAN-SECTOOL-15] %s の %s が plan で決まりません", [address("aggregator"), attr])
+}
+
+# 作成の plan では、source の中の role_arn だけが決まらない。
+partially_known("organization_aggregation_source") if {
+	u := object.get(change("aggregator").after_unknown, "organization_aggregation_source", null)
+	is_array(u)
+	count(u) == 1
+	is_object(u[0])
+	every k, v in u[0] {
+		unknown_field_ok(k, v)
+	}
+}
+
+unknown_field_ok("role_arn", _)
+
+unknown_field_ok(k, v) if {
+	k != "role_arn"
+	not lib.unknown_value(v)
+}
+
+source_role_unknown if {
+	u := object.get(change("aggregator").after_unknown, "organization_aggregation_source", null)
+	is_array(u)
+	object.get(u[0], "role_arn", false) == true
+}
+
+role_name := known_string("role", "name")
+
+# 作成の plan では role の ARN が決まらない。決まらないことは、この module の role を渡していることとして通す。
+deny contains msg if {
+	source
+	not source_role_unknown
+	not source_role_ok(object.get(source, "role_arn", null))
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %v が、宣言した role %s の ARN ではありません", [address("aggregator"), object.get(source, "role_arn", null), address("role")])
+}
+
+source_role_ok(v) if {
+	is_string(v)
+	suffix := concat("", [":role/", role_name])
+	endswith(v, suffix)
+	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}$`, trim_suffix(v, suffix))
+	matches_role_arn(v)
+}
+
+matches_role_arn(v) if v == known_string("role", "arn")
+
+matches_role_arn(_) if not known_string("role", "arn")
+
+# --- role ---
+
+deny contains msg if {
+	after("role")
+	not role_name
+	msg := sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [address("role")])
+}
+
+# 期待のアカウントは、role の外の値（boundary の ARN）から取る。
+boundary_account := parts[0][1] if {
+	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):policy/.+$`, known_string("role", "permissions_boundary"), 1)
+	count(parts) == 1
+}
+
+deny contains msg if {
+	after("role")
+	not boundary_account
+	msg := sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、plan で決まった customer managed policy の ARN ではありません", [address("role")])
+}
+
+trust := json.unmarshal(after("role").assume_role_policy) if {
+	is_string(object.get(after("role"), "assume_role_policy", null))
+	json.is_valid(after("role").assume_role_policy)
+}
+
+deny contains msg if {
+	after("role")
+	not trust
+	msg := sprintf("[PLAN-SECTOOL-15] %s の assume_role_policy が plan で決まらないか、JSON として読めません", [address("role")])
+}
+
+trust_ok if {
+	ss := lib.statements(trust)
+	count(ss) == 1
+	s := ss[0]
+	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Condition"}
+	s.Effect == "Allow"
+	s.Principal == {"Service": "config.amazonaws.com"}
+	lib.lower_all(s.Action) == ["sts:assumerole"]
+	s.Condition == {"StringEquals": {"aws:SourceAccount": boundary_account}}
+}
+
+deny contains msg if {
+	trust
+	boundary_account
+	not trust_ok
+	msg := sprintf("[PLAN-SECTOOL-15] %s の信頼が、config.amazonaws.com だけを、条件 StringEquals の aws:SourceAccount をこのアカウント %s に限って許す文1つではありません", [address("role"), boundary_account])
+}
+
+# --- inline policy ---
+
+role_policy := json.unmarshal(after("role_policy").policy) if {
+	is_string(object.get(after("role_policy"), "policy", null))
+	json.is_valid(after("role_policy").policy)
+}
+
+deny contains msg if {
+	after("role_policy")
+	not role_policy
+	msg := sprintf("[PLAN-SECTOOL-15] %s の policy が plan で決まらないか、JSON として読めません", [address("role_policy")])
+}
+
+deny contains msg if {
+	after("role_policy")
+	not after("role_policy").role == role_name
+	msg := sprintf("[PLAN-SECTOOL-15] %s が role %s に付いていないか、role の名前が plan で決まりません", [address("role_policy"), address("role")])
+}
+
+deny contains msg if {
+	role_policy
+	count(lib.statements(role_policy)) == 0
+	msg := sprintf("[PLAN-SECTOOL-15] %s が文を持ちません", [address("role_policy")])
+}
+
+read_actions := {"organizations:describeorganization", "organizations:listawsserviceaccessfororganization", "organizations:listaccounts", "organizations:listdelegatedadministrators"}
+
+read_statement(s) if {
+	s.Effect == "Allow"
+	count({"NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0
+	actions := lib.lower_all(object.get(s, "Action", []))
+	count(actions) > 0
+	every a in actions { a in read_actions }
+	lib.as_array(object.get(s, "Resource", [])) == ["*"]
+}
+
+deny contains msg if {
+	some s in lib.statements(role_policy)
+	not read_statement(s)
+	msg := sprintf("[PLAN-SECTOOL-15] %s の文 %v が、組織の4つの読み取り %v の Allow だけではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), sort(read_actions)])
+}
+
+# --- 排他の一覧 ---
+
+deny contains msg if {
+	a := after("policies_exclusive")
+	not policies_exclusive_ok(a)
+	msg := sprintf("[PLAN-SECTOOL-15] %s が、role %s の inline policy を %s の1つに固定していません", [address("policies_exclusive"), address("role"), address("role_policy")])
+}
+
+policies_exclusive_ok(a) if {
+	a.role_name == role_name
+	a.policy_names == [known_string("role_policy", "name")]
+}
+
+deny contains msg if {
+	a := after("attachments_exclusive")
+	not attachments_exclusive_ok(a)
+	msg := sprintf("[PLAN-SECTOOL-15] %s が、role %s の managed policy を無しに固定していません", [address("attachments_exclusive"), address("role")])
+}
+
+attachments_exclusive_ok(a) if {
+	a.role_name == role_name
+	is_array(a.policy_arns)
+	count(a.policy_arns) == 0
+}
