@@ -247,6 +247,12 @@ override_resource {
   values          = { id = "p-ec2defaults" }
 }
 
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["deny-unused-regions"]
+  override_during = plan
+  values          = { id = "p-denyunusedregions" }
+}
+
 run "policy_input" {
   command = plan
 }
