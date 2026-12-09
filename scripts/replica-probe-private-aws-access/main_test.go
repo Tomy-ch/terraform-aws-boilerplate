@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,44 +20,8 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// stepOrder は、make の行（CI_TEST_PROBES_private-aws-access）が段を呼ぶ順。
+// stepOrder は、宣言の probes の段の順（検証の入口が段を起動する順）。
 var stepOrder = []string{"endpoints", "policy", "alarm", "deny", "oob-inject", "oob-plan", "oob-restore", "oob-verify"}
-
-// probeLine は、CI_TEST_PROBES_<use case> の、段を1つ呼ぶ行。1つ目は段の名前、2つ目は $$common の後ろ。
-var probeLine = regexp.MustCompile(`^\t?\$\$pb ([a-z-]+) \$\$common(.*) \|\| true;(?: \\)?$`)
-
-// probeRest は、段の行の $$common の後ろの全体。flag と、その値の対だけを並べる。値は、展開の後も1語のもの —— 引用符で
-// 囲んだ "$$run"・"$$region"、1語の値を持つ make の変数（実物の行が使う $(TF_LOCAL_PROJECT) だけ）、空白を持たない path の
-// $(abspath …) —— に限る（scripts/replica-test の宣言の検査が段の行に受ける値の形の一部）。
-var probeRest = regexp.MustCompile(`^(?: -[a-z]+ (?:"\$\$(?:run|region)"|\$\(TF_LOCAL_PROJECT\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)))*$`)
-
-// probeFlag は、段の行の、値を取る flag の名前。
-var probeFlag = regexp.MustCompile(`(?:^| )-([a-z]+) `)
-
-var errProbeLine = xerrors.New("段を1つ呼び、flag と値の対だけを渡す行の形でない")
-
-// probeLines は、CI_TEST_PROBES_<use case> の define の本体 body から、段を呼ぶ順と、段ごとに渡す flag の名前を読む。段を1つ
-// 呼ぶ形でない行と、$$common の後ろに flag と値の対のほかのもの（余分な位置引数、値の無い flag）を持つ行は errProbeLine。
-func probeLines(body string) ([]string, map[string][]string, error) {
-	var order []string
-
-	flags := map[string][]string{}
-
-	for line := range strings.SplitSeq(body, "\n") {
-		m := probeLine.FindStringSubmatch(line)
-		if m == nil || !probeRest.MatchString(m[2]) {
-			return nil, nil, errProbeLine
-		}
-
-		order = append(order, m[1])
-
-		for _, f := range probeFlag.FindAllStringSubmatch(m[2], -1) {
-			flags[m[1]] = append(flags[m[1]], f[1])
-		}
-	}
-
-	return order, flags, nil
-}
 
 var (
 	errOutside = xerrors.New("テストが、許した根の外の実物の file に触ろうとした")
@@ -198,67 +161,15 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, actual, fake)
 	})
 
-	t.Run("実物の make の CI_TEST_PROBES_private-aws-access の行は、段を宣言の順に呼び、段ごとに、登録した flag の全部を渡す", func(t *testing.T) {
+	t.Run("fixture を受ける段は、driver が複製を作った構成（replica）を受ける", func(t *testing.T) {
 		t.Parallel()
 
-		raw, err := os.ReadFile(filepath.Join("..", "..", ".makefiles", "terraform", "operation", "ci.mk"))
-		require.NoError(t, err)
-
-		_, body, found := strings.Cut(string(raw), "\ndefine CI_TEST_PROBES_private-aws-access\n")
-		require.True(t, found, "define が無い")
-
-		body, _, found = strings.Cut(body, "\nendef\n")
-		require.True(t, found, "endef が無い")
-
-		order, passed, err := probeLines(body)
-		require.NoError(t, err)
-
-		want := map[string][]string{}
 		for name, s := range steps() {
-			want[name] = s.Flags
-		}
-
-		assert.Equal(t, stepOrder, order)
-		assert.Equal(t, want, passed)
-	})
-
-	t.Run("make の行の読みは、段の順と flag を返し、余分な位置引数と、値の無い flag を持つ行で落ちる", func(t *testing.T) {
-		t.Parallel()
-
-		const (
-			first = "$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT) || true; \\"
-			last  = "\t$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true;"
-		)
-
-		order, flags, err := probeLines(first + "\n" + last)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"deny", "oob-plan"}, order)
-		assert.Equal(t, map[string][]string{"deny": {"region", "resident"}, "oob-plan": {"fixture"}}, flags)
-
-		order, flags, err = probeLines("$$pb clean $$common || true;")
-		require.NoError(t, err)
-		assert.Equal(t, []string{"clean"}, order)
-		assert.Empty(t, flags)
-
-		for name, line := range map[string]string{
-			"flag の値の後ろの、余分な位置引数": "$$pb deny $$common -region \"$$region\" extra || true;",
-			"flag の前の、余分な位置引数":    "$$pb deny $$common extra -region \"$$region\" || true;",
-			"値の無い末尾の flag":        "$$pb deny $$common -region \"$$region\" -resident || true;",
-			"値の無い途中の flag":        "$$pb deny $$common -resident -region \"$$region\" || true;",
-			"値が2語":                "$$pb deny $$common -region \"$$region\" \"$$region\" || true;",
-			"字面の値":                "$$pb deny $$common -region ap-northeast-1 || true;",
-			"$(…) の中に空白を持つ値（展開の後に語が増える）":  "$$pb deny $$common -region $(strip ap-northeast-1 extra) || true;",
-			"$(abspath …) が2つの path を取る":  "$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/a usecases/$(2)/b) || true;",
-			"関数を呼ぶ $(…)":                  "$$pb deny $$common -region $(shell echo x) || true;",
-			"引用符の無い $$変数":                 "$$pb deny $$common -region $$region || true;",
-			"一覧に無い make の変数（複数の語に展開されうる）": "$$pb deny $$common -region \"$$region\" -resident $(POLICY_NAMESPACES_ADMIN_IDENTITY) || true;",
-			"一覧の名前で始まる別の変数":               "$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT_LIST) || true;",
-			"段を呼ばない行":                     "echo done;",
-			"失敗を受けない行":                    "$$pb deny $$common -region \"$$region\";",
-			"空の行":                         "",
-		} {
-			_, _, err := probeLines(first + "\n" + line)
-			require.ErrorIs(t, err, errProbeLine, name)
+			if slices.Contains(s.Flags, "fixture") {
+				assert.Equal(t, "replica", s.Fixture, name)
+			} else {
+				assert.Empty(t, s.Fixture, name)
+			}
 		}
 	})
 

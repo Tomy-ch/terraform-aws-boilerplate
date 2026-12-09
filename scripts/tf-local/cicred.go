@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -126,7 +127,7 @@ func ciAssumeEnv(environ []string, region string) []string {
 	env := make([]string, 0, len(environ)+2)
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if !unset(name) {
+		if !awsenv.Unset(name) {
 			env = append(env, kv)
 		}
 	}

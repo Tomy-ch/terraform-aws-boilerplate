@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -81,16 +82,12 @@ func ciEntries(entries []cientry.Entry) map[string]ciEntry {
 	return targets
 }
 
-// replicaFixture は、use case を対象とする入口（検証の入口）が terraform を apply し destroy する検証の fixture の
-// 名前。ci.mk の CI_TEST の apply の -fixture と同じ値で、ADR-0102 決定12 の検証の fixture の置き場の下にある。
-const replicaFixture = "replica"
-
 // rootPath は入口が Terraform を実行するディレクトリを返す。env の root の配置は ADR-0604 決定5 が、use case を対象とする
 // 種別（cientry.Kind.Usecase）の入口では、その use case の検証の fixture（ADR-0102 決定12）の置き場が決める。検証の入口が
 // backend の書き込みを確かめる別の fixture は型を持たず（backend の呼び出しは型を経ない）、root に数えない。
 func rootPath(e cientry.Entry) string {
 	if e.Kind.Usecase() {
-		return path.Join("usecases", e.Usecase, "tests", "integration", replicaFixture)
+		return path.Join("usecases", e.Usecase, "tests", "integration", replica.ReplicaFixture)
 	}
 	return e.Root.Dir(e.Env)
 }
