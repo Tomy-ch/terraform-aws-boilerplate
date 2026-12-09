@@ -160,11 +160,21 @@ func (e *regionEvaluator) eval(expr hclsyntax.Expression, sc *scope) (regionValu
 	case *hclsyntax.TupleConsExpr:
 		set := map[string]bool{}
 		for _, item := range x.Exprs {
-			s, ok := literalString(item)
-			if !ok {
-				return regionValue{}, xerrors.Wrap(errRegionSet, at+": 要素が文字列のリテラルではありません")
+			if s, ok := literalString(item); ok {
+				set[s] = true
+				continue
 			}
-			set[s] = true
+			// リテラルでない要素は、region 1 つに解ける参照（root の provider の region）に限る。
+			v, err := e.eval(item, sc)
+			if err != nil {
+				return regionValue{}, err
+			}
+			if v.isMap() || len(v.set) != 1 {
+				return regionValue{}, xerrors.Wrap(errRegionSet, at+": 要素が文字列のリテラルか、region 1 つに解ける参照ではありません")
+			}
+			for r := range v.set {
+				set[r] = true
+			}
 		}
 		return regionValue{set: set}, nil
 	case *hclsyntax.ObjectConsExpr:
@@ -226,6 +236,19 @@ func (e *regionEvaluator) traversal(t hcl.Traversal, sc *scope, at string) (regi
 		}
 		v, err = e.output(sc, call, out, at)
 		rest = t[3:]
+	case "data":
+		// data.aws_region.<name>.region は、root の aws の provider の region（その root が置く provider は1つ）。
+		typ, ok1 := name(1)
+		_, ok2 := name(2)
+		attr, ok3 := name(3)
+		if !ok1 || !ok2 || !ok3 || typ != "aws_region" || attr != "region" || len(t) != 4 {
+			return regionValue{}, xerrors.Wrap(errRegionSet, at+": data の参照は data.aws_region.<name>.region だけを解けます")
+		}
+		region, rerr := e.rootRegion()
+		if rerr != nil {
+			return regionValue{}, xerrors.Wrap(rerr, at)
+		}
+		return regionValue{set: map[string]bool{region: true}}, nil
 	default:
 		return regionValue{}, xerrors.Wrap(errRegionSet, at+": "+t.RootName()+" の参照は解けません")
 	}
