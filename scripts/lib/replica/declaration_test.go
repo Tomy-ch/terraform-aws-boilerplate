@@ -959,3 +959,18 @@ func TestDeclaration_Deletes(t *testing.T) {
 		assert.False(t, d.Deletes())
 	})
 }
+
+func TestValidUsecase(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]bool{
+		"state-backend": true, "a" + strings.Repeat("b", 63): true, "a" + strings.Repeat("b", 64): false,
+		"": false, "State-backend": false, "1usecase": false, "../x": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, ValidUsecase(name))
+		})
+	}
+}

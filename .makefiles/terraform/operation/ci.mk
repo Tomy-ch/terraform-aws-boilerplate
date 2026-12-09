@@ -123,8 +123,9 @@ CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 # $(1)=env $(2)=use case。段の順と引数は scripts/replica-run が宣言（CI_TEST_DECL と同じ file）と検証の中身の段の登録から組み、検証の driver
 # （scripts/replica-test）と検証の中身（scripts/replica-probe-<use case>）を順に起動する。どの段が落ちても後片付けまで起動し、
 # verdict の終了コードで終える。段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。最後の verdict は、
-# replica-run が起動されなかったとき、段の結果が1つも無いことを 2 として落とす（runner は run ごとに新しい作業ディレクトリを持つ）。
+# replica-run が起動されなかったとき、段の結果が1つも無いことを 2 として落とす。前の run の結果を読まないように、最初に結果の置き場を消す。
 define CI_TEST
+@rm -rf "$(call CI_TEST_WORK,$(1),$(2))/results"
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @$(call BUILD_SCRIPT_HOST,replica-probe-$(2))

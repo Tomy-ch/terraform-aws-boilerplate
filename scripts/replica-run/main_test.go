@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -385,7 +386,7 @@ func Test_run(t *testing.T) {
 			`{"name":"deny","flags":["region","resident"]},{"name":"e2e","flags":["region"]}]}`)
 
 		require.Equal(t, 2, h.run(validArgs))
-		assert.Equal(t, replica.Withheld+"\n", h.out.String())
+		assert.Equal(t, replica.Withheld+"\n"+errPrecond.Error()+"\n", h.out.String())
 	})
 }
 
@@ -408,6 +409,15 @@ func Test_publish(t *testing.T) {
 
 		publish(&out, errors.New("x "+thisRun), thisRun)
 		assert.Equal(t, replica.Withheld+"\n", out.String())
+	})
+
+	t.Run("伏せた文が入口の失敗の種類に当たれば、その固定の文を続ける", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		publish(&out, fmt.Errorf("%s: %w", thisRun, errLaunch), thisRun)
+		assert.Equal(t, replica.Withheld+"\n"+errLaunch.Error()+"\n", out.String())
 	})
 }
 
@@ -448,9 +458,6 @@ func Test_prepare(t *testing.T) {
 		"driver の binary が無い":       func(h *harness) { delete(h.files, driverB) },
 		"検証の中身の binary が無い":         func(h *harness) { delete(h.files, probeB) },
 		"検証の中身の binary が directory": func(h *harness) { h.files[probeB] = true },
-		"宣言の usecase が -usecase と違う": func(h *harness) {
-			h.decls[declPath] = strings.Replace(versionsDecl, `"usecase":"state-backend"`, `"usecase":"audit-evidence"`, 1)
-		},
 		"-resident が複製の接頭辞で始まる": func(h *harness) {
 			h.decls[declPath] = strings.Replace(versionsDecl, `"name_prefix":"itsb"`, `"name_prefix":"tab"`, 1)
 		},
@@ -466,6 +473,23 @@ func Test_prepare(t *testing.T) {
 			assert.Empty(t, h.calls)
 		})
 	}
+
+	t.Run("宣言の usecase が -usecase と違えば、ほかの前提が揃っていても、その理由の errPrecond で、何も起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		const ae = "/repo/usecases/audit-evidence/tests/integration/"
+
+		h := newHarness(versionsDecl, versionsSteps)
+		h.decls[declPath] = strings.Replace(versionsDecl, `"usecase":"state-backend"`, `"usecase":"audit-evidence"`, 1)
+		h.files[bin+"/replica-probe-audit-evidence"] = false
+		h.files[ae+"replica"] = true
+		h.files[ae+"backend-write"] = true
+
+		_, err := prepare(validArgs, h.deps())
+		require.ErrorIs(t, err, errPrecond)
+		assert.Contains(t, err.Error(), "宣言の usecase が -usecase と違う")
+		assert.Empty(t, h.calls)
+	})
 
 	t.Run("profile から組む role の ARN が検証の role の形でなければ、errPrecond で、何も起動しない", func(t *testing.T) {
 		t.Parallel()
@@ -543,6 +567,7 @@ func Test_parseArgs(t *testing.T) {
 		"-usecase が path を含む": {"-usecase", "../state-backend"},
 		"-usecase が大文字":       {"-usecase", "State-backend"},
 		"空の -usecase":         {"-usecase", ""},
+		"-usecase が65字":       {"-usecase", "a" + strings.Repeat("b", 64)},
 		"相対の -work":           {"-work", "tmp/test"},
 		"-region がリージョンの形でない": {"-region", "tokyo"},
 		"-resident が形の外":      {"-resident", "Tabp"},
@@ -559,6 +584,16 @@ func Test_parseArgs(t *testing.T) {
 			require.ErrorIs(t, err, errUsage)
 		})
 	}
+
+	t.Run("-usecase は64字まで受ける", func(t *testing.T) {
+		t.Parallel()
+
+		args := slices.Clone(validArgs)
+		args[1] = "a" + strings.Repeat("b", 63)
+
+		_, err := parseArgs(args)
+		require.NoError(t, err)
+	})
 
 	t.Run("知らない flag（置き換える前の -decl を含む）と、flag の後ろの語は errUsage", func(t *testing.T) {
 		t.Parallel()

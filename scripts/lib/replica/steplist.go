@@ -98,8 +98,9 @@ func ParseSteps(raw []byte) ([]StepSpec, error) {
 		return nil, xerrors.Wrap(ErrSteps, "JSON の後ろに続きが在る")
 	}
 
-	if DuplicateKeyExact(raw) {
-		return nil, xerrors.Wrap(ErrSteps, "同じ object に同じ鍵が2つ在る")
+	// encoding/json は鍵を大文字小文字を区別せずに欄へ当てるので、畳んで比べる。
+	if DuplicateKey(raw) {
+		return nil, xerrors.Wrap(ErrSteps, "同じ object に、大文字小文字を除いて同じ鍵が2つ在る")
 	}
 
 	if len(l.Steps) == 0 {

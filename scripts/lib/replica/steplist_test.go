@@ -100,6 +100,8 @@ func TestParseSteps(t *testing.T) {
 		"知らない欄":       `{"steps":[{"name":"e2e","flags":[],"tool":"aws"}]}`,
 		"JSON の後ろに続き": `{"steps":[{"name":"e2e","flags":[]}]} {}`,
 		"JSON の後ろに閉じ括弧が1つ余る":             `{"steps":[{"name":"e2e","flags":[]}]}}`,
+		"大文字の STEPS の鍵が並ぶ":               `{"steps":[{"name":"x","flags":[]}],"STEPS":[{"name":"e2e","flags":[]}]}`,
+		"段の flags と FLAGS が並ぶ":           `{"steps":[{"name":"e2e","flags":["region"],"FLAGS":[]}]}`,
 		"steps の鍵が2つ":                    `{"steps":[{"name":"x","flags":[]}],"steps":[{"name":"e2e","flags":[]}]}`,
 		"名前の重なり":                         `{"steps":[{"name":"e2e","flags":[]},{"name":"e2e","flags":["region"]}]}`,
 		"名前が形の外":                         `{"steps":[{"name":"E2E","flags":[]}]}`,

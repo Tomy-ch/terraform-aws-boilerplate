@@ -52,6 +52,11 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
+// ValidUsecase は、name が宣言の usecase の名前の形かを返します。
+func ValidUsecase(name string) bool {
+	return usecasePattern.MatchString(name)
+}
+
 // CommonSteps は、検証の driver が名前を持つ段（apply・present・drift・destroy の2つ・empty-versions・residue）を返します。destroy が
 // clean だけの宣言は、このうち版を消す2つを持たない（Declaration.Steps）。
 func CommonSteps() []string {

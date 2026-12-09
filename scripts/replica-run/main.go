@@ -52,7 +52,6 @@ var (
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 	profilePattern  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	accountPattern  = regexp.MustCompile(`^[0-9]{12}$`)
-	usecasePattern  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 	errUsage   = xerrors.New("使い方: replica-run -usecase <usecase> -work <作業> -bin <binary の置き場> -region <region> -resident <常駐の project> -profile <profile>")
 	errPrecond = xerrors.New("❌ 検証の段を起動する前提が無いので、段を1つも起動しません")
@@ -175,9 +174,23 @@ func run(argv []string, d deps) int {
 }
 
 // publish は、err の文を、公開の面へ出せる形（replica.PublicLine。run は複製の project で、まだ無ければ空文字）で w へ書きます。
+//
+// 伏せたときは、続けて、err が当たる入口の固定の文（どの種類の失敗か）を出す。
 func publish(w io.Writer, err error, run string) {
-	line, _ := replica.PublicLine(err.Error(), run)
+	line, ok := replica.PublicLine(err.Error(), run)
 	fmt.Fprintln(w, line)
+
+	if ok {
+		return
+	}
+
+	for _, base := range []error{errUsage, errPrecond, errProject, errLaunch} {
+		if errors.Is(err, base) {
+			fmt.Fprintln(w, base.Error())
+
+			return
+		}
+	}
 }
 
 // prepare は、引数と、段を起動する前提を確かめます。当たらなければ errUsage か errPrecond（どちらも段を起動しない）。
@@ -266,7 +279,7 @@ func parseArgs(argv []string) (options, error) {
 	}
 
 	switch {
-	case !usecasePattern.MatchString(o.usecase):
+	case !replica.ValidUsecase(o.usecase):
 		return options{}, xerrors.Wrap(errUsage, "-usecase が usecase の名前の形でない")
 	case !filepath.IsAbs(o.work):
 		return options{}, xerrors.Wrap(errUsage, "-work は絶対パスにする")
