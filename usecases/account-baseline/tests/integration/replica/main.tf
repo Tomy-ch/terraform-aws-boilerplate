@@ -41,6 +41,8 @@ module "config_recorder" {
 }
 
 # 配信先の Bucket。常駐の配信先（ログ保管のアカウントの audit-evidence の受けの Bucket）の代わりに、同じアカウントに置く。
+# 版管理は aws_s3_bucket_versioning.this が有効にする。このルールは非推奨の inline の versioning しか認めない。撤回: ルールが分離した resource を認めたとき。
+# nosemgrep: terraform.aws.best-practice.aws-s3-bucket-versioning-not-enabled
 resource "aws_s3_bucket" "this" {
   #checkov:skip=CKV_AWS_18:配信先の Bucket は検証の run の間だけ在り、destroy で消える。Config の検証の role は s3:PutBucketLogging とログの配送の権限を持たない（deployment-identity/ADR-0201 決定25）。撤回: 検証の fixture にアクセスログを持たせると決めたとき
   #checkov:skip=CKV2_AWS_62:書き込みを知らせる相手が無い。配信の確かめは、検証の中身が配信先の object を読んで行う。撤回: 通知を受ける読み手を置くとき
