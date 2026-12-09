@@ -275,12 +275,14 @@ deny contains msg if {
 	some s in inline_statements(rc)
 	s.Effect == "Deny"
 	"Condition" in object.keys(s)
+	not region_deny(s)
 	msg := sprintf("[PLAN-IDC-03] %s の inline policy の Deny %v が条件を持ちます", [rc.address, object.get(s, "Sid", "")])
 }
 
 deny contains msg if {
 	some rc in inline_policies
 	some s in inline_statements(rc)
+	not region_deny(s)
 	some a in lib.lower_all(object.get(s, "NotAction", []))
 	not read_verb(a)
 	msg := sprintf("[PLAN-IDC-03] %s の inline policy の Deny %v の NotAction に、読みの動詞のほかの %s があります", [rc.address, object.get(s, "Sid", ""), a])
@@ -451,4 +453,61 @@ deny contains msg if {
 	declaration_shape
 	count([rc | some rc in assignments; rc.change.after.permission_set_arn in admin_set_arns; admin_assignment(rc)]) == 0
 	msg := "[PLAN-IDC-04] AdministratorAccess を付ける permission set の、管理アカウントへの USER の割当がありません"
+}
+
+# 05: 使うリージョンの外への要求の Deny（repository-wide/ADR-0209 決定9）。条件と読みの外の NotAction を持つのはこの Sid の文
+# だけで、その形をこの規則が閉じる（03 の例外）。NotAction と使うリージョンは、メンバーの SCP（PLAN-ORG-15）と同じ宣言で照らす。
+region_deny_sid := "DenyUnusedRegions"
+
+region_deny(s) if object.get(s, "Sid", "") == region_deny_sid
+
+unused_regions := object.get(ob, "unused_regions", {})
+
+declared_used_regions := {r | some r in lib.as_array(object.get(unused_regions, "used_regions", []))}
+
+declared_not_actions := lib.as_array(object.get(unused_regions, "not_actions", []))
+
+deny contains msg if {
+	count(admin_set_arns) > 0
+	count(declared_used_regions) == 0
+	msg := "[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.used_regions が空です"
+}
+
+deny contains msg if {
+	count(admin_set_arns) > 0
+	count(declared_not_actions) == 0
+	msg := "[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.not_actions が空です"
+}
+
+deny contains msg if {
+	some arn in admin_set_arns
+	count([s |
+		some rc in inline_policies
+		rc.change.after.permission_set_arn == arn
+		some s in inline_statements(rc)
+		region_deny(s)
+	]) != 1
+	msg := sprintf("[PLAN-IDC-05] AdministratorAccess を付ける permission set %s の inline policy に、%s の文がちょうど1つありません", [arn, region_deny_sid])
+}
+
+deny contains msg if {
+	some rc in inline_policies
+	some s in inline_statements(rc)
+	region_deny(s)
+	not region_deny_shape(s)
+	msg := sprintf("[PLAN-IDC-05] %s の inline policy の %s が、Sid・Effect・NotAction・Resource・Condition だけを持ち、NotAction が宣言の一覧と件数まで一致し、条件が aws:RequestedRegion が宣言の使うリージョンの外のときだけの、Resource \"*\" の Deny ではありません", [rc.address, region_deny_sid])
+}
+
+region_deny_shape(s) if {
+	object.keys(s) == {"Sid", "Effect", "NotAction", "Resource", "Condition"}
+	s.Effect == "Deny"
+	lib.as_array(s.Resource) == ["*"]
+	listed := lib.as_array(s.NotAction)
+	got := {a | some a in listed}
+	got == {a | some a in declared_not_actions}
+	count(listed) == count(got)
+	count(declared_not_actions) == count(got)
+	object.keys(s.Condition) == {"StringNotEquals"}
+	object.keys(s.Condition.StringNotEquals) == {"aws:RequestedRegion"}
+	{r | some r in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])} == declared_used_regions
 }
