@@ -69,7 +69,7 @@ func denyResponses(t *testing.T) map[string]replicatest.Result {
 	r[kUntagProbe] = unauthorized("DeleteTags")
 	r[kTagPair] = unauthorized("CreateTags")
 	r[kIngressTagged] = wouldSucceed("AuthorizeSecurityGroupIngress")
-	r[kIngressUntagged] = unauthorized("AuthorizeSecurityGroupIngress")
+	r[kIngressUntagged] = wouldSucceed("AuthorizeSecurityGroupIngress")
 	r[kRevokeDefault] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("UnauthorizedOperation", "RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress", "identity-based"))
 	r[kResidentTopic] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AuthorizationError", "GetTopicAttributes", "sns:GetTopicAttributes", "identity-based"))
 	r[kResidentAlarm] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "DescribeAlarms", "cloudwatch:DescribeAlarms", "identity-based"))
@@ -487,6 +487,14 @@ func Test_deny(t *testing.T) {
 			kResidentAlarm, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "DescribeAlarms", "cloudwatch:DescribeAlarms", "resource-based")),
 			"⚠️ 常駐の名前の alarm の読み取りの要求が、identity-based でない policy の明示の Deny で拒まれた（判定に使わない）\n",
 		},
+		"tag の無い ingress の規則の追加が、許す文が無い拒否": {
+			kIngressUntagged, unauthorized("AuthorizeSecurityGroupIngress"),
+			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、許す文が無いので拒まれた（判定に使わない）\n",
+		},
+		"tag の無い ingress の規則の追加が、引数の誤りの code": {
+			kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidParameterValue) when calling the AuthorizeSecurityGroupIngress operation: x\n"),
+			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、理由を読めない応答で失敗した（判定に使わない）\n",
+		},
 		"tag の無い ingress の規則の追加が、明示の Deny": {
 			kIngressUntagged, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("UnauthorizedOperation", "AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupIngress", "identity-based")),
 			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、identity-based policy の明示の Deny で拒まれた（code は AccessDenied の形でない）（判定に使わない）\n",
@@ -530,10 +538,6 @@ func Test_deny(t *testing.T) {
 		"常駐の名前の alarm の読み取りが、失敗せずに終わる": {
 			kResidentAlarm, replicatest.Result{Out: `{"MetricAlarms":[],"CompositeAlarms":[]}`}, "❌ 常駐の名前の alarm の読み取りの要求が、拒まれなかった\n",
 		},
-		"tag の無い ingress の規則の追加が、権限の検査を通る": {
-			kIngressUntagged, wouldSucceed("AuthorizeSecurityGroupIngress"),
-			"❌ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、拒まれなかった\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
-		},
 	} {
 		t.Run(name+"なら NG で、残りも確かめる", func(t *testing.T) {
 			t.Parallel()
@@ -557,14 +561,10 @@ func Test_deny(t *testing.T) {
 		key string
 		r   replicatest.Result
 	}{
-		"tag の無い ingress の規則の追加が、引数の誤りの code":                {kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidParameterValue) when calling the AuthorizeSecurityGroupIngress operation: x\n")},
 		"常駐の名前の Topic の読み取りが、通信の失敗":                          {kResidentTopic, replicatest.CLIFailure("\nCould not connect to the endpoint URL\n")},
 		"常駐の名前の Topic の読み取りが、一覧に無い code":                     {kResidentTopic, notFound("InternalError")},
 		"常駐の名前の alarm の読み取りが、一覧に無い code":                     {kResidentAlarm, notFound("Throttling")},
 		"常駐の名前の alarm の読み取りが、対象が無いという code（権限の検査を通ったかを言わない）": {kResidentAlarm, notFound("ResourceNotFound")},
-		"tag の無い ingress の規則の追加が、Security Group が無いという code（権限の検査を通ったかを言わない）": {
-			kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidGroup.NotFound) when calling the AuthorizeSecurityGroupIngress operation: x\n"),
-		},
 		"常駐の名前の Topic の読み取りが、一覧に無い code に明示の Deny の理由": {
 			kResidentTopic, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("InvalidClientTokenId", "GetTopicAttributes", "sns:GetTopicAttributes", "identity-based")),
 		},

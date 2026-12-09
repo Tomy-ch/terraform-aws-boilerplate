@@ -158,9 +158,11 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, want expe
 // この run の VPC への tag 付け（fixture が付けない key と、この run の tag の対）と、fixture が付けない key の tag の削除が
 // 拒まれること、この run の Security Group への、tag の対を付けた ingress の規則の追加が権限の検査を通ること。
 //
-// tag の無い ingress の規則の追加と、常駐の名前の Topic と alarm の読み取りは、拒まれることを求める（noteResponse）。既定の
-// Security Group の egress の規則の削除は、どの応答も注記に出す —— 既定の Security Group が複製の tag を継ぐかで、正しい
-// 結果が変わる。
+// 常駐の名前の Topic と alarm の読み取りは、拒まれることを求める（noteResponse）。次の2つは、どの応答も注記に出す。
+//   - tag の無い ingress の規則の追加。EC2 は、要求が tag を持たないと規則の型を認可に掛けず、要求の tag は親の Security
+//     Group の認可に載らないので、IAM の条件では拒めない（deployment-identity/ADR-0201 決定23）。規則を足せる範囲は、親の
+//     Security Group の tag の対が限る。
+//   - 既定の Security Group の egress の規則の削除。既定の Security Group が複製の tag を継ぐかで、正しい結果が変わる。
 func deny(s *replica.Stage) error {
 	rec, err := s.Record()
 	if err != nil {
@@ -224,7 +226,7 @@ func deny(s *replica.Stage) error {
 		want expectation
 		args []string
 	}{
-		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", refused, ingress()},
+		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", noteAny, ingress()},
 		{"VPC が一緒に作った既定の Security Group の egress の規則の削除の要求", noteAny, dryRun("revoke-security-group-egress", region, "--group-id", defaultID, "--ip-permissions", string(egress))},
 		{"常駐の名前の Topic の読み取りの要求", refusedOrMissing, []string{
 			"sns", "get-topic-attributes", "--topic-arn", strings.Join([]string{"arn", who.Partition, "sns", region, who.Account, resident}, ":"), "--region", region, "--output", "json",
