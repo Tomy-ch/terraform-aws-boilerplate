@@ -1350,13 +1350,36 @@ func Test_absentProbe(t *testing.T) {
 	})
 }
 
+func Test_securityHubNotSubscribed(t *testing.T) {
+	t.Parallel()
+
+	line := "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " + stagingAccount +
+		" is not subscribed to AWS Security Hub CSPM"
+
+	t.Run("account の未購読の文とちょうど一致すれば true。末尾の句点と前後の空白は許す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, securityHubNotSubscribed(line, stagingAccount))
+		assert.True(t, securityHubNotSubscribed(" "+line+".\n", stagingAccount))
+	})
+
+	t.Run("別の account・前置き・後ろの続きは false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, securityHubNotSubscribed(line, "other"))
+		assert.False(t, securityHubNotSubscribed("x "+line, stagingAccount))
+		assert.False(t, securityHubNotSubscribed(line+" in this Region", stagingAccount))
+		assert.False(t, securityHubNotSubscribed(line+"..", stagingAccount))
+	})
+}
+
 func Test_findingAggregatorPre(t *testing.T) {
 	t.Parallel()
 
 	get := "securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator
 	hub := "securityhub describe-hub"
 	notSubscribed := func(operation string) awsResult {
-		return fail(t, "An error occurred (InvalidAccessException) when calling the "+operation+" operation: Account 111111111111 is not subscribed to AWS Security Hub CSPM")
+		return fail(t, "An error occurred (InvalidAccessException) when calling the "+operation+" operation: Account "+stagingAccount+" is not subscribed to AWS Security Hub CSPM")
 	}
 
 	pre := func(t *testing.T, m map[string]awsResult) (string, *fakeAWS, error) {
@@ -1401,7 +1424,7 @@ func Test_findingAggregatorPre(t *testing.T) {
 
 		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: ok(`{"HubArn":"x"}`)})
 		require.ErrorIs(t, err, errAWSFailed)
-		assert.Contains(t, err.Error(), "GetFindingAggregator")
+		assert.Contains(t, err.Error(), "aws securityhub get-finding-aggregator: ")
 		assert.Empty(t, skip)
 	})
 
@@ -1413,28 +1436,48 @@ func Test_findingAggregatorPre(t *testing.T) {
 			hub: fail(t, "An error occurred (AccessDeniedException) when calling the DescribeHub operation: InvalidAccessException"),
 		})
 		require.ErrorIs(t, err, errAWSFailed)
-		assert.Contains(t, err.Error(), "DescribeHub")
+		assert.Contains(t, err.Error(), "aws securityhub describe-hub: ")
 		assert.Empty(t, skip)
 	})
 
-	// Security Hub が有効でないこと以外の理由の InvalidAccessException は、集約が無いことの根拠にならない。
-	t.Run("describe-hub の InvalidAccessException の message が未購読を示さなければ、describe-hub の失敗を返す", func(t *testing.T) {
+	// Security Hub が有効でないこと以外の理由の失敗は、集約が無いことの根拠にならない。
+	t.Run("describe-hub の失敗の行が sandbox の未購読の文とちょうど一致しなければ、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, line := range []string{
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: x",
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: Cannot determine whether Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account other is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (AccessDeniedException) when calling the DescribeHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (InvalidAccessException) when calling the GetHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+		} {
+			skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: fail(t, line)})
+			require.ErrorIs(t, err, errAWSFailed, line)
+			assert.Contains(t, err.Error(), "aws securityhub describe-hub: ", line)
+			assert.Empty(t, skip, line)
+		}
+	})
+
+	// 起動できなかった aws CLI の stderr は、AWS の応答ではない。
+	t.Run("describe-hub を起動できなければ、stderr が未購読の文でも起動の失敗を返す", func(t *testing.T) {
 		t.Parallel()
 
 		skip, _, err := pre(t, map[string]awsResult{
 			get: notSubscribed("GetFindingAggregator"),
-			hub: fail(t, "An error occurred (InvalidAccessException) when calling the DescribeHub operation: x"),
+			hub: {err: xerrors.New("exec: aws: not found"), stderr: "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM"},
 		})
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.Contains(t, err.Error(), "DescribeHub")
+		require.ErrorIs(t, err, errAWSStart)
 		assert.Empty(t, skip)
 	})
 
-	t.Run("describe-hub の未購読の失敗でも、別の操作の名前を載せていれば、describe-hub の失敗を返す", func(t *testing.T) {
+	t.Run("末尾の句点だけが違う未購読の文は、Security Hub が有効でないと読んで試す", func(t *testing.T) {
 		t.Parallel()
 
-		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: notSubscribed("GetHub")})
-		require.ErrorIs(t, err, errAWSFailed)
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: fail(t, "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account "+stagingAccount+" is not subscribed to AWS Security Hub CSPM."),
+		})
+		require.NoError(t, err)
 		assert.Empty(t, skip)
 	})
 
