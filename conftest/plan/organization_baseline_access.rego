@@ -474,6 +474,12 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	count(admin_set_arns) > 0
+	count(declared_not_actions) == 0
+	msg := "[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.not_actions が空です"
+}
+
+deny contains msg if {
 	some arn in admin_set_arns
 	count([s |
 		some rc in inline_policies

@@ -741,7 +741,12 @@ test_violation_condition_and_not_action_outside_region_deny if {
 	fixture.has(sprintf("[PLAN-IDC-03] %s の inline policy の Deny DenyOther の NotAction に、読みの動詞のほかの", [inline_address]), p.deny) with input as inp with data.policy_plan as decl
 }
 
-region_with(patch) := [x | some st in valid_statements; x := {true: json.patch(st, patch), false: st}[object.get(st, "Sid", "") == "DenyUnusedRegions"]]
+region_with(patch) := [patched_region(st, patch) | some st in valid_statements]
+
+# 対象の1文だけを変える（ほかの文に json.patch を当てると、そのパスを持たない文が入力から落ちる）。
+patched_region(st, patch) := json.patch(st, patch) if object.get(st, "Sid", "") == "DenyUnusedRegions"
+
+patched_region(st, _) := st if object.get(st, "Sid", "") != "DenyUnusedRegions"
 
 test_violation_region_deny_shape if {
 	cases := [
@@ -750,11 +755,13 @@ test_violation_region_deny_shape if {
 		[{"op": "replace", "path": "/Resource", "value": "arn:aws:s3:::x"}],
 		[{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
 		[{"op": "add", "path": "/NotAction/-", "value": "iam:*"}],
+		[{"op": "replace", "path": "/NotAction/0", "value": "ec2:*"}],
 		[{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
 		[{"op": "add", "path": "/Condition/ArnNotLike", "value": {"aws:PrincipalArn": "x"}}],
 		[{"op": "add", "path": "/Condition/StringNotEquals/aws:PrincipalArn", "value": "x"}],
 	]
 	every patch in cases {
+		count(region_with(patch)) == count(valid_statements)
 		inp := fixture.plan(rcs_with(base_sets, base_exclusives, [inline(region_with(patch))], valid_assignments))
 		some msg in p.deny with input as inp with data.policy_plan as decl
 		startswith(msg, "[PLAN-IDC-05]")
@@ -776,6 +783,11 @@ test_violation_region_deny_twice if {
 test_violation_region_declaration_empty if {
 	d := json.patch(decl, [{"op": "replace", "path": "/organization_baseline/unused_regions/used_regions", "value": []}])
 	fixture.has("[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.used_regions が空です", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
+}
+
+test_violation_region_declaration_not_actions_empty if {
+	d := json.patch(decl, [{"op": "replace", "path": "/organization_baseline/unused_regions/not_actions", "value": []}])
+	fixture.has("[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.not_actions が空です", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
 }
 
 # 宣言だけに重複を入れても落とす。
