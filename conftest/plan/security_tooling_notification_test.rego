@@ -512,7 +512,7 @@ test_violation_notification_queue_policy_transport if {
 	n_policy_msgs([n_sender]) == {n_other_msg}
 	n_policy_msgs([n_sender, object.union(n_transport, {"Action": "sqs:SendMessage"})]) == {n_other_msg}
 	n_policy_msgs([n_sender, object.union(n_transport, {"Condition": {"Bool": {"aws:SecureTransport": "true"}}})]) == {n_other_msg}
-	n_policy_msgs([n_sender, n_transport, object.union(n_transport, {"Principal": {"Service": "events.amazonaws.com"}, "Condition": {}})]) == {n_other_msg}
+	n_policy_msgs([n_sender, n_transport, object.union(object.remove(n_transport, ["Condition"]), {"Principal": {"Service": "events.amazonaws.com"}, "Condition": {}})]) == {n_other_msg}
 }
 
 test_violation_notification_queue_policy_unreadable if {
@@ -686,7 +686,10 @@ test_pass_notification_other_types_in_module if {
 
 # 在る資源の plan（変更の無い plan）は、state から読み戻した値を after に持つ。実の Provider は、書かない文字列の欄を空の文字列、
 # alarm の period を 0、dimensions を空の map で読み戻す。
-n_read(rc_value, overrides) := json.patch(rc_value, [{"op": "add", "path": sprintf("/change/after/%s", [k]), "value": v} | some k, v in overrides])
+n_read(rc_value, overrides) := json.patch(rc_value, array.concat(
+	[{"op": "replace", "path": "/change/actions", "value": ["no-op"]}],
+	[{"op": "add", "path": sprintf("/change/after/%s", [k]), "value": v} | some k, v in overrides],
+))
 
 n_rule_read := n_read(n_rule, {"event_bus_name": "default", "schedule_expression": "", "role_arn": ""})
 
@@ -748,6 +751,8 @@ test_violation_notification_existing_count_alarms if {
 		n_read_only(kind, "statistic", "", "[PLAN-SECTOOL-12]")
 		n_read_only(kind, "period", 0, "[PLAN-SECTOOL-12]")
 		n_read_only(kind, "dimensions", {}, "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "period", "0", "[PLAN-SECTOOL-12]")
+		n_read_only(kind, "dimensions", [], "[PLAN-SECTOOL-12]")
 		n_read_only(kind, "threshold", 0, "[PLAN-SECTOOL-12]")
 		n_read_only(kind, "alarm_name", "", "[PLAN-SECTOOL-12]")
 	}
@@ -761,6 +766,9 @@ test_violation_notification_existing_rate_alarm if {
 	n_read_only("success-rate", "extended_statistic", "p99", "[PLAN-SECTOOL-12]")
 	n_read_only("success-rate", "period", 300, "[PLAN-SECTOOL-12]")
 	n_read_only("success-rate", "dimensions", {"RuleName": "tabp-security-sec-guardduty"}, "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "period", "0", "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "dimensions", [], "[PLAN-SECTOOL-12]")
+	n_read_only("success-rate", "namespace", 0, "[PLAN-SECTOOL-12]")
 	n_read_only("success-rate", "threshold", 0, "[PLAN-SECTOOL-12]")
 	n_read_only("success-rate", "treat_missing_data", "", "[PLAN-SECTOOL-12]")
 	n_read_only("success-rate", "metric_query", [], "[PLAN-SECTOOL-12]")
@@ -772,6 +780,8 @@ test_violation_notification_existing_rate_queries if {
 		json.patch(n_queries_read, [{"op": "replace", "path": "/0/metric/0/period", "value": 0}]),
 		json.patch(n_queries_read, [{"op": "replace", "path": "/1/metric/0/dimensions", "value": {}}]),
 		json.patch(n_queries_read, [{"op": "replace", "path": "/1/metric/0/namespace", "value": ""}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/1/metric/0/metric_name", "value": ""}]),
+		json.patch(n_queries_read, [{"op": "replace", "path": "/0/period", "value": "0"}]),
 		json.patch(n_queries_read, [{"op": "replace", "path": "/2/expression", "value": ""}]),
 		json.patch(n_queries_read, [{"op": "replace", "path": "/2/return_data", "value": false}]),
 	] {
