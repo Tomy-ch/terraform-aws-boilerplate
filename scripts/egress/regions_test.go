@@ -116,6 +116,36 @@ func Test_isEachKey(t *testing.T) {
 	})
 }
 
+// data.aws_region が local・子 module の var・output を経ても文字列1つとして tuple に入り、同じ経路の1要素の集合は入らない。
+func Test_regionEvaluator_eval_scalarThroughModules(t *testing.T) {
+	t.Parallel()
+
+	files := func(arg string) map[string]string {
+		return map[string]string{
+			"r/main.tf": "provider \"aws\" {\n  region = \"eu-west-1\"\n}\ndata \"aws_region\" \"current\" {}\n" +
+				"locals {\n  home = data.aws_region.current.region\n  one = toset([\"eu-west-1\"])\n}\n" +
+				"module \"d\" {\n  source = \"./d\"\n  home = " + arg + "\n}\n",
+			"r/d/main.tf": "output \"used\" {\n  value = { aws = toset([var.home, \"us-east-1\"]) }\n}\n",
+		}
+	}
+
+	t.Run("data.aws_region を local と var と output を経て tuple の要素に置ける", func(t *testing.T) {
+		t.Parallel()
+		ev, sc := evalSetup(t, files("local.home"), "r")
+		got, err := evalSet(t, ev, sc, `module.d.used["aws"]`)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"eu-west-1", "us-east-1"}, got)
+	})
+
+	t.Run("同じ経路の1要素の集合は tuple の要素に置けない", func(t *testing.T) {
+		t.Parallel()
+		ev, sc := evalSetup(t, files("local.one"), "r")
+		_, err := evalSet(t, ev, sc, `module.d.used["aws"]`)
+		require.ErrorIs(t, err, errRegionSet)
+		assert.Contains(t, err.Error(), "region 1 つの文字列に解ける参照ではありません")
+	})
+}
+
 func Test_regionEvaluator_forEachRegions(t *testing.T) {
 	t.Parallel()
 
@@ -154,7 +184,7 @@ func Test_regionEvaluator_forEachRegions(t *testing.T) {
 			"toset で包まない tuple":  {"resource \"aws_a\" \"x\" {\n  for_each = ([\"us-east-1\"])\n}\n", "toset で包んで"},
 			"region の形でない要素":     {"resource \"aws_a\" \"x\" {\n  for_each = toset([\"us-east-1\", \"global\"])\n}\n", "region の形ではありません"},
 			"region の形でない key":   {"resource \"aws_a\" \"x\" {\n  for_each = { a = 1 }\n}\n", "region の形ではありません"},
-			"解けない式（data）":        {"resource \"aws_a\" \"x\" {\n  for_each = data.aws_regions.x.names\n}\n", "data の参照は解けません"},
+			"解けない式（data）":        {"resource \"aws_a\" \"x\" {\n  for_each = data.aws_regions.x.names\n}\n", "data の参照は data.aws_region.<name>.region だけを解けます"},
 			"解けない式（条件式）":         {"resource \"aws_a\" \"x\" {\n  for_each = true ? toset([\"us-east-1\"]) : toset([])\n}\n", "の式は解けません"},
 			"解けない式（for 式）":       {"resource \"aws_a\" \"x\" {\n  for_each = toset([for r in [\"us-east-1\"] : r])\n}\n", "の式は解けません"},
 			"解けない式（setsubtract）": {"resource \"aws_a\" \"x\" {\n  for_each = setsubtract([\"us-east-1\"], [])\n}\n", "関数 setsubtract は解けません"},
@@ -188,12 +218,14 @@ func Test_regionEvaluator_eval(t *testing.T) {
 			"local の map の属性":    {`local.by.aws`, []string{"us-east-1"}},
 			"partition の添字":      {`local.by[data.aws_partition.current.partition]`, []string{"us-east-1"}},
 			"index 式の partition": {`(local.by)[data.aws_partition.current.partition]`, []string{"us-east-1"}},
+			"provider の region の参照と文字列の tuple": {`toset([data.aws_region.current.region, "eu-west-1"])`, []string{"eu-west-1", "us-east-1"}},
+			"provider の region の参照と同じ文字列":      {`toset([data.aws_region.current.region, "us-east-1"])`, []string{"us-east-1"}},
 		} {
 			t.Run(name+"を解く", func(t *testing.T) {
 				t.Parallel()
 				ev, sc := evalSetup(t, map[string]string{
 					"r/main.tf": "provider \"aws\" {\n  region = \"us-east-1\"\n}\nlocals {\n  regions = toset([\"us-east-1\"])\n" +
-						"  by = { aws = toset([\"us-east-1\"]), aws-us-gov = toset([\"us-gov-west-1\"]) }\n}\n",
+						"  by = { aws = toset([\"us-east-1\"]), aws-us-gov = toset([\"us-gov-west-1\"]) }\n}\ndata \"aws_region\" \"current\" {}\n",
 				}, "r")
 				got, err := evalSet(t, ev, sc, tc.src)
 				require.NoError(t, err)
@@ -206,24 +238,32 @@ func Test_regionEvaluator_eval(t *testing.T) {
 		t.Parallel()
 
 		for name, tc := range map[string]struct{ src, msg string }{
-			"toset 以外の関数":        {`keys({ "us-east-1" = 1 })`, "関数 keys は解けません"},
-			"toset の引数が2つ":       {`toset(["us-east-1"], ["eu-west-1"])`, "関数 toset は解けません"},
-			"toset の展開":          {`toset(local.list...)`, "関数 toset は解けません"},
-			"toset の引数が map":     {`toset({ a = 1 })`, "toset の引数が map です"},
-			"要素がリテラルでない":         {`[local.x]`, "要素が文字列のリテラルではありません"},
-			"key が式の object":     {`{ (local.k) = 1 }`, "key がリテラルではありません"},
-			"each.value":         {`each.value`, "each の参照は解けません"},
-			"テンプレート":             {`"${local.x}"`, "の式は解けません"},
-			"関数の値の添字":            {`toset(["us-east-1"])["us-east-1"]`, "の式は解けません"},
-			"添字を取る値が set":        {`local.s[data.aws_partition.current.partition]`, "map ではありません"},
-			"添字を取る値を解けない":        {`local.nope[data.aws_partition.current.partition]`, "local.nope がありません"},
-			"添字が式":               {`local.by[local.k]`, "data.aws_partition の partition ではありません"},
-			"partition 以外の data": {`local.by[data.aws_region.current.region]`, "data.aws_partition の partition ではありません"},
+			"toset 以外の関数":                  {`keys({ "us-east-1" = 1 })`, "関数 keys は解けません"},
+			"toset の引数が2つ":                 {`toset(["us-east-1"], ["eu-west-1"])`, "関数 toset は解けません"},
+			"toset の展開":                    {`toset(local.list...)`, "関数 toset は解けません"},
+			"toset の引数が map":               {`toset({ a = 1 })`, "toset の引数が map です"},
+			"要素が region 1 つに解けない":          {`[local.regions2]`, "region 1 つの文字列に解ける参照ではありません"},
+			"要素が map に解ける":                 {`[local.by]`, "region 1 つの文字列に解ける参照ではありません"},
+			"要素が1要素の集合":                    {`[local.s]`, "region 1 つの文字列に解ける参照ではありません"},
+			"宣言の無い data.aws_region":        {`[data.aws_region.nope.region]`, "provider も region も書かない宣言として同じ module に在りません"},
+			"provider を書く data.aws_region": {`[data.aws_region.aliased.region]`, "provider も region も書かない宣言として同じ module に在りません"},
+			"region を書く data.aws_region":   {`[data.aws_region.pinned.region]`, "provider も region も書かない宣言として同じ module に在りません"},
+			"data.aws_region の別の属性":        {`[data.aws_region.current.name]`, "data の参照は data.aws_region.<name>.region だけを解けます"},
+			"data の別の型":                    {`[data.aws_caller_identity.current.region]`, "data の参照は data.aws_region.<name>.region だけを解けます"},
+			"key が式の object":               {`{ (local.k) = 1 }`, "key がリテラルではありません"},
+			"each.value":                   {`each.value`, "each の参照は解けません"},
+			"テンプレート":                       {`"${local.x}"`, "の式は解けません"},
+			"関数の値の添字":                      {`toset(["us-east-1"])["us-east-1"]`, "の式は解けません"},
+			"添字を取る値が set":                  {`local.s[data.aws_partition.current.partition]`, "map ではありません"},
+			"添字を取る値を解けない":                  {`local.nope[data.aws_partition.current.partition]`, "local.nope がありません"},
+			"添字が式":                         {`local.by[local.k]`, "data.aws_partition の partition ではありません"},
+			"partition 以外の data":           {`local.by[data.aws_region.current.region]`, "data.aws_partition の partition ではありません"},
 		} {
 			t.Run(name+"を弾く", func(t *testing.T) {
 				t.Parallel()
 				ev, sc := evalSetup(t, map[string]string{
-					"r/main.tf": providerTF + "locals {\n  by = { aws = [\"us-east-1\"] }\n  k = \"aws\"\n  list = []\n  x = \"us-east-1\"\n  s = toset([\"us-east-1\"])\n}\n",
+					"r/main.tf": providerTF + "locals {\n  by = { aws = [\"us-east-1\"] }\n  k = \"aws\"\n  list = []\n  x = \"us-east-1\"\n  s = toset([\"us-east-1\"])\n  regions2 = toset([\"us-east-1\", \"eu-west-1\"])\n}\n" +
+						"data \"aws_region\" \"aliased\" {\n  provider = aws.other\n}\ndata \"aws_region\" \"pinned\" {\n  region = \"eu-west-1\"\n}\n",
 				}, "r")
 				_, err := ev.eval(parseExpr(t, tc.src), sc)
 				require.ErrorIs(t, err, errRegionSet)

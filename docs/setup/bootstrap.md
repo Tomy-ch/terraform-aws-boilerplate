@@ -621,6 +621,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 | StackSet の作成が、組織への信頼アクセスが無いことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.5 を行い、commit を変えずに手順4 からやり直す |
 | 委任管理者の登録が `SERVICE_ACCESS_NOT_ENABLED` で失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.9 を行い、commit を変えずに手順4 からやり直す |
 | 共有の宛先（`aws_ram_principal_association`）の作成が、RAM の組織との共有が無効なことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.11 を行い、commit を変えずに手順4 からやり直す |
+| 組織の作成の中で、policy の種類（`INSPECTOR_POLICY`）の有効化が失敗した | やり直さずに止まり、エラーの全文と `terraform state list` の組織の行を Pull Request に記録して所有者に返す。組織の resource は、型を有効にする前に Inspector の信頼アクセスと委任管理者の指定が無いまま作られる。AWS がその順の有効化を拒むかは確かめていない（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) の保証範囲）。同じ commit でやり直しても同じ所で落ち、再開の手順はまだ無い |
 | その他のエラー | 原因を直した commit を同じ Pull Request に足し、手順4 からやり直す。記録も取り直す |
 | やり直しの手順6 で `before-apply` が NG を返す（Bucket Policy・lifecycle・state の鍵の alias・組織・break-glass の user・group・role など） | `terraform state list` で、前の apply が作ったものとして state に在るかを見る。在れば手順4 の plan の差分で確かめたことにする。無ければ、誰がなぜ置いたかを確かめるまで止まる |
 
