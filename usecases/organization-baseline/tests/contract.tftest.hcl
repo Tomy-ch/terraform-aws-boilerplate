@@ -276,3 +276,47 @@ run "identity_center_partition" {
     error_message = "organization_admin の Deny が、data.aws_partition の partition で CI の role・policy・OIDC provider の ARN を組んでいません。"
   }
 }
+
+# Inspector の policy が scan を有効にするリージョンは、usecase の root が default-regions から渡す集合で決まる
+# （repository-wide/ADR-0209、security-tooling/ADR-0401 決定2）。集合を差し替え、root が集合を literal で渡す形を見分ける。
+run "inspector_regions_follow_default_regions" {
+  command = plan
+  # 前の run の state（Identity Center の割当）を引き継がない。
+  state_key = "inspector"
+
+  override_module {
+    target  = module.default_regions
+    outputs = { by_partition = { aws = toset(["us-east-1", "us-west-1"]) } }
+  }
+
+  assert {
+    condition     = alltrue([for k, r in module.organization.inspector_regions.scan : r == toset(["us-east-1", "us-west-1"])]) && length(module.organization.inspector_regions.scan) == 3
+    error_message = "Inspector の policy の EC2・ECR・Lambda standard のリージョンが、default-regions の集合と違います。"
+  }
+
+  assert {
+    condition     = module.organization.inspector_regions.code == toset(["us-east-1"])
+    error_message = "Inspector の policy の Lambda code のリージョンが、default-regions の集合から提供の無いリージョンを引いた集合と違います。"
+  }
+}
+
+# Lambda code scanning を提供するリージョンの期待値。集合にリージョンが足されると赤になる。そのときは Inspector User Guide の
+# Regions and endpoints でそのリージョンの提供を確かめてから、期待値か policies.tf の引く一覧を直す。
+run "inspector_code_regions" {
+  command = plan
+  # 前の run の state（Identity Center の割当）を引き継がない。
+  state_key = "inspector"
+
+  assert {
+    condition = module.organization.inspector_regions.code == toset([
+      "ap-northeast-1", "ap-southeast-1", "ap-southeast-2", "eu-central-1", "eu-north-1",
+      "eu-west-1", "eu-west-2", "us-east-1", "us-east-2", "us-west-2",
+    ])
+    error_message = "Inspector の policy の Lambda code のリージョンが、security-tooling/ADR-0401 決定2 の10リージョンと違います。"
+  }
+
+  assert {
+    condition     = length(setsubtract(module.organization.inspector_regions.code_unavailable, module.default_regions.by_partition["aws"])) == 0
+    error_message = "Lambda code scanning を引くリージョンに、default-regions の集合の外のリージョンが在ります。"
+  }
+}

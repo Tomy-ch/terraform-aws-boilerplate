@@ -228,6 +228,12 @@ override_resource {
   values          = { id = "p-ec2defaults" }
 }
 
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["inspector-scans"]
+  override_during = plan
+  values          = { id = "p-inspectorscans" }
+}
+
 run "policy_input" {
   command = plan
 }
