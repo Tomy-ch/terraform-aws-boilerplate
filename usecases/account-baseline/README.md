@@ -40,7 +40,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | IAM の password policy | アカウント | 長さ14以上、大文字・小文字・数字・記号、再利用の防止24、90日。`organization-baseline` の break-glass と同じ値 | IAM.7・15・16 | `admin` |
 | EBS の既定の暗号化 | リージョン | 有効 | EC2.7 | - |
 | IAM Access Analyzer | リージョン | type `ACCOUNT` の外部アクセスの analyzer | IAM.28 | - |
-| AWS Config の記録 | アカウント（SLR）とリージョン（recorder・delivery channel・status・retention） | すべての resource を `CONTINUOUS` で記録。グローバルな resource は provider のリージョンだけ（[account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)） | Config.1 | `sandbox` |
+| AWS Config の記録 | アカウント（SLR）とリージョン（recorder・delivery channel・status・retention） | 使うリージョン（provider のリージョンと us-east-1。[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) 決定8）だけに置き、すべての resource を `CONTINUOUS` で記録。グローバルな resource は provider のリージョンだけ（[account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)） | Config.1 | `sandbox` |
 | VPC Block Public Access | リージョン | `block-bidirectional` | EC2.172 | - |
 | SSM document の公開共有 | リージョン | `Disable` | SSM.7 | - |
 | SSM Automation のログの出力先 | リージョン | `CloudWatch` | SSM.6 | - |
@@ -170,6 +170,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 外れる対象 | 記録 |
 | --- | --- |
 | Security Hub の Config.1・CIS AWS Foundations Benchmark 3.3・SRA の Config の有効化（sandbox だけ） | [account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md) |
+| CIS AWS Foundations Benchmark 3.3 の Config の有効化（sandbox の外のアカウントの、使うリージョンの外の 15 リージョン） | [account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)、[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) |
 
 ## 版
 
