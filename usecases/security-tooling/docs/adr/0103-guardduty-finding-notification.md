@@ -9,7 +9,7 @@
 
 GuardDuty の finding は、リージョンごとに生まれる。委任管理者のアカウントの EventBridge の default の event bus には、そのリージョンの、メンバーのアカウントの finding の event も出る（GuardDuty User Guide「Processing GuardDuty findings with Amazon EventBridge」）。finding は GuardDuty に 90 日残る（同）。
 
-GuardDuty User Guide「Getting started with GuardDuty」は、finding の通知の設定を手順に含め、"any of the configuration procedures you follow on this page must be repeated in each Region that you want to monitor with GuardDuty" と書く。GuardDuty の委任管理者は、既定で有効な 17 リージョンで security のアカウントに指定している（repository-wide/ADR-0209 (default-regions-for-regional-controls)）。GuardDuty の有効化そのものは、この ADR は決めない。
+GuardDuty User Guide「Getting started with GuardDuty」は、finding の通知の設定を手順に含め、"any of the configuration procedures you follow on this page must be repeated in each Region that you want to monitor with GuardDuty" と書く。GuardDuty の委任管理者は、使うリージョン（provider の region と us-east-1）で security のアカウントに指定している（repository-wide/ADR-0209 (default-regions-for-regional-controls)）。GuardDuty の有効化そのものは、この ADR は決めない。
 
 通知の経路をリージョンごとに置くには、制約が在る。CloudWatch の alarm は別のリージョンの metric を見られない。EventBridge の dead-letter queue は、rule と同じリージョンの標準の queue に限る（EventBridge User Guide「Using dead-letter queues to process undelivered events」）。provider の region のほかのリージョンに通知を置くには、リージョンをまたぐ転送か、リージョンごとの Topic が要り、どちらも、経路そのものの故障を知らせる仕組みをリージョンごとに伴う。
 
@@ -40,13 +40,13 @@ SCP `deny-detection-stop` は、通知の rule・alarm・dead-letter queue と�
 
 repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
-- 外れる公式推奨: GuardDuty User Guide「Getting started with GuardDuty」が、finding の通知の設定を手順に含め、その頁の手順を、見張るリージョンごとに繰り返すと書くこと。通知は provider の region にだけ置く。外れるのは、委任管理者を指定している 17 リージョンのうち、provider の region のほかの 16 リージョン（provider の region が us-east-1 でなければ、us-east-1 を含む）である
-- 外れる理由: ほかの 16 リージョンは、このリポジトリが業務の workload を置かないリージョンである。リージョンごとの統制と検知の設定は 17 のすべてに置く（repository-wide/ADR-0209 (default-regions-for-regional-controls)）。通知の経路は、それと別に、要るかで判断した
+- 外れる公式推奨: GuardDuty User Guide「Getting started with GuardDuty」が、finding の通知の設定を手順に含め、その頁の手順を、見張るリージョンごとに繰り返すと書くこと。通知は provider の region にだけ置く。外れるのは、委任管理者を指定している使うリージョンのうち、provider の region でない us-east-1 である（provider の region が us-east-1 なら、外れるリージョンは無い）
+- 外れる理由: us-east-1 は、global のサービスの要求が向かうので使うリージョンに入れたリージョンで、このリポジトリが業務の workload を置くリージョンではない。費用の掛かる検知は使うリージョンに置く（repository-wide/ADR-0209 (default-regions-for-regional-controls) 決定1）。通知の経路は、それと別に、要るかで判断した。使うリージョンの外では GuardDuty を有効にしない（同 決定1・9）
 - ユースケース上の制約: 通知の経路をほかのリージョンに置くには、リージョンをまたぐ転送か、リージョンごとの Topic が要り、どちらも、経路そのものの故障を知らせる仕組みを伴う（Context）。us-east-1 の Topic は、EventBridge を送り手に持たない（ops-notification/ADR-0101 (fixed-publishers) 決定1）
 - 影響
-  - security: 16 リージョンで出た finding は、通知されない。委任管理者のアカウントの、そのリージョンの GuardDuty に 90 日残り、人がそのリージョンを開いたときにだけ分かる。使わないリージョンでの不正な活動に気づくのが遅れる
-  - availability: 通知は、16 リージョンでは使えない。provider の region の通知も、alarm の通知も、同じ1つの Topic に依る
-  - cost: 16 リージョン分の rule・queue・鍵・alarm と、転送か Topic の分が減る（額は確かめていない）
+  - security: us-east-1 で出た finding は、通知されない。委任管理者のアカウントの us-east-1 の GuardDuty に 90 日残り、人がそのリージョンを開いたときにだけ分かる
+  - availability: 通知は、us-east-1 では使えない。provider の region の通知も、alarm の通知も、同じ1つの Topic に依る
+  - cost: us-east-1 の rule・queue・鍵・alarm と、転送か Topic の分が減る（額は確かめていない）
 - 代替案: 「検討した代替案」の案A・案B・案C
 - 見直し条件: 末尾の「見直し条件」の節
 
@@ -54,13 +54,13 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 通知を置くリージョンの範囲について、3つを比べた。dead-letter queue の暗号化と、実環境テストは、範囲と独立の選択なので、下に分けて書く。
 
-### 案A: 17 リージョンから provider の region の bus へ転送する
+### 案A: 使うリージョンの us-east-1 から provider の region の bus へ転送する
 
 各リージョンに rule と、転送の role を置く。転送の切断を知らせる仕組みが要る。alarm は別のリージョンの metric を見られないので、リージョンごとに alarm と通知先を置くか、心拍を provider の region で数える。
 
-### 案B: 17 リージョンのそれぞれに Topic を置く
+### 案B: 使うリージョンのそれぞれに Topic を置く
 
-`ops-notification` の Topic と鍵を 17 リージョンに置き、各リージョンの rule がその Topic へ送る。Chatbot の構成をリージョンごとに要るかは確かめていない。
+`ops-notification` の Topic と鍵を使うリージョンに置き、各リージョンの rule がその Topic へ送る。Chatbot の構成をリージョンごとに要るかは確かめていない。
 
 ### 案C: us-east-1 にも置く
 
@@ -71,7 +71,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 | 観点 | 採用案 | 案A | 案B | 案C |
 | --- | --- | --- | --- | --- |
 | Security | provider の region のほかの finding が通知されない | すべてのリージョンを通知する。転送の role（IAM）が増える | すべてのリージョンを通知する | provider の region と us-east-1 のほかの finding が通知されない |
-| Testability | 1組を mock の plan で固定する | 転送と、その切断の検知を、リージョンをまたいで確かめる手段が要る | 17 組が同じ形であることを固定する | 2組。us-east-1 の組は別の module になる |
+| Testability | 1組を mock の plan で固定する | 転送と、その切断の検知を、リージョンをまたいで確かめる手段が要る | 使うリージョンの組が同じ形であることを固定する | 2組。us-east-1 の組は別の module になる |
 | Contract Clarity | 入力は Topic と、読み手の permission set | 同じ。転送の role の boundary が要る | `ops-notification` の公開契約が変わる | `ops-notification` の公開契約が変わる |
 | Scope Control | security-tooling と、security の CI の role の権限（入っている）と、Policy Test の例外（入っている） | 加えて、転送の role と、CI の role の IAM の書き込みの権限と boundary | `ops-notification` に及ぶ | `ops-notification` と、us-east-1 の分の CI の role の権限に及ぶ |
 | 公式推奨との関係 | provider の region のほかで外れる | 沿う | 沿う | provider の region と us-east-1 のほかで外れる |
@@ -82,7 +82,7 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 
 ## 意図的に捨てるもの
 
-- provider の region のほかの 16 リージョンの finding の通知
+- us-east-1（provider の region でないとき）の finding の通知
 - リージョンをまたぐ転送、転送の role、経路の心拍
 - dead-letter queue の message の送り直し
 - 経路が働くことの、CI による繰り返しの確かめ（検証方法）
