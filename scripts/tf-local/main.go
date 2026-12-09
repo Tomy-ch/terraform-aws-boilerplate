@@ -52,6 +52,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfregion"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -59,8 +60,8 @@ import (
 const gitTimeout = 30 * time.Second
 
 var (
-	regionLine     = regexp.MustCompile(`^\s*region\s*=\s*"([^"]*)"`)
-	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+	regionLine     = tfregion.Line
+	regionPattern  = tfregion.Pattern
 	accountPattern = regexp.MustCompile(`^[0-9]{12}$`)
 	twelveDigits   = regexp.MustCompile(`[0-9]{12}`)
 	tokenPattern   = regexp.MustCompile(`^[a-z0-9]+$`)
@@ -71,8 +72,8 @@ var (
 	errBackendMissing   = xerrors.New("❌ backend.tf がありません")
 	errProvidersMissing = xerrors.New("❌ providers.tf がありません")
 	errRegionMismatch   = xerrors.New("❌ provider と backend の region が違います")
-	errRegionNotOne     = xerrors.New("❌ region が1つではありません")
-	errRegionMalformed  = xerrors.New("❌ region の形が不正です")
+	errRegionNotOne     = tfregion.ErrNotOne
+	errRegionMalformed  = tfregion.ErrMalformed
 	errIdentity         = xerrors.New("❌ アカウント ID を取得できません（make aws-login を実行してください）")
 	errRootCredentials  = xerrors.New("❌ root の資格情報では実行しません")
 	errToken            = xerrors.New("❌ project は英小文字と数字だけ、env はその語をハイフンでつないだものだけです")
@@ -267,7 +268,7 @@ func rootRegion(root string, readFile func(string) ([]byte, error)) (string, err
 		return "", xerrors.Wrap(err, backendPath)
 	}
 
-	providerRegion, err := providersRegion(string(providers))
+	providerRegion, err := tfregion.Providers(string(providers))
 	if err != nil {
 		return "", xerrors.Wrap(err, providersPath)
 	}
@@ -292,28 +293,6 @@ func backendRegion(content string) (string, error) {
 
 	if len(regions) != 1 {
 		return "", xerrors.Wrap(errRegionNotOne, fmt.Sprintf("%d 件", len(regions)))
-	}
-
-	if !regionPattern.MatchString(regions[0]) {
-		return "", xerrors.Wrap(errRegionMalformed, regions[0])
-	}
-
-	return regions[0], nil
-}
-
-// providersRegion は、providers.tf の provider の region を返します。立ち上げの中のメンバーアカウントの alias の
-// provider も region を持つので、1件以上ですべて同じ値のときだけ受け、0件と食い違いはどれか1つを選ばずにエラーにします。
-func providersRegion(content string) (string, error) {
-	var regions []string
-
-	for line := range strings.Lines(content) {
-		if m := regionLine.FindStringSubmatch(line); m != nil {
-			regions = append(regions, m[1])
-		}
-	}
-
-	if len(regions) == 0 || slices.ContainsFunc(regions, func(r string) bool { return r != regions[0] }) {
-		return "", xerrors.Wrap(errRegionNotOne, fmt.Sprintf("%d 件（%s）", len(regions), strings.Join(regions, "・")))
 	}
 
 	if !regionPattern.MatchString(regions[0]) {

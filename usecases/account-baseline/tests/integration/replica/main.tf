@@ -15,13 +15,10 @@ locals {
   bucket_arn = "arn:${local.partition}:s3:::${local.bucket_name}"
   alias_name = "alias/${local.name}-config"
 
-  # modules/default-regions の aws の集合と同じ（usecase の root が internal/config-recorder に渡すもの）。fixture は module を
-  # 1つしか呼べない（ADR-0102 決定12）ので写す。Config の検証の role は、この集合の外の Config の要求を拒む（deployment-identity/ADR-0201 決定25）。
-  regions = toset([
-    "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2",
-    "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1",
-    "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-  ])
+  # modules/default-regions の used_by_partition の aws と同じ形（usecase の root が internal/config-recorder に渡すもの。
+  # provider のリージョンと us-east-1）。fixture は module を1つしか呼べない（ADR-0102 決定12）ので写す。Config の検証の role は、
+  # 既定で有効なリージョンの外の Config の要求を拒む（deployment-identity/ADR-0201 決定25）。
+  regions = toset([local.region, "us-east-1"])
 }
 
 module "config_recorder" {

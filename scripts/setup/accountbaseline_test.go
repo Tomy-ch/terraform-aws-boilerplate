@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -62,18 +61,26 @@ variable "security_contact" {
 `
 	abMainTF = `module "default_regions" {
 	source = "../../modules/default-regions"
+
+	home_region = data.aws_region.current.region
 }
 
 module "config_recorder" {
 	source = "./internal/config-recorder"
 	count  = var.env == "sandbox" ? 0 : 1
 
-	regions = module.default_regions.by_partition[data.aws_partition.current.partition]
+	regions = module.default_regions.used_by_partition[data.aws_partition.current.partition]
 }
 `
 	abRegionsTF = `output "by_partition" {
 	value = {
 		aws = toset(["ap-northeast-1", "us-east-1"])
+	}
+}
+
+output "used_by_partition" {
+	value = {
+		aws = toset([var.home_region, "us-east-1"])
 	}
 }
 `
@@ -230,7 +237,7 @@ func Test_readConfigShape(t *testing.T) {
 	})
 
 	// ADR-0702 決定17 の但し書き: 写しと正本のずれを検出する検査は、実物を読む。
-	t.Run("実際の account-baseline を読め、sandbox だけが Config を置かず、集合が outputs.tf のリージョンのすべて", func(t *testing.T) {
+	t.Run("実際の account-baseline を読め、sandbox だけが Config を置かず、集合が使うリージョン（-region と us-east-1）", func(t *testing.T) {
 		t.Parallel()
 
 		_, self, _, ok := runtime.Caller(0)
@@ -240,24 +247,14 @@ func Test_readConfigShape(t *testing.T) {
 		o := testOptions()
 		o.usecase = filepath.Join(root, "usecases", "account-baseline")
 		o.readFile = os.ReadFile
-
-		src, err := os.ReadFile(filepath.Join(root, "modules", "default-regions", moduleOutputsFile))
-		require.NoError(t, err)
-
-		// 数えるのは by_partition の output の中の literal だけ（ほかの output も us-east-1 を書く）。
-		block := regexp.MustCompile(`(?s)output "by_partition" \{.*?\n\}`).FindString(string(src))
-		require.NotEmpty(t, block)
-
-		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(block, -1)
-		require.NotEmpty(t, literals)
+		o.region = "eu-west-1"
 
 		for _, env := range []string{"admin", "security", "log-archive", "sandbox", "dev", "stg", "prd"} {
 			o.env = env
 			got, err := readConfigShape(o)
 			require.NoError(t, err, env)
 			assert.Equal(t, env != "sandbox", got.placed, env)
-			assert.Len(t, got.regions["aws"], len(literals), env)
-			assert.Contains(t, got.regions["aws"], "us-east-1", env)
+			assert.Equal(t, []string{"eu-west-1", "us-east-1"}, got.regions["aws"], env)
 		}
 	})
 }
@@ -423,10 +420,16 @@ func Test_usedRegions(t *testing.T) {
 		})
 	}
 
+	used := "output \"used_by_partition\" {\n\tvalue = { aws = toset([var.home_region, \"us-east-1\"]) }\n}\n"
+	byPartition := "output \"by_partition\" {\n\tvalue = { aws = toset([\"ap-northeast-1\", \"us-east-1\"]) }\n}\n"
+
+	// used_by_partition の形を満たしたうえで、by_partition の読み取りの分岐に届かせる。
 	for name, outputs := range map[string]string{
-		"by_partition が無ければ":   "output \"other\" {\n\tvalue = {}\n}\n",
-		"by_partition が2つなら":   abRegionsTF + abRegionsTF,
-		"by_partition が読めなければ": "output \"by_partition\" {\n\tvalue = local.x\n}\n",
+		"used_by_partition が無ければ":  byPartition,
+		"used_by_partition の形が違えば": byPartition + "output \"used_by_partition\" {\n\tvalue = { aws = toset([\"ap-northeast-1\", \"us-east-1\"]) }\n}\n",
+		"by_partition が無ければ":       used,
+		"by_partition が2つなら":       used + byPartition + byPartition,
+		"by_partition が読めなければ":     used + "output \"by_partition\" {\n\tvalue = local.x\n}\n",
 	} {
 		t.Run(name+" errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -1670,5 +1673,98 @@ func Test_containsValue(t *testing.T) {
 	t.Run("含まなければ false", func(t *testing.T) {
 		t.Parallel()
 		assert.False(t, containsValue("bad", "a@example.com"))
+	})
+}
+
+func Test_usedOutputShape(t *testing.T) {
+	t.Parallel()
+
+	output := func(value string) string {
+		return "output \"used_by_partition\" {\n\tvalue = " + value + "\n}\n"
+	}
+
+	t.Run("{ aws = toset([var.home_region, \"us-east-1\"]) } を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, usedOutputShape(parseBody(t, abRegionsTF)))
+	})
+
+	t.Run("output が無いか2つ在るか value が無ければ受けない", func(t *testing.T) {
+		t.Parallel()
+
+		ok := output(`{ aws = toset([var.home_region, "us-east-1"]) }`)
+
+		for name, src := range map[string]string{
+			"無い":        "output \"by_partition\" {\n\tvalue = {}\n}\n",
+			"2つ":        ok + ok,
+			"value が無い": "output \"used_by_partition\" {\n\tdescription = \"x\"\n}\n",
+		} {
+			assert.False(t, usedOutputShape(parseBody(t, src)), name)
+		}
+	})
+
+	t.Run("値の形が違えば受けない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, value := range []string{
+			`{ aws = toset(["ap-northeast-1", "us-east-1"]) }`,
+			`{ aws = toset([var.home_region]) }`,
+			`{ aws = toset([var.home_region, "us-east-1", "us-west-2"]) }`,
+			`{ aws = toset([var.other, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-west-2"]) }`,
+			`{ aws = toset([var.home_region, "${var.x}"]) }`,
+			`{ aws = tolist([var.home_region, "us-east-1"]) }`,
+			`{ aws = [var.home_region, "us-east-1"] }`,
+			`{ aws-us-gov = toset([var.home_region, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-east-1"]), aws-cn = toset([var.home_region, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-east-1"]...) }`,
+			`var.used`,
+		} {
+			assert.False(t, usedOutputShape(parseBody(t, output(value))), value)
+		}
+	})
+}
+
+func Test_readConfigPlacement(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sandbox では置かず、ほかの env では置き、リージョンを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		files := abFiles()
+		// リージョンの読み取りに届けば落ちる形にして、置くかの判定がリージョンに依らないことを確かめる。
+		delete(files, abRegionsPath)
+
+		for env, want := range map[string]bool{"sandbox": false, "dev": true, "admin": true} {
+			o := abOptions(files)
+			o.env = env
+
+			placed, body, recorder, err := readConfigPlacement(o)
+			require.NoError(t, err, env)
+			assert.Equal(t, want, placed, env)
+			require.NotNil(t, body, env)
+			require.NotNil(t, recorder, env)
+			assert.Equal(t, "config_recorder", recorder.Labels[0], env)
+		}
+	})
+
+	t.Run("宣言に無い env は errEnvName", func(t *testing.T) {
+		t.Parallel()
+
+		o := abOptions(abFiles())
+		o.env = "qa"
+
+		_, _, _, err := readConfigPlacement(o)
+		require.ErrorIs(t, err, errEnvName)
+	})
+
+	t.Run("config_recorder の module が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := abFiles()
+		files[path.Join(testUsecase, abMainFile)] = "module \"default_regions\" {\n\tsource = \"../../modules/default-regions\"\n}\n"
+
+		_, _, _, err := readConfigPlacement(abOptions(files))
+		require.ErrorIs(t, err, errDeclShape)
 	})
 }
