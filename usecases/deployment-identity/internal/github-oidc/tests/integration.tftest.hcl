@@ -16,7 +16,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -416,7 +416,7 @@ run "replica_prefix_follows_input" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itzz", audit-evidence = "itae" }
+    replica_prefixes = { state-backend = "itzz", audit-evidence = "itae", account-baseline = "itab" }
   }
 
   override_data {
@@ -474,7 +474,7 @@ run "rejects_overlapping_replica_prefixes" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsbx" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsbx", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -484,7 +484,7 @@ run "rejects_equal_replica_prefixes" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsb" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsb", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -494,7 +494,7 @@ run "rejects_malformed_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb1", audit-evidence = "itae" }
+    replica_prefixes = { state-backend = "itsb1", audit-evidence = "itae", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -504,7 +504,7 @@ run "rejects_one_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "i", audit-evidence = "aeit" }
+    replica_prefixes = { state-backend = "i", audit-evidence = "aeit", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -514,7 +514,7 @@ run "rejects_nine_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsbitsbx", audit-evidence = "itae" }
+    replica_prefixes = { state-backend = "itsbitsbx", audit-evidence = "itae", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -524,7 +524,7 @@ run "rejects_uppercase_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "ITSB", audit-evidence = "itae" }
+    replica_prefixes = { state-backend = "ITSB", audit-evidence = "itae", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -534,7 +534,7 @@ run "rejects_malformed_replica_usecase" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", "Other" = "itzz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", "Other" = "itzz", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -544,7 +544,7 @@ run "rejects_replica_prefixes_without_state_backend" {
   command = plan
 
   variables {
-    replica_prefixes = { audit-evidence = "itae", other = "itzz" }
+    replica_prefixes = { audit-evidence = "itae", other = "itzz", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -554,7 +554,17 @@ run "rejects_replica_prefixes_without_audit_evidence" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", other = "itzz", account-baseline = "itab" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_account_baseline" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz" }
   }
 
   expect_failures = [var.replica_prefixes]
@@ -564,7 +574,7 @@ run "accepts_two_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "it", audit-evidence = "aeit" }
+    replica_prefixes = { state-backend = "it", audit-evidence = "aeit", account-baseline = "abit" }
   }
 
   override_data {
@@ -582,7 +592,7 @@ run "accepts_eight_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsbitsb", audit-evidence = "itae" }
+    replica_prefixes = { state-backend = "itsbitsb", audit-evidence = "itae", account-baseline = "itab" }
   }
 
   override_data {
@@ -600,7 +610,7 @@ run "rejects_replica_prefix_without_statements" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", account-baseline = "itab" }
   }
 
   expect_failures = [aws_iam_role_policy.this]
