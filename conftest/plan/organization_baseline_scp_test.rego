@@ -36,7 +36,9 @@ decl := {
 		"data-perimeter-prod-principals": ["Prod"],
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
+		"deny-unused-regions": ["PolicyStaging"],
 	},
+	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": unused_not_actions},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
 	"break_glass": {"role": "module.b.aws_iam_role.this"},
 }
@@ -45,8 +47,24 @@ policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
-	"deny-detection-stop",
+	"deny-detection-stop", "deny-unused-regions",
 ]
+
+unused_not_actions := ["iam:*", "organizations:*", "sts:*"]
+
+unused_exceptions := [sprintf("arn:aws:iam::*:role/tabp-%s-ci-%s", [env, suffix]) |
+	some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]
+	some suffix in ["plan", "apply"]
+]
+
+unused_statement := {
+	"Sid": "DenyUnusedRegions", "Effect": "Deny", "NotAction": unused_not_actions, "Resource": "*",
+	"Condition": {
+		"StringNotEquals": {"aws:RequestedRegion": ["ap-northeast-1", "us-east-1"]},
+		"ArnNotLike": {"aws:PrincipalArn": unused_exceptions},
+		"Null": {"aws:AssumedRoot": "true"},
+	},
+}
 
 vault_exception := {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/tabp-log-archive-ci-apply"}}
 
@@ -145,6 +163,7 @@ valid_docs := {
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
 	"data-perimeter-org-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*", "sts:AssumeRole"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 	"deny-detection-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": detection_statements},
+	"deny-unused-regions": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused_statement]},
 	"data-perimeter-prod-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"ForAllValues:StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 }
 
@@ -434,9 +453,81 @@ test_violation_attachment_target_unknown if {
 	fixture.has("[PLAN-ORG-01] module.o.aws_organizations_policy_attachment.this[\"x\"] の target_id", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
-test_violation_not_action_deny if {
-	docs := with_doc("deny-guardduty-stop", {"Effect": "Deny", "NotAction": ["iam:Get*"], "Resource": "*"})
-	fixture.has("[PLAN-ORG-04] policy deny-guardduty-stop の Deny が NotAction", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+# NotAction を使えるのは Resource "*" の Deny だけ。Allow、Resource を限る Deny、Action と並べる文は落とす。
+test_violation_not_action_outside_star_deny if {
+	statements := {
+		"Allow": {"Sid": "X", "Effect": "Allow", "NotAction": ["iam:Get*"], "Resource": "*"},
+		"Resource を限る Deny": {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:Get*"], "Resource": "arn:aws:s3:::x"},
+		"Action と並べる Deny": {"Sid": "X", "Effect": "Deny", "Action": ["s3:*"], "NotAction": ["iam:Get*"], "Resource": "*"},
+	}
+	every _, st in statements {
+		fixture.has("[PLAN-ORG-04] policy deny-guardduty-stop の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-guardduty-stop", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
+}
+
+test_pass_not_action_star_deny_is_not_04 if {
+	docs := with_doc("deny-guardduty-stop", {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "s3:*", "sqs:*"], "Resource": "*"})
+	not fixture.has("[PLAN-ORG-04]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+# NotAction の Deny は、一覧に当たらない回復の Action を root のセッションに拒む。
+test_violation_not_action_denies_root_task_action if {
+	docs := with_doc("deny-guardduty-stop", {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "sqs:*"], "Resource": "*"})
+	fixture.has("[PLAN-ORG-04] SCP deny-guardduty-stop が、sts:AssumeRoot の回復の Action s3:", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_rcp_not_action_denies_web_identity if {
+	st := {"Sid": "Org", "Effect": "Deny", "Principal": "*", "NotAction": ["s3:*"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}
+	fixture.has("[PLAN-ORG-07] RCP data-perimeter-org-principals が sts:assumerolewithwebidentity を拒みます", p.deny) with input as plan_with(with_doc("data-perimeter-org-principals", st), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+unused_with(patch) := with_doc("deny-unused-regions", json.patch(unused_statement, patch))
+
+test_violation_unused_regions_shape if {
+	cases := {
+		"[PLAN-ORG-15] deny-unused-regions の文が、Action を持たず": [{"op": "add", "path": "/Action", "value": "s3:*"}],
+		"[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います": [{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
+		"[PLAN-ORG-15] deny-unused-regions の条件の演算子": [{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "x"}}],
+		"[PLAN-ORG-15] deny-unused-regions の条件が、aws:RequestedRegion": [{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
+		"[PLAN-ORG-15] deny-unused-regions が、条件 Null aws:AssumedRoot": [{"op": "replace", "path": "/Condition/Null", "value": {"aws:AssumedRoot": "false"}}],
+		"[PLAN-ORG-15] deny-unused-regions の例外が": [{"op": "add", "path": "/Condition/ArnNotLike/aws:PrincipalArn/-", "value": bg_pattern}],
+	}
+	every want, patch in cases {
+		fixture.has(want, p.deny) with input as plan_with(unused_with(patch), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
+}
+
+test_violation_unused_regions_exceptions if {
+	cases := {
+		"1つ欠ける": array.slice(unused_exceptions, 1, 12),
+		"同じ role の重複で12": array.concat(array.slice(unused_exceptions, 1, 12), [unused_exceptions[1]]),
+		"project が2つ": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/other-security-ci-plan"]),
+		"identity の role": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-apply-identity"]),
+	}
+	every _, v in cases {
+		fixture.has("[PLAN-ORG-15] deny-unused-regions の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
+}
+
+test_violation_unused_regions_two_statements if {
+	docs := object.union(valid_docs, {"deny-unused-regions": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused_statement, object.union(unused_statement, {"Sid": "Y"})]}})
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の文が1つではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_unused_regions_declaration if {
+	cases := {
+		"[PLAN-ORG-15] 宣言 unused_regions.used_regions が空です": {"used_regions": [], "not_actions": unused_not_actions},
+		"[PLAN-ORG-15] 宣言 unused_regions.not_actions が空です": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": []},
+		"[PLAN-ORG-15] 宣言 unused_regions.used_regions に us-east-1 がありません": {"used_regions": ["ap-northeast-1"], "not_actions": unused_not_actions},
+	}
+	every want, u in cases {
+		fixture.has(want, p.deny) with input as valid with data.policy_plan as {"organization_baseline": json.patch(decl, [{"op": "replace", "path": "/unused_regions", "value": u}])}
+	}
+}
+
+test_violation_unused_regions_policy_missing if {
+	inp := plan_with(object.remove(valid_docs, ["deny-unused-regions"]), valid_attachments)
+	fixture.has("[PLAN-ORG-00]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_resource_paths_outside_prod_do_not_spare_root_session if {
