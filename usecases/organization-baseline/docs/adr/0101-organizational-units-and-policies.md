@@ -1,9 +1,9 @@
-# ADR-0101: OU の木と、SCP・RCP・declarative policy の中身と付け先を内部で固定する
+# ADR-0101: OU の木と、SCP・RCP・declarative policy・有効化の policy の中身と付け先を内部で固定する
 
 - Status: Accepted
 - Date: 2026-11-19
 - Scope: organization-baseline
-- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201
+- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201, security-tooling/ADR-0401
 
 ## Context
 
@@ -16,7 +16,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 1. OU の木を内部で固定する。Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd を置く。管理アカウントは OU に入れない。
 2. policy の中身と付け先は内部で生成し、入力にしない（repository-wide/ADR-0204 (no-generic-escape-hatch) 決定1、repository-wide/ADR-0301 決定6）。`FullAWSAccess` と `RCPFullAWSAccess` に触らない（deny-list の方式）。
 3. Root に付ける policy は、組織からの離脱とアカウントの閉鎖の拒否（`deny-leave-and-close`）だけとする。AWS が API で作った組織には付かない既定の統制と同じ文である。
-4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
+4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。有効化の policy（決定13）はサービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox のアカウントの実効の policy が宣言と一致することと、サービスの側の状態が宣言どおりであることを、読み取りで確かめてから残りの付け先へ広げる（repository-wide/ADR-0401 決定14）。確かめるのはその時点の状態で、policy が状態を変えたことではない。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
 5. SCP の一覧と最終の付け先を次とする。
 
    | policy | 拒むもの | 最終の付け先 |
@@ -48,8 +48,8 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 9. break-glass の role を SCP の例外にするのは `deny-state-write` だけとする（repository-wide/ADR-0301 決定19）。
 10. `deny-state-write` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply 系と lock の解除の role の名前を、env を固定して名指す。名前の一部だけが一致する role を例外にしない。立ち上げの構成物の state は管理アカウントの state Bucket に置き（repository-wide/ADR-0604 決定6）、メンバーの state Bucket の object を初めて書くのは、取り込みの CI の apply-identity の role である。立ち上げで `OrganizationAccountAccessRole` が作るのは Bucket とその設定で、その object の書き込みは state Bucket の Bucket Policy の `DenyObjectWriteByOthers`（`modules/s3`）が拒み、`plan.state_backend_write_deny` がその形を見る。そのため `deny-state-write` は立ち上げを待たずに最終の付け先へ付け、作ったアカウントには、そのアカウントが付け先の OU に置かれた時から効く。
 11. 決定4 で SCP の効き目を試す主体は、sandbox のアカウントの break-glass の role（organization-baseline/ADR-0202）とする。この role は `AdministratorAccess` を持つので、試す要求の拒否は IAM の不許可ではなく SCP の拒否として応答に出る。SCP の例外になるのは `deny-state-write` だけなので（決定9）、ほかの SCP の文を試せる。sandbox で Identity Center から入れる permission set は、SCP の文が拒む Action（IAM・Config・GuardDuty・CloudWatch Logs など）を許さないので（organization-baseline/ADR-0204 決定1）、拒否が SCP によるものか IAM の不許可かを分けられない。CI の apply の role は GitHub の OIDC からだけ引き受けられ、人が引き受ける role ではなく、`deny-baseline-stop` の例外でもある（account-baseline/ADR-0201 決定2）。どちらも試しの主体にしない。試す要求は、拒まれなければ何も変えない形に限る（repository-wide/ADR-0702 決定27）。試しは break-glass の使用なので、使った日と目的を Pull Request に書く。`deny-detection-stop` の、鍵と alias の文（組織の trail の Log Group の鍵と、通知の dead-letter queue の鍵）と、dead-letter queue の文は、PolicyStaging でも広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）と Unit Test の文の一致だけが見る（security-tooling/ADR-0201 (detection-stop-denied-by-scp)）。保管庫の名前の仮の resource が在って初めて当たる SCP の文（鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できない）は、PolicyStaging では試さず、最終の付け先へ広げた後に、到達の断を見る alarm が評価を経て OK であることを読み取りで確かめ、その後の断は alarm の通知で見る。通らなければ外す変更を昇格する。resource を持つアカウントの組織の path（`aws:ResourceOrgPaths`）で別の OU の resource を拒む SCP の文（`data-perimeter-prod-resources`）も、PolicyStaging では試さない。Prod の OU には、この文が無ければ sandbox の主体が届く resource を置いていないので、拒まれなければ何も変えない要求は存在しない resource を名指す形になるが、存在しない resource でこの key が要求の文脈に入るかを AWS の文書は述べない。key が無ければ `ForAnyValue` の Deny は効かない。また、アカウントを跨ぐ要求の拒否の応答は、拒んだ policy の種類を1つしか載せず、どれを載せるかを文書にしていない。そのため、resource の側の暗黙の拒否が返ったときに、SCP が効かなかったのか、応答が別の種類を載せたのかを分けられない。最終の付け先へ広げた後は、止めてはならない経路が止まらないことを、付け先を変えた apply の後に走った dev・stg の CI の plan と apply と、sandbox の `sandbox-apply` の成功で確かめる。拒否そのものは確かめない。通らなければ外す変更を昇格する。`deny-state-write` の文も PolicyStaging では試さない（例外が試しの主体を含む）。最終の付け先へ広げた後は、付け先を変えた apply の後に走った security・log-archive・dev・stg・prd の CI の apply と、sandbox の `sandbox-apply` の成功で、止めてはならない書き込みが止まらないことを確かめる。拒否そのものは確かめない。通らなければ外す変更を昇格する。`sandbox-apply` が state の書き込みで落ちて外す変更を昇格できないときは、管理アカウントの人が、その SCP の付け先から `deny-state-write` を手で外す（管理アカウントの主体は SCP を受けない）。その後に、外す変更を昇格して宣言を揃える。
-
 12. 使うリージョンの外への要求の拒否は、AWS の例の SCP（aws-samples/service-control-policy-examples の「Deny access to AWS based on the requested AWS Region」）の形で書く。`Effect` は Deny、`NotAction` は例の一覧のまま、`Resource` は `"*"`、条件は `StringNotEquals aws:RequestedRegion`（使うリージョン）と `ArnNotLike aws:PrincipalArn`（例外）に、決定8 のための `Null aws:AssumedRoot = "true"` を足す。例外は、既定で有効な全リージョンの統制を読み書きするメンバーの env の CI の plan・apply の role で、名前とその env のアカウントの ID の両方で限る。break-glass の role は例外にしない（決定9・11）。PolicyStaging で試す間は、この文を別の SCP `deny-unused-regions` に置き、最終の付け先へ広げる変更で `deny-enable-region` へ移して `deny-unused-regions` を消す。別の SCP のまま広げると、最終の付け先に Sandbox を含むので PolicyStaging に写しが残り、PolicyStaging の SCP が上限に達して次の policy を試せない（決定4）。
+13. Amazon Inspector の有効化の policy（`inspector-scans`）で、Inspector の scan を有効にする。有効にする scan type と、scan type ごとのリージョンは security-tooling/ADR-0401 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 の集合の内に限る。`disable_in_regions` は空とし、`ALL_SUPPORTED` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。付けは Inspector の委任管理者の指定の後に行う。管理アカウントには付けない。
 
 ## 公式推奨からの逸脱
 
@@ -66,6 +66,21 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 見直し条件: AWS が、AssumeRoot のセッションを SCP の評価で別に扱うと文書にしたとき
 
 `NotAction` の一覧は例のままで、`config:*`・`kms:*`・`sts:*` を含む。例がそれらを外す理由は原文に無い。
+
+決定13 は、集合の一部のリージョンだけに書く scan type を持つ。repository-wide/ADR-0209 (default-regions-for-regional-controls) 決定7 が、この usecase の ADR に、repository-wide/ADR-0207 (default-value-policy) 決定11 の形の記録を求める。AWS の公式推奨（AWS Security Reference Architecture の checklist の Lambda code scanning の行）から外れる分の記録は、security-tooling/ADR-0401 の「公式推奨からの逸脱」が持つ。
+
+- 外れるもの: repository-wide/ADR-0209 決定1 の規則（リージョンを単位に置く安全側の設定を、集合のすべてのリージョンに置く）。`inspector-scans` は、Lambda code scanning を、集合のリージョンのうち Inspector が提供するものだけに書く。どのリージョンかは security-tooling/ADR-0401 決定2 が持つ
+- 外れる理由: Inspector が、集合の残りのリージョンで Lambda code scanning を提供しない（security-tooling/ADR-0401 の Context）
+- ユースケース上の制約: このユースケースは policy のリージョンを集合の内に固定し、利用者がリージョンを足し引きする口を持たない（決定2）。提供されないリージョンを policy に書いたときの動きを AWS の文書は述べず、実環境では試さない（壊す向きの試しになる）。提供されるリージョンだけに書くほかに、集合の全部へ置く形が無い
+- 影響
+  - security: 提供の無いリージョンでは、Lambda の関数のコードを Inspector が走査しない（依存パッケージは、Lambda standard scanning が集合のすべてのリージョンで見る）
+  - availability: 影響なし
+  - cost: 提供の無いリージョンの分の課金は生じない
+- 代替案
+  - 提供の無いリージョンも一覧に書く: 動きが文書に無く、試さない
+  - Lambda code scanning をどのリージョンにも書かない: 集合の一部だけに書く scan type は無くなるが、提供の在るリージョンでの検出を捨てる（security-tooling/ADR-0401 の案D）
+  - 提供の無いリージョンで Lambda の利用を拒む統制: このリポジトリの範囲に無い
+- 見直し条件: Inspector が Lambda code scanning を、集合の残りのリージョンで提供したとき（末尾の「見直し条件」の節）
 
 ## 検討した代替案
 
@@ -99,7 +114,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ## 意図的に捨てるもの
 
-- 利用者が SCP・RCP・declarative policy を足し引きする口
+- 利用者が SCP・RCP・declarative policy・有効化の policy を足し引きする口
 - 使っていないサービスを SCP で丸ごと拒むこと
 - Prod の外の主体に、管理アカウントからの role の引き受けを拒むこと
 
@@ -112,6 +127,13 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 保証しないこと: service-linked role の操作。SCP と RCP は service-linked role に効かない
 - 保証しないこと: 使うリージョンの外で、CI の plan・apply の role、service-linked role、管理アカウントの主体が動くこと。例の `NotAction` の Action（global のサービスと、`config:*`・`kms:*` など）が使うリージョンの外で打たれること
 - 保証しないこと: メンバーの中で CI の role を変えられる主体（メンバーの apply-identity の role、break-glass の role）が、CI の role を書き換えて state へ書くこと
+- 保証すること: `inspector-scans` の文書の scan type とリージョンが宣言と一致すること、policy の型が組織で有効な型に在ること、宣言に無い Inspector の型の policy が plan に無いこと（`plan.organization_baseline_scp`）。usecase の root がリージョンの集合を `default-regions` から渡すこと（Contract Test）
+- 保証しないこと: 有効化の policy が状態を変えたという因果。付ける前から有効だったアカウントでは、確認が見るのは状態の一致だけである。新しく組織に加わったアカウントと、OU へ移ったアカウントへの効き目は、付けた後の確認が観測しない
+- 保証しないこと: メンバーの service-linked role（有効化の policy が当たる前提）
+- 保証しないこと: `deny-detection-stop` の下で、有効化の policy がサービスを有効にできること。付けた時点の sandbox には、この SCP が効いていなかった。policy による有効化を行う主体を、AWS の文書は述べない
+- 保証しないこと: 新しい組織を一から立てるとき、信頼アクセスと委任管理者の指定の前に、型の有効化を AWS が受け入れること
+- 保証しないこと: 管理アカウントの Inspector。この policy は OU に付き、管理アカウントは OU に入れない
+- 保証しないこと: メンバーと委任管理者が、policy の持つ scan type を止める操作を拒まれること（AWS の仕様。拒まれなければ止まる要求なので、実環境で試さない）。型を無効にしたときと、policy を外したときの動き
 
 ## 検証方法
 
@@ -123,6 +145,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - Policy Test: `PLAN-ORG-15` が、使うリージョンの外への要求の拒否の文（試しの間は `deny-unused-regions`、広げた後は `deny-enable-region` の文）が1つで、key が Sid・Effect・NotAction・Resource・Condition だけで、`NotAction` が宣言（AWS の例の一覧）と件数まで一致し、条件が使うリージョン・12の例外（宣言のアカウントの ID と policy の名前の project）・`Null aws:AssumedRoot` の3つだけであることを見る
 - 実環境: `staging-probe` が、使うリージョンの外で何も変えない読み取り（`logs:DescribeLogGroups`）を、決定11 の主体で打って SCP の拒否を確かめる。使うリージョンの中で要求が通ることは確かめない。止めてはならない経路が止まらないことは、3.7 の到達の確かめ（portal・break-glass・`sandbox-apply`）で見る
 - 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。決定11 で試さない文（保管庫の仮の resource が要る文と、resource を持つアカウントの組織の path で拒む文と、`deny-state-write` の文と、`deny-detection-stop` の鍵・alias・dead-letter queue の文）の拒否は、実環境では確かめず、文書の形を `plan.organization_baseline_scp` が見る（組織の path で拒む文は、`PLAN-ORG-07` が、Effect が Deny、Action と Resource が `*` で NotResource が無く、条件が `ForAnyValue:StringLike` の `aws:ResourceOrgPaths` による Prod の OU の path だけであることを見る。`deny-state-write` の文は、`PLAN-ORG-05` が例外の主体をメンバーの env の CI の apply 系と lock の解除の role と break-glass の role に限ることを見る）。組織の path で拒む文については、存在しない resource で `aws:ResourceOrgPaths` が要求の文脈に入るかを AWS の文書が述べないことが、検査の限界である。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の sandbox-apply が緑になることで確かめる
+- 有効化の policy: Unit Test（文書の完全一致と付け先）、Contract Test（リージョンの集合を差し替える run）、`plan.organization_baseline_scp`（`PLAN-ORG-13`）、`conftest/hcl/resource_order`（付けが委任管理者の指定の後）。実環境は `make setup-organization-baseline-inspector-check` で、範囲のアカウントの実効の policy と、Inspector の API で読んだ scan type ごとの状態を、scan type ごとに分けて見る。範囲が空のときは成功で終えない。付けた後に確認が通るまで待つ上限は、手順書が持つ
 
 ## 影響
 
@@ -137,3 +160,5 @@ policy を足す、付け先を広げる変更は、この usecase の変更に�
 - 公開の経路を持つユースケースが VPC Block Public Access の除外を設計したとき
 - AWS が SCP・RCP の評価の対象（管理アカウント、service-linked role、AssumeRoot のセッション）を変えたとき
 - AWS が、存在しない resource を名指す要求で `aws:ResourceOrgPaths` が要求の文脈に入るかを文書にしたとき、または Prod の OU に sandbox の主体を許す resource を置くとき（決定11 の組織の path で拒む文の拒否を識別できる試しを組めるか見直す）
+- Inspector が Lambda code scanning を、集合の残りのリージョンで提供したとき
+- Inspector の policy の quota を AWS が公開したとき
