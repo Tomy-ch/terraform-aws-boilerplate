@@ -50,6 +50,30 @@ locals {
       region             = data.aws_region.current.region
     }
     config_source_accounts = [for e in local.config_source_envs : local.account_ids[e]]
+    # GuardDuty の委任管理者（security）の detector。ID はほかの値から組めず、detector を作り直すと変わる
+    # （usecases/audit-evidence の README の依存）。保管庫の鍵を作った apply の後で足す（audit-evidence/ADR-0102 の影響）。
+    guardduty = {
+      account_id = local.account_ids["security"]
+      detectors = {
+        "ap-northeast-1" = "76d10d5cf15afcdec2638ed96b47dec7"
+        "ap-northeast-2" = "ccd10d5cfae83be29033e33b91261a27"
+        "ap-northeast-3" = "f4d10d5cfac3a81823bd199de661d105"
+        "ap-south-1"     = "b4d10d5cf251cb9340bfe4110995d8d1"
+        "ap-southeast-1" = "44d10d5cf75dad82d85e4d90055a2828"
+        "ap-southeast-2" = "3ad10d5cfb8454dd6a7ecdad42611c84"
+        "ca-central-1"   = "40d10d5ce3b826aeca08d3f6fe573a4d"
+        "eu-central-1"   = "58d10d5ce860d47cc7f85559abb3745e"
+        "eu-north-1"     = "58d10d5ced18c951cae65dd9d54cfcb8"
+        "eu-west-1"      = "e4d10d5ce974963a58ff0035a19c2df0"
+        "eu-west-2"      = "78d10d5cebae21123815db1108fc049a"
+        "eu-west-3"      = "fcd10d5cef1c17230eac0ab29120703e"
+        "sa-east-1"      = "76d10d5cf005b82c3d49739db31d13c2"
+        "us-east-1"      = "2ad10d5cec78e42c477f23c8bceafa17"
+        "us-east-2"      = "78d10d5cefb2d08d9e89d9f975c1fb46"
+        "us-west-1"      = "ced10d5ced111e3b27c887b881ee2733"
+        "us-west-2"      = "a4d10d5ce98b4872eb373d93cc3459a6"
+      }
+    }
   }
 }
 

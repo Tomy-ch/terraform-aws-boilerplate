@@ -91,6 +91,9 @@
       "s3:GetAccountPublicAccessBlock",
       "s3:ListAllMyBuckets",
       "s3:PutAccountPublicAccessBlock",
+      "scheduler:ListScheduleGroups",
+      "scheduler:ListSchedules",
+      "sns:ListSubscriptions",
       "sns:ListTopics",
       "ssm:DescribeParameters",
       "sso:ListInstances",
@@ -415,7 +418,9 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification-2\"]"
         ]
       },
       "integration_role": {
@@ -458,6 +463,13 @@
           "prefix": "itir",
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"
+          ]
+        },
+        "ops-notification": {
+          "prefix": "iton",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification\"]",
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification-2\"]"
           ]
         }
       },
@@ -876,6 +888,7 @@
         "aws_s3_bucket_object_lock_configuration",
         "aws_sns_topic",
         "aws_cloudtrail",
+        "aws_config_configuration_aggregator",
         "aws_cloudformation_stack_set",
         "aws_cloudformation_stack_instances",
         "aws_route53_zone",
@@ -1292,7 +1305,8 @@
       "cross_account_sources": {
         "module.audit_evidence.module.archive_key.aws_kms_key_policy.this": [
           "cloudtrail.amazonaws.com",
-          "config.amazonaws.com"
+          "config.amazonaws.com",
+          "guardduty.amazonaws.com"
         ]
       },
       "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
@@ -1363,6 +1377,13 @@
       "role": "module.security_tooling.module.cloudtrail_logs.aws_iam_role.this",
       "role_policy": "module.security_tooling.module.cloudtrail_logs.aws_iam_role_policy.this",
       "key_policy": "module.security_tooling.module.log_key.aws_kms_key_policy.this",
+      "aggregator": {
+        "aggregator": "module.security_tooling.module.config_aggregator.aws_config_configuration_aggregator.this",
+        "role": "module.security_tooling.module.config_aggregator.aws_iam_role.this",
+        "role_policy": "module.security_tooling.module.config_aggregator.aws_iam_role_policy.this",
+        "policies_exclusive": "module.security_tooling.module.config_aggregator.aws_iam_role_policies_exclusive.this",
+        "attachments_exclusive": "module.security_tooling.module.config_aggregator.aws_iam_role_policy_attachments_exclusive.this"
+      },
       "usage_alarms": {
         "root-usage": {
           "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"root-usage\"]",

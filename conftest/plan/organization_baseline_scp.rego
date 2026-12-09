@@ -871,6 +871,7 @@ detection_resources := {
 	"key": `^arn:aws:kms:\*:\*:key/\*$`,
 	"alias": sprintf(`^arn:aws:kms:\*:\*:alias/%s\*$`, [detection_prefix]),
 	"role": sprintf(`^arn:aws:iam::\*:role/%s\*$`, [detection_prefix]),
+	"config-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-config-org$`, [detection_project]),
 	"notification-rule": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty$`, [detection_project]),
 	"notification-rule-prefix": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty-\*$`, [detection_project]),
 	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-\*$`, [detection_project]),
@@ -935,7 +936,8 @@ detection_required contains [a, kind] if {
 	some a in {"kms:deletealias", "kms:updatealias"}
 }
 
-detection_required contains [a, "role"] if {
+detection_required contains [a, kind] if {
+	some kind in {"role", "config-role"}
 	some a in {
 		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy",
 		"iam:detachrolepolicy", "iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
