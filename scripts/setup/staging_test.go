@@ -2675,7 +2675,9 @@ func Test_runStagingProbe(t *testing.T) {
 			var out bytes.Buffer
 
 			r := newReport(&out, "t")
-			require.NoError(t, runStagingProbe(testClient(f, op(up.args(n))), r, up, n), home)
+			c := testClient(f, op(up.args(n)))
+			c.region = home
+			require.NoError(t, runStagingProbe(c, r, up, n), home)
 			require.NoError(t, r.result(), home)
 			require.Len(t, f.calls, 1, home)
 

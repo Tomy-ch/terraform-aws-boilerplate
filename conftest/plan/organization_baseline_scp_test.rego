@@ -597,6 +597,12 @@ test_violation_unused_regions_not_action_duplicate if {
 	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
+# 宣言だけに重複を入れても落とす（宣言の並びの件数と集合の要素数を比べる）。
+test_violation_unused_regions_not_action_duplicate_declaration if {
+	d := json.patch(decl, [{"op": "add", "path": "/unused_regions/not_actions/-", "value": "iam:*"}])
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+}
+
 test_violation_unused_regions_undeclared if {
 	d := json.patch(decl, [{"op": "remove", "path": "/policies/deny-unused-regions"}])
 	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-unused-regions がありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
