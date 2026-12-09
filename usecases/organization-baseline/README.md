@@ -10,7 +10,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy・有効化�
 
 - AWS の上で動く処理は無い。管理アカウントの CI の apply-identity の role が、Organizations・IAM・Systems Manager・AWS RAM・IAM Identity Center の API を呼ぶ。最初の作成だけは、bootstrap の段4 の一時 IAM user が呼ぶ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1・9）
 - Organizations の API は global の endpoint（`organizations.us-east-1.amazonaws.com`）を、IAM は `iam.amazonaws.com` を、Systems Manager と RAM は provider のリージョンの endpoint を呼ぶ
-- 委任管理者の指定は、GuardDuty・Inspector・Security Hub の API を [repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の集合の各リージョンの endpoint で、CloudTrail の API を provider のリージョンの endpoint で呼ぶ。IAM Identity Center の permission set と割当は、SSO Admin の API を provider のリージョンの endpoint で呼ぶ。宛先は `.github/egress.toml` の `aws-governance` が持つ
+- 委任管理者の指定は、GuardDuty・Inspector・Security Hub の API を [repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンの endpoint で、CloudTrail の API を provider のリージョンの endpoint で呼ぶ。IAM Identity Center の permission set と割当は、SSO Admin の API を provider のリージョンの endpoint で呼ぶ。宛先は `.github/egress.toml` の `aws-governance` が持つ
 - 外への egress は無い
 
 ## 公開契約
@@ -57,7 +57,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy・有効化�
 - メンバーアカウント security と log-archive（Security OU）、dev と stg（NonProd OU）、prd（Prod OU）、sandbox（Sandbox OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
 - 立ち上げを終えたメンバーアカウントに付ける `deny-bootstrap-role`（アカウントごと）
 - アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`、advanced tier の String。env から ID への JSON）と、それを組織へ読み取りだけで共有する AWS RAM の共有（`<project>-account-ids`、組織の外の principal を許さない）。RAM の組織との共有の有効化は持たず、人が行う（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.11、[ADR-0605](../../docs/adr/0605-cross-account-values-via-shared-parameter.md)）
-- セキュリティのサービス（GuardDuty・Inspector・Security Hub・CloudTrail・AWS Config・IAM Access Analyzer）の委任管理者を security のアカウントにする指定（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。GuardDuty・Inspector・Security Hub はリージョンごとで、[repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の集合の各リージョンに置く。CloudTrail は CloudTrail の API で、Config と Access Analyzer は Organizations の API で登録する。委任管理者の側の設定（組織の trail、GuardDuty の組織の設定など）は `security-tooling`（#473）が持つ
+- セキュリティのサービス（GuardDuty・Inspector・Security Hub・CloudTrail・AWS Config・IAM Access Analyzer）の委任管理者を security のアカウントにする指定（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。GuardDuty・Inspector・Security Hub はリージョンごとで、[repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンに置く（同 決定1）。CloudTrail は CloudTrail の API で、Config と Access Analyzer は Organizations の API で登録する。委任管理者の側の設定（組織の trail、GuardDuty の組織の設定など）は `security-tooling`（#473）が持つ
 - Inspector の有効化の policy（`inspector-scans`）。scan type の有効・無効を Organizations の policy で配る。型・文書の形・付け先はこのユースケースが持ち（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定13）、有効にする scan type とリージョンは [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) が決める。最初の付け先は Sandbox で、付けた後に読み取りで確かめてから Security・Workloads へ広げる（同 決定4。手順は [`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.16）
 - メンバーアカウントの break-glass の role を配る CloudFormation の StackSet（service-managed、自動展開）と、組織の Root を対象にした stack instance（[organization-baseline/ADR-0202](docs/adr/0202-member-break-glass-via-stacksets.md)）
 - メンバーアカウントの立ち上げの読み取りの role（`<project>-bootstrap-read`、path `/bootstrap/`）を配る StackSet と stack instance（同じ形。[organization-baseline/ADR-0203](docs/adr/0203-member-bootstrap-read-role.md)）
@@ -213,7 +213,7 @@ unsupported:
 | Security Hub S3.9・S3.11・S3.7・S3.15・S3.20: account status report の Bucket のサーバーアクセスログ・イベント通知・リージョン間の複製・Object Lock・MFA delete | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定6 |
 | AWS KMS Developer Guide「Default key policy」: account status report の鍵の Key Policy のアカウントへの委任 | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3・6 |
 | aws-samples の SCP の例「Deny access to AWS based on the requested AWS Region」: 条件に `Null aws:AssumedRoot = true` を足し、`sts:AssumeRoot` の特権のセッションを外す | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定12 |
-| repository-wide/ADR-0209 決定1: Inspector の Lambda code scanning を、集合のリージョンのうち提供の在るものだけに書く | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) の「公式推奨からの逸脱」。AWS SRA から外れる分は [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) |
+| repository-wide/ADR-0209 決定1: Inspector の Lambda code scanning を、使うリージョンのうち提供の在るものだけに書く | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) の「公式推奨からの逸脱」。AWS SRA から外れる分は [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) |
 
 ## 版
 
