@@ -502,8 +502,9 @@ ec2_create_types := {
 ec2_create_names := {trim_prefix(a, "ec2:") | some a, _ in ec2_create_types}
 
 # 資源の tag の対の下で許す Action（作成の Action の親への認可と、変更と破棄）。ec2:CreateVpc は親を持たない。
+# ec2:AuthorizeSecurityGroupIngress の親は、下の rule_parent_condition の文だけが許す。
 ec2_resource_tag_actions := [
-	"ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
+	"ec2:AssociateRouteTable", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
 	"ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints", "ec2:DescribeVpcAttribute",
 	"ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
 ]
@@ -528,6 +529,10 @@ resource_tag_condition(u, prefix) := {
 	is_string(tags.usecase)
 	is_string(prefix)
 }
+
+# 規則の追加の親（RES と REQ の両方）。EC2 は、要求が tag を持たないと規則の型を認可に掛けず、親の Security Group だけを
+# 見る（Service Authorization Reference の AuthorizeSecurityGroupIngress の行）。親の文が RES だけなら、tag の無い規則を足せる。
+rule_parent_condition(u, prefix) := object.union(resource_tag_condition(u, prefix), request_tag_condition(u, prefix))
 
 # endpoint の接続先に許す service（usecase が置く interface 型の4つと、S3 の gateway 型）。region は instance の region。
 ec2_endpoint_services := [sprintf("com.amazonaws.%s.%s", [region, n]) | some n in ["ecr.api", "ecr.dkr", "logs", "s3", "secretsmanager"]]
@@ -563,6 +568,13 @@ ec2_shape(n, u, prefix) if {
 	n.condition == resource_tag_condition(u, prefix)
 }
 
+# 規則の追加の親: ec2:AuthorizeSecurityGroupIngress だけと、security-group の型だけと、RES と REQ の両方。
+ec2_shape(n, u, prefix) if {
+	n.actions == {"ec2:authorizesecuritygroupingress"}
+	n.resources == {ec2_arn("security-group")}
+	n.condition == rule_parent_condition(u, prefix)
+}
+
 # tag: ec2:CreateTags だけ。REQ に、StringEquals の ec2:CreateAction（値の集合が作成の Action の名前とちょうど同じ）を足した条件。
 ec2_shape(n, u, prefix) if {
 	n.actions == {"ec2:createtags"}
@@ -591,7 +603,7 @@ deny contains msg if {
 	some s in allows
 	names_ec2(s)
 	not ec2_statement_shaped(s)
-	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の文（Sid %v）が、EC2 の資源を Resource に持ち、tag で限る usecase（%v）の作成・変更・tag の3つの形のどれにもちょうど当たりません。作成は、作成の Action 1つと、それが作る型1つと、要求の tag の対と aws:TagKeys の条件（ec2:CreateVpcEndpoint だけは、StringEquals の ec2:VpceServiceName を表の service に限る条件を足す）。変更は、表の Action と親の型と、資源の tag の対の条件。tag は、ec2:CreateTags と、作成の条件に StringEquals の ec2:CreateAction（%v）を足した条件です", [cfg.policy, object.get(s, "Sid", ""), sort([u | some u in tag_scoped_usecases]), sort([a | some a in ec2_create_names])])
+	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の文（Sid %v）が、EC2 の資源を Resource に持ち、tag で限る usecase（%v）の作成・変更・規則の追加の親・tag の4つの形のどれにもちょうど当たりません。作成は、作成の Action 1つと、それが作る型1つと、要求の tag の対と aws:TagKeys の条件（ec2:CreateVpcEndpoint だけは、StringEquals の ec2:VpceServiceName を表の service に限る条件を足す）。変更は、表の Action と親の型と、資源の tag の対の条件。規則の追加の親は、ec2:AuthorizeSecurityGroupIngress と security-group の型と、資源の tag の対と要求の tag の対の両方の条件。tag は、ec2:CreateTags と、作成の条件に StringEquals の ec2:CreateAction（%v）を足した条件です", [cfg.policy, object.get(s, "Sid", ""), sort([u | some u in tag_scoped_usecases]), sort([a | some a in ec2_create_names])])
 }
 
 # --- 05: 複製の role の boundary が全拒否で、検証の role の role の作成がその boundary に限られること ---
@@ -817,6 +829,7 @@ page_expected("audit-evidence", 1, prefix) := ({
 # private-aws-access の複製の頁（決定23 の private-aws-access の項。頁の割り方は policies.tf の private_access_integration_pages）。
 page_expected("private-aws-access", 0, prefix) := {statement([a], [ec2_arn(t)], create_condition(a, req)) | some a, t in ec2_create_types} | {
 	statement(ec2_resource_tag_actions, ec2_arns(ec2_parent_types), resource_tag_condition("private-aws-access", prefix)),
+	statement(["ec2:AuthorizeSecurityGroupIngress"], [ec2_arn("security-group")], rule_parent_condition("private-aws-access", prefix)),
 	statement(["ec2:CreateTags"], ec2_arns(ec2_types), object.union(req, {"StringEquals": object.union(req.StringEquals, {"ec2:CreateAction": sort([a | some a in ec2_create_names])})})),
 } if {
 	req := request_tag_condition("private-aws-access", prefix)
