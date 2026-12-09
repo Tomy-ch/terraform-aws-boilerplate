@@ -65,6 +65,7 @@ scripts/oidc-job-lint/                    @Tomy-ch
 scripts/replica-test/                     @Tomy-ch
 scripts/replica-probe-state-backend/      @Tomy-ch
 scripts/replica-probe-audit-evidence/     @Tomy-ch
+scripts/replica-probe-account-baseline/   @Tomy-ch
 scripts/replica-probe-private-aws-access/ @Tomy-ch
 scripts/replica-probe-image-registry/     @Tomy-ch
 scripts/sandbox-cleanup/                  @Tomy-ch
