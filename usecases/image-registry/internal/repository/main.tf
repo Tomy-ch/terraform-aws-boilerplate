@@ -59,8 +59,7 @@ locals {
   ]
 
   # Allow を持たない。同じアカウントの読み取りは IAM の policy が与える（image-registry/ADR-0202）。文は repository に付くので、
-  # Resource は ECR の User Guide の repository policy の例と同じ "*" にする。repository の ARN を置くと、SetRepositoryPolicy が
-  # InvalidParameterException で受けない。
+  # Resource は ECR の User Guide の repository policy の例と同じ "*" にする。
   repository_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [

@@ -311,14 +311,15 @@ func Test_checkRepositoryPolicy(t *testing.T) {
 	base := policyText(apiRole)
 
 	for name, text := range map[string]string{
-		"例外が別の run の push の role":     strings.Replace(base, apiRole, workerRole, 1),
-		"削除の Deny が無い":                strings.Replace(base, `{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage","Resource":"*"},`, "", 1),
-		"Allow の文が足される":               strings.Replace(base, `"Statement":[`, `"Statement":[{"Sid":"Pull","Effect":"Allow","Principal":{"AWS":"*"},"Action":"ecr:BatchGetImage","Resource":"`+apiRepoARN+`"},`, 1),
-		"書き込みの Deny が PutImage を欠く":   strings.Replace(base, `"ecr:PutImage",`, "", 1),
-		"Principal が別のアカウント":          strings.Replace(base, `"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage"`, `"arn:aws:iam::222222222222:root"},"Action":"ecr:BatchDeleteImage"`, 1),
-		"Resource が repository の ARN": strings.Replace(base, `"Resource":"*"}`, `"Resource":"`+apiRepoARN+`"}`, 1),
-		"条件の演算子が違う":                   strings.Replace(base, "ArnNotEquals", "ArnNotLike", 1),
-		"削除の Deny が Allow":            strings.Replace(base, `"Sid":"DenyImageDeletion","Effect":"Deny"`, `"Sid":"DenyImageDeletion","Effect":"Allow"`, 1),
+		"例外が別の run の push の role":             strings.Replace(base, apiRole, workerRole, 1),
+		"削除の Deny が無い":                        strings.Replace(base, `{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage","Resource":"*"},`, "", 1),
+		"Allow の文が足される":                       strings.Replace(base, `"Statement":[`, `"Statement":[{"Sid":"Pull","Effect":"Allow","Principal":{"AWS":"*"},"Action":"ecr:BatchGetImage","Resource":"`+apiRepoARN+`"},`, 1),
+		"書き込みの Deny が PutImage を欠く":           strings.Replace(base, `"ecr:PutImage",`, "", 1),
+		"Principal が別のアカウント":                  strings.Replace(base, `"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage"`, `"arn:aws:iam::222222222222:root"},"Action":"ecr:BatchDeleteImage"`, 1),
+		"削除の文の Resource が repository の ARN":   strings.Replace(base, `"ecr:BatchDeleteImage","Resource":"*"`, `"ecr:BatchDeleteImage","Resource":"`+apiRepoARN+`"`, 1),
+		"書き込みの文の Resource が repository の ARN": strings.Replace(base, `"ecr:CompleteLayerUpload"],"Resource":"*"`, `"ecr:CompleteLayerUpload"],"Resource":"`+apiRepoARN+`"`, 1),
+		"条件の演算子が違う":                           strings.Replace(base, "ArnNotEquals", "ArnNotLike", 1),
+		"削除の Deny が Allow":                    strings.Replace(base, `"Sid":"DenyImageDeletion","Effect":"Deny"`, `"Sid":"DenyImageDeletion","Effect":"Allow"`, 1),
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()

@@ -87,13 +87,13 @@ deny contains msg if {
 deny contains msg if {
 	some p in repository_policies
 	not denies_foreign_writes(p)
-	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、アカウント全体へ条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、push の role と同じアカウントの root を Principal に、Resource \"*\" ちょうど（NotResource なし）で、条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
 }
 
 deny contains msg if {
 	some p in repository_policies
 	not denies_image_deletion(p)
-	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage をアカウント全体へ条件なしで拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage を、push の role と同じアカウントの root を Principal に、Resource \"*\" ちょうど（NotResource なし）で、条件なしで拒否していません", [p.document.path, p.document.address])
 }
 
 # repository policy は repository に1つで、後から書いた方が先を置き換える。
@@ -122,7 +122,9 @@ count_based(doc) if {
 	rule.action.type == "expire"
 }
 
-own(p) := {"repository": r, "role": role} if {
+# own は、repository policy p と同じ instance の repository と、push の role の名前と、その permissions boundary の partition と
+# アカウント（usecase の precondition が、module と同じ partition とアカウントに限る）を返します。
+own(p) := {"repository": r, "role": role, "account": [m2[1], m2[2]]} if {
 	inst := instance(p.document.address)
 	some r in declared_repositories
 	r.path == p.document.path
@@ -133,10 +135,11 @@ own(p) := {"repository": r, "role": role} if {
 	instance(m.rc.address) == inst
 	is_string(m.rc.change.after.name)
 	role := m.rc.change.after.name
+	is_string(m.rc.change.after.permissions_boundary)
+	m2 := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/.+$`, m.rc.change.after.permissions_boundary, 1)[0]
 }
 
-# 文は repository に付く。Resource は ECR の User Guide の repository policy の例と同じ "*" ちょうどで、repository の ARN を
-# 置いた文書は SetRepositoryPolicy が受けない。
+# 文は repository に付く。Resource は ECR の User Guide の repository policy の例と同じ "*" ちょうど。
 repository_scoped(s) if {
 	s.Resource == "*"
 	not "NotResource" in object.keys(s)
@@ -155,17 +158,18 @@ denies_foreign_writes(p) if {
 	s.Effect == "Deny"
 	repository_scoped(s)
 	[partition, account] := account_root(s)
+	[partition, account] == o.account
 	{a | some a in lib.lower_all(s.Action)} == write_actions
 	not s.NotAction
 	s.Condition == {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s", [partition, account, o.role])}}
 }
 
 denies_image_deletion(p) if {
-	own(p)
+	o := own(p)
 	some s in lib.statements(p.body)
 	s.Effect == "Deny"
 	repository_scoped(s)
-	account_root(s)
+	account_root(s) == o.account
 	"ecr:batchdeleteimage" in lib.lower_all(s.Action)
 	not s.NotAction
 	not s.Condition
