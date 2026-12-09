@@ -80,6 +80,7 @@ unsupported:
 - dead-letter queue の message の送り直しと削除。人の入口は受け取るだけである（同 決定6）
 - IAM Identity Center の region が provider の region と違う組織で、dead-letter queue の読み手を渡すこと。読み手の role の名前の pattern を provider の region で組むので、読み手が誰にも当たらない
 - GuardDuty の有効化と組織の設定（この usecase はまだ持たない）
+- AWS Config の組織のルールと conformance pack（[security-tooling/ADR-0301](docs/adr/0301-no-organization-config-rules.md)）。配布に要る委任の登録（`config-multiaccountsetup.amazonaws.com`）も持たない
 
 ## 所有者
 
@@ -151,6 +152,7 @@ mock では検出できない故障モード:
 - 参照した一次資料: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)、CloudTrail User Guide（[Organization trails](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-trail-organization.html)、[Prepare for creating a trail for your organization](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-an-organizational-trail-prepare.html)、[Delegated administrator](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-delegated-administrator.html)、[Role policy document for CloudTrail to use CloudWatch Logs](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html)、[Concepts](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html)、[AWS console sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html)）、[CloudWatch Logs User Guide の KMS による暗号化](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html)、[IAM User Guide の CloudTrail との統合](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html)、Amazon EventBridge User Guide（[CloudTrail の事象](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html)、[リージョン越え](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html)）、[Amazon SNS の鍵の管理](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html)、[Security Hub の CloudTrail の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html)・[CloudWatch の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html)、[Service Authorization Reference の AWS KMS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awskeymanagementservice.html)、hashicorp/terraform-provider-aws#51505
 - AWS Provider 6.73.0（このリポジトリの lock の版）の `aws_cloudtrail` の schema と `internal/service/cloudtrail/trail.go`（作成・読み取り・更新で呼ぶ API）
 - GuardDuty の finding の通知（参照日: 2026-12-08）: GuardDuty User Guide（[Processing GuardDuty findings with Amazon EventBridge](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html)、[Getting started with GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_settingup.html)）、Amazon EventBridge User Guide（[Using dead-letter queues to process undelivered events](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html)、[Troubleshooting Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html)、[Monitoring Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-monitoring.html)）、Amazon SQS Developer Guide（[Key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)）。AWS Provider 6.73.0 の `aws_cloudwatch_event_rule`・`aws_cloudwatch_event_target`・`aws_sqs_queue`・`aws_sqs_queue_policy`・`aws_cloudwatch_metric_alarm` の schema（`terraform validate` で引数の名前を確かめた）
+- AWS Config のルールと conformance pack（参照日: 2026-12-08）: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)と、[その checklist](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/checklist.html)、AWS Config の FAQ
 
 採用した知見:
 
@@ -169,6 +171,7 @@ mock では検出できない故障モード:
 - Amazon EventBridge の rule による通知: リージョンごとの rule と role と、`ops-notification` の鍵の契約の変更が要り、opt-in のリージョンが漏れる（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)）
 - Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
 - GuardDuty の finding の通知を、見張るリージョンごとに置くこと: [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」
+- 共通の組織の Config のルールと、conformance pack の一様な配布（SRA と、その checklist）: [security-tooling/ADR-0301](docs/adr/0301-no-organization-config-rules.md) の「公式推奨からの逸脱」
 - EventBridge の鍵の文の例（Condition を持たない）: 要求元を限らない Allow は `PLAN-KMS-05` が拒む。アカウントで限る文と、rule と queue の ARN で限る文の2つを置く。EventBridge がどちらのキーを載せるかは文書で決まらない
 - dead-letter queue の送り直し（Lambda か SQS の消費者）: どちらも message を消す。SCP と CI の role の権限が、message の削除を持たない
 - CloudTrail の role の例の log stream の名前（`<account>_CloudTrail_<region>*` と `<o-id>_*`）: 委任管理者の配置での名前が文書に無い。Log Group 1つの `log-stream:*` に限る。名前が分かったら、その形に狭める
@@ -186,3 +189,5 @@ mock では検出できない故障モード:
 - 見直し条件: tag の単一入力が配線されたとき
 
 GuardDuty の finding の通知を、provider の region の1リージョンにだけ置くこと（GuardDuty User Guide は、通知の設定を、見張るリージョンごとに繰り返すと書く）の記録は、[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」が持つ。
+
+AWS Config の組織のルールと conformance pack を配らないこと（SRA は、共通の組織のルールを委任管理者から配ることを、checklist は conformance pack を一様に配ることを SHOULD とする）の記録は、[security-tooling/ADR-0301](docs/adr/0301-no-organization-config-rules.md) の「公式推奨からの逸脱」が持つ。

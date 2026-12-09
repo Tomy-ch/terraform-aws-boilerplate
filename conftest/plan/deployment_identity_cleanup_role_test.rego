@@ -27,6 +27,7 @@ decl := {
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence\"]"])]},
+		"account-baseline": {"prefix": "itab"},
 		"private-aws-access": {"prefix": "itpa", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-private-aws-access\"]"])]},
 	},
 }
@@ -254,23 +255,24 @@ test_violation_replica_usecases_malformed if {
 	every u in [
 		{},
 		[],
-		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}, "other": {"prefix": "itzz"}},
-		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
 		{"state-backend": {"prefix": "itsb"}},
-		{"state-backend": {"prefix": "itsb"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "aeitx"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-private-aws-access\"]"]}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
-		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "aeitx"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-private-aws-access\"]"]}},
 	] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(usecases_message, msgs)
@@ -281,7 +283,7 @@ test_violation_replica_usecases_malformed if {
 
 # 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
 test_violation_prefix_follows_declaration if {
-	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}}))
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}}))
 	not fixture.has(usecases_message, msgs)
 	fixture.has("[PLAN-CLEAN-03]", msgs)
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
@@ -291,7 +293,7 @@ test_violation_prefix_follows_declaration if {
 # 接頭辞の長さの境界（2文字と8文字）は受ける。
 test_pass_prefix_length_bounds if {
 	every prefix in ["it", "itsbitsb"] {
-		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}})))
+		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}})))
 	}
 }
 
@@ -733,6 +735,21 @@ test_violation_allow_on_uncleaned_usecase if {
 		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": ["audit-evidence"]}}},
 	] {
 		fixture.has(uncleaned_message, messages_for(input_with(array.concat(valid, [x]))))
+	}
+}
+
+# account-baseline の複製（Config）は専用の role が作り消す（決定25）。掃除の role は、その名前と tag を名指す Allow を持たない。
+test_violation_allow_on_account_baseline_replica if {
+	named := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase account-baseline の複製の名前（itab*）か tag の値を名指しています", [policy_address])
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:DeleteBucket", "Resource": "arn:aws:s3:::itab*-sandbox-config-111111111111-ap-northeast-1-an"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "config:DeleteConfigurationRecorder", "Resource": "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itab*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
+	] {
+		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+		# region が決まらない入力でも黙らない。
+		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
 	}
 }
 

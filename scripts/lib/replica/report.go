@@ -3,6 +3,7 @@ package replica
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
@@ -23,6 +24,7 @@ type Report struct {
 	ng       bool
 	withheld bool
 	checks   int
+	scope    []publicdiag.Field
 }
 
 // NewReport は、out へ行を出す Report を返します。
@@ -37,17 +39,27 @@ func (r *Report) Guard(run string) *Report {
 	return r
 }
 
-// OK は、確かめた事項の固定の文を ✅ の行で出し、fields があれば診断の行を続けます。
-func (r *Report) OK(text string, fields ...publicdiag.Field) {
-	r.checks++
-	r.Line("✅ "+text, fields)
+// Scope は、これから出す確かめの行（OK・Fail）と、診断の欄を持つ行に添える欄を fields にします（どの置き場の確かめかを
+// 名指す region）。引数なしで外す。
+func (r *Report) Scope(fields ...publicdiag.Field) {
+	r.scope = fields
 }
 
-// Fail は、合わない事項の固定の文を ❌ の行で出し、fields があれば診断の行を続けます。
+// OK は、確かめた事項の固定の文を ✅ の行で出し、fields か Scope の欄があれば診断の行を続けます。
+func (r *Report) OK(text string, fields ...publicdiag.Field) {
+	r.checks++
+	r.line("✅ "+text, r.scoped(fields))
+}
+
+// Fail は、合わない事項の固定の文を ❌ の行で出し、fields か Scope の欄があれば診断の行を続けます。
 func (r *Report) Fail(text string, fields ...publicdiag.Field) {
 	r.ng = true
 	r.checks++
-	r.Line("❌ "+text, fields)
+	r.line("❌ "+text, r.scoped(fields))
+}
+
+func (r *Report) scoped(fields []publicdiag.Field) []publicdiag.Field {
+	return append(slices.Clone(fields), r.scope...)
 }
 
 // Note は、判定でない事項（前提が無いので省いたこと）の固定の文を ⚠️ の行で出します。
@@ -55,9 +67,17 @@ func (r *Report) Note(text string) {
 	r.Line("⚠️ "+text, nil)
 }
 
-// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。text が Unpublishable なら、Withheld の
-// 行だけを出す。
+// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます（Scope の欄を添える）。text が
+// Unpublishable なら、Withheld の行だけを出す。
 func (r *Report) Line(text string, fields []publicdiag.Field) {
+	if len(fields) > 0 {
+		fields = r.scoped(fields)
+	}
+
+	r.line(text, fields)
+}
+
+func (r *Report) line(text string, fields []publicdiag.Field) {
 	if text != "" {
 		line, ok := PublicLine(text, r.run)
 		fmt.Fprintln(r.out, line)
