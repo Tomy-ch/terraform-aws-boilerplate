@@ -155,14 +155,19 @@ func logVersion(raw []byte, prefix string) (deliveredVersion, int, bool, error) 
 		return deliveredVersion{}, 0, false, nil
 	}
 
-	var versions []map[string]json.RawMessage
+	var versions []json.RawMessage
 	if err := json.Unmarshal(list, &versions); err != nil || versions == nil {
 		return deliveredVersion{}, 0, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions が版の配列でない")
 	}
 
 	skipped := 0
 
-	for _, v := range versions {
+	for _, item := range versions {
+		var v map[string]json.RawMessage
+		if err := json.Unmarshal(item, &v); err != nil {
+			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions が版の配列でない")
+		}
+
 		var key string
 		if v == nil || json.Unmarshal(v["Key"], &key) != nil || !strings.HasPrefix(key, prefix) {
 			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: 版の Key が無いか prefix の外")

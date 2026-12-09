@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -579,24 +578,29 @@ func Test_awaitDelivery(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(out.String(), skippedNote))
 	})
 
-	for name, next := range map[string]replicatest.Result{
-		"同じ応答の後ろの版が読めない": {Out: toJSON(t, map[string]any{"Versions": []map[string]any{
-			{"Key": prefix, "VersionId": versionID}, {"Key": "other/" + objectKey, "VersionId": versionID},
-		}})},
-		"次の読み取りが失敗する": {Err: replica.ErrAWS},
+	for name, c := range map[string]struct {
+		next  replicatest.Result
+		want  error
+		calls int
+	}{
+		"同じ応答の後ろの版が prefix の外": {replicatest.Result{Out: toJSON(t, map[string]any{"Versions": []any{
+			map[string]any{"Key": prefix, "VersionId": versionID}, map[string]any{"Key": "other/" + objectKey, "VersionId": versionID},
+		}})}, replica.ErrResponse, 1},
+		"同じ応答の後ろの版が object でない": {replicatest.Result{Out: toJSON(t, map[string]any{"Versions": []any{map[string]any{"Key": prefix}, 1}})}, replica.ErrResponse, 1},
+		"次の読み取りが失敗する":           {replicatest.Result{Err: replica.ErrAWS}, replica.ErrAWS, 2},
 	} {
 		t.Run("ログの形でない版を飛ばした後に"+name+"なら、飛ばしたことを出してから、その失敗で返す", func(t *testing.T) {
 			t.Parallel()
 
-			h := newHarness(t, map[string]replicatest.Result{listKey: next})
-			if next.Err != nil {
+			h := newHarness(t, map[string]replicatest.Result{listKey: c.next})
+			if c.calls > 1 {
 				h.aws.Queue[listKey] = []replicatest.Result{{Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}}
 			}
 			s, out := newStage(t, h, stageArgs("delivery"))
 
 			_, err := awaitDelivery(s, (&fakeClock{}).clock(), vaultBucket, region, prefix)
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, replica.ErrResponse) || errors.Is(err, replica.ErrAWS))
+			require.ErrorIs(t, err, c.want)
+			assert.Len(t, h.aws.Calls, c.calls)
 			assert.Equal(t, 1, strings.Count(out.String(), skippedNote))
 		})
 	}
