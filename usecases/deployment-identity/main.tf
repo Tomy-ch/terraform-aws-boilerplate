@@ -6,6 +6,7 @@ locals {
     account-baseline   = "itab"
     private-aws-access = "itpa"
     image-registry     = "itir"
+    ops-notification   = "iton"
   }
 }
 

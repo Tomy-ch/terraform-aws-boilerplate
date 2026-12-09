@@ -31,6 +31,8 @@ override_resource {
   override_during = plan
   values = {
     arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    id     = "1234abcd-12ab-34cd-56ef-1234567890ab"
+    key_id = "1234abcd-12ab-34cd-56ef-1234567890ab"
     policy = null
   }
 }
