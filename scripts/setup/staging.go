@@ -67,11 +67,21 @@ var stagingProbePlan = stagingPlan{
 	},
 }
 
-// stagingStatement は、policies.tf の SCP の1つの文。resources は glob の形のまま持つ。
+// stagingStatement は、policies.tf の SCP の1つの文。actions と notActions はちょうど一方を持つ。resources は glob の形のまま持つ。
 type stagingStatement struct {
-	policy    string
-	actions   []string
-	resources []string
+	policy     string
+	actions    []string
+	notActions []string
+	resources  []string
+}
+
+// covers は、文が action を拒む Action に含むか。NotAction の文は、一覧に当たらない Action を拒む。
+func (s stagingStatement) covers(action string) bool {
+	if len(s.notActions) > 0 {
+		return !slices.ContainsFunc(s.notActions, func(a string) bool { return iamGlob(a, action, true) })
+	}
+
+	return slices.ContainsFunc(s.actions, func(a string) bool { return iamGlob(a, action, true) })
 }
 
 // stagingDecl は、organization-baseline の Terraform から読む、試しが前提にする宣言。
@@ -396,8 +406,20 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 		return "", s, xerrors.Wrap(errDeclShape, "文の Sid が空でない文字列の literal ではありません")
 	}
 
-	if s.actions, err = objectItemStrings(e, "Action", nil); err != nil || len(s.actions) == 0 {
-		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Action が文字列の literal ではありません")
+	_, actionErr := objectItem(e, "Action")
+	_, notActionErr := objectItem(e, "NotAction")
+
+	switch {
+	case actionErr == nil && notActionErr == nil:
+		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action と NotAction の両方を持ちます")
+	case notActionErr == nil:
+		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の NotAction が文字列の literal ではありません")
+		}
+	default:
+		if s.actions, err = objectItemStrings(e, "Action", nil); err != nil || len(s.actions) == 0 {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Action が文字列の literal ではありません")
+		}
 	}
 
 	if s.resources, err = objectItemStrings(e, "Resource", ctx); err != nil || len(s.resources) == 0 {
@@ -495,6 +517,15 @@ func (n stagingNames) detectionName() string {
 // notificationName は、GuardDuty の通知の構成物の名前の形をした、存在しないはずの名前。
 func (n stagingNames) notificationName() string {
 	return n.decl.guardDutyNotification + stagingSuffix
+}
+
+// unusedRegion は、使うリージョン（provider のリージョンと us-east-1）の外の、既定で有効なリージョン。
+func (n stagingNames) unusedRegion() string {
+	if n.region == "us-west-2" {
+		return "us-east-2"
+	}
+
+	return "us-west-2"
 }
 
 // trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
@@ -696,6 +727,15 @@ var stagingProbes = []stagingProbe{
 	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
 	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
+	// 使うリージョンの外での読み取り。拒まれなくても何も変えない。
+	{
+		policy: "deny-unused-regions", sid: "DenyUnusedRegions", action: "logs:DescribeLogGroups", operation: "DescribeLogGroups",
+		resource: func(n stagingNames) string { return n.arn("logs", n.unusedRegion(), "log-group:"+n.probeName()) },
+		args: func(n stagingNames) []string {
+			return []string{"logs", "describe-log-groups", "--log-group-name-prefix", n.probeName(), "--region", n.unusedRegion()}
+		},
+		pre: func(*client, stagingNames) (string, error) { return "", nil },
+	},
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
@@ -757,7 +797,7 @@ func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error
 			problems = append(problems, "試す文 "+p.sid+" が "+p.policy+" ではなく "+s.policy+" に在る")
 		case !slices.Contains(d.staged, p.policy):
 			problems = append(problems, "試す文 "+p.sid+" の "+p.policy+" が PolicyStaging に付かない")
-		case !slices.ContainsFunc(s.actions, func(a string) bool { return iamGlob(a, p.action, true) }):
+		case !s.covers(p.action):
 			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が当たらない")
 		case !slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }):
 			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
