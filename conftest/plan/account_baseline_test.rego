@@ -344,30 +344,49 @@ test_violation_default_regions_malformed if {
 }
 
 test_violation_used_regions_malformed if {
-	every bad in [{}, {"unused_regions": {}}, {"unused_regions": {"used_regions": []}}, {"unused_regions": {"used_regions": "ap-northeast-1"}}, {"unused_regions": {"used_regions": [1]}}] {
+	every bad in [
+		{},
+		{"unused_regions": {}},
+		{"unused_regions": {"used_regions": []}},
+		{"unused_regions": {"used_regions": "ap-northeast-1"}},
+		{"unused_regions": {"used_regions": [1]}},
+		{"unused_regions": {"used_regions": ["ap-northeast-1"]}},
+		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-east-1"]}},
+		{"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}},
+	] {
 		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as bad with data.policy_plan.account_baseline as decl
 	}
 }
 
 # 使うリージョンが既定で有効な集合より狭いとき、Config は使うリージョンで、リージョンごとの設定は既定で有効な集合で照らす。
-used_only_tokyo := {"unused_regions": {"used_regions": ["ap-northeast-1"]}}
+wide_regions := {"aws": ["ap-northeast-1", "eu-west-1", "us-east-1"]}
 
-denies_used(rcs, used) := msgs if {
-	msgs := p.deny with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as used with data.policy_plan.account_baseline as decl
+denies_wide(rcs) := msgs if {
+	msgs := p.deny with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as decl
 }
 
+wide_instance := array.concat(ok, regional("dev", "eu-west-1"))
+
 test_pass_config_only_in_used_regions if {
-	narrowed := array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "us-east-1")), array.concat(config("dev", "ap-northeast-1", true), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
-	count(denies_used(narrowed, used_only_tokyo)) == 0
+	count(denies_wide(wide_instance)) == 0
 }
 
 test_violation_config_outside_used_regions if {
-	msgs := denies_used(ok, used_only_tokyo)
+	msgs := denies_wide(array.concat(wide_instance, config("dev", "eu-west-1", false)))
 	only("[PLAN-ACB-01]", msgs)
 	every type in ["aws_config_configuration_recorder", "aws_config_delivery_channel", "aws_config_configuration_recorder_status", "aws_config_retention_configuration"] {
 		some m in msgs
 		contains(m, type)
-		contains(m, "余る {\"us-east-1\"}")
+		contains(m, "余る {\"eu-west-1\"}")
 	}
 	count(msgs) == 4
+}
+
+test_violation_regional_follows_default_regions_not_used if {
+	msgs := denies_wide(ok)
+	only("[PLAN-ACB-01]", msgs)
+	every m in msgs {
+		contains(m, "足りない {\"eu-west-1\"}")
+		not contains(m, "aws_config_")
+	}
 }
