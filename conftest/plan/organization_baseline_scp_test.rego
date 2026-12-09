@@ -50,7 +50,7 @@ policy_keys := [
 	"deny-detection-stop", "inspector-scans",
 ]
 
-# 正常系の宣言。リージョンの集合は default_regions の写しで、Lambda code scanning を提供しない1つを混ぜる。
+# Lambda code の除外を見るため、テストのリージョンの集合に提供の無い us-west-1 を混ぜる。
 default_regions := {"aws": ["ap-northeast-1", "us-east-1", "us-west-1"]}
 
 pp(d) := {"organization_baseline": d, "default_regions": default_regions}
@@ -1890,7 +1890,6 @@ inspector_msgs(inp, d) := msgs if {
 	msgs := p.deny with input as inp with data.policy_plan as pp(d)
 }
 
-# 期待の ID の違反が在り、ほかの ID の違反が無い。
 only(msgs, id) if {
 	count(msgs) > 0
 	every m in msgs {
@@ -1956,7 +1955,7 @@ test_violation_default_regions_missing if {
 	}
 }
 
-# 付けずに作った2個目の Inspector の policy は、PLAN-ORG-01 に現れない。
+# 付けずに作った2個目を数える理由は organization_baseline_scp.rego の PLAN-ORG-13 が持つ。
 test_violation_second_inspector_policy if {
 	other := inspector_policy("module.o.aws_organizations_policy.this[\"inspector-extra\"]", valid_inspector_doc)
 	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [object.union(other, {"change": object.union(other.change, {"after": object.union(other.change.after, {"id": "p-inspector-extra"})})})]))
@@ -1978,7 +1977,6 @@ test_violation_enabled_policy_types_unknown if {
 	only(inspector_msgs(fixture.plan(replace_org(inspector_rcs(valid_inspector_doc), org)), decl), "[PLAN-ORG-13] 組織の enabled_policy_types が plan で決まらないか")
 }
 
-# 宣言の外の、種類の決まらない policy も PLAN-ORG-00 が落とす。
 test_violation_undeclared_policy_type_unknown if {
 	rc := change("module.o.aws_organizations_policy.this[\"extra\"]", "aws_organizations_policy", {"id": "p-extra", "content": json.marshal(valid_inspector_doc)})
 	fixture.has("[PLAN-ORG-00] policy module.o.aws_organizations_policy.this[\"extra\"] の種類が", inspector_msgs(fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [rc])), decl))

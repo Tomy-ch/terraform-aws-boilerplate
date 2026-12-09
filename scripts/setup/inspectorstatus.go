@@ -9,10 +9,10 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// showInspectorStatus は、Inspector の有効化の policy を付ける前と後の観測: 判定せずに、Root での INSPECTOR_POLICY の状態、
-// アカウントごとの実効の Inspector の policy の有無、委任管理者から読んだリージョンごとの組織の設定（新しいアカウントの
-// 自動の有効化）、関連づけと scan type ごとの状態を出す。アカウントごとの失敗は、失敗として出す（無効と読まない）。
-// どのリージョンのどのアカウントの状態も1つも読めなければ errAWSResponse。
+// showInspectorStatus は、Inspector の有効化の policy を付ける前と後の観測: 判定せずに、Root での INSPECTOR_POLICY の状態と、
+// 委任管理者から読んだリージョンごとの自動の有効化・関連づけ・scan type ごとの状態を出す。Root で ENABLED のときだけ、
+// 管理アカウントを除く ACTIVE のアカウントの実効の policy の有無も出す。アカウントごとの失敗は無効と読まずに失敗として
+// 出し、宣言の scan type の状態を1つも読めなければ errAWSResponse。
 func showInspectorStatus(o options, c *client, w io.Writer, org organization) error {
 	d, err := readInspectorDecl(o)
 	if err != nil {
@@ -151,7 +151,7 @@ func readAutoEnable(c *client, region string) (string, error) {
 
 // showInspectorMemberStatus は、メンバーの側の観測: 資格情報が ACTIVE の <project>-<env> のアカウントのものであることを
 // 確かめてから、Inspector の service-linked role の有無と、宣言のリージョンのそれぞれの registry のスキャンの設定の種類と
-// 規則の数を出す。判定しない。読めたリージョンが 0 なら errAWSResponse。
+// 規則の数を、判定せずに出す。リージョンの宣言が空なら errDeclShape、読み取りに失敗すればその場で止まる。
 func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 	shape, err := readInspectorShape(o)
 	if err != nil {

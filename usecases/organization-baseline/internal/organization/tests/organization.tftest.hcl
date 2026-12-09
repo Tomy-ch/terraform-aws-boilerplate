@@ -429,8 +429,7 @@ run "attachments" {
     error_message = "declarative policy とその付け先が、organization-baseline/ADR-0101 決定7（ec2-defaults は Security・Workloads・Sandbox）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
   }
 
-  # Inspector の policy は Sandbox に先に付け、読み取りで確かめてから広げる（organization-baseline/ADR-0101 決定4・12）。
-  # 写しが PolicyStaging に付き、Security・Workloads と Root には付かない。
+  # 読み取りで確かめてから付け先を広げるので、Sandbox で確かめる段の配置を固定する（organization-baseline/ADR-0101 決定4・12）。
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
@@ -463,8 +462,8 @@ run "attachments" {
   }
 }
 
-# 文書の形は organization-baseline/ADR-0101 決定12、scan type とリージョンは security-tooling/ADR-0401 決定2。入力の集合を
-# 17 と違う3つにし、Lambda code scanning を提供する2つと、提供しない1つを混ぜる。
+# 既定のリージョンの集合を literal で書く形と、Lambda code の提供の無いリージョンを引き忘れる形を見分ける
+# （organization-baseline/ADR-0101 決定12、security-tooling/ADR-0401 決定2）。
 run "inspector_policy" {
   command = plan
 
@@ -499,7 +498,6 @@ run "inspector_policy" {
   }
 }
 
-# Lambda code scanning を提供するリージョンが入力に無いときも、key は残し、一覧を空にする。
 run "inspector_policy_code_empty" {
   command = plan
 

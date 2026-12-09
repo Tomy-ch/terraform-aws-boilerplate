@@ -300,11 +300,10 @@ run "inspector_regions_follow_default_regions" {
   }
 }
 
-# Lambda code scanning を提供するリージョンの期待値。集合にリージョンが足されると赤になる。そのときは Inspector User Guide の
-# Regions and endpoints でそのリージョンの提供を確かめてから、期待値か policies.tf の引く一覧を直す。
+# Lambda code scanning を提供するリージョンの期待値（security-tooling/ADR-0401 決定2）。変えるときは、Inspector User Guide の
+# Regions and endpoints で提供を確かめてから、期待値か policies.tf の inspector_code_unavailable_regions を直す。
 run "inspector_code_regions" {
-  command = plan
-  # 前の run の state（Identity Center の割当）を引き継がない。
+  command   = plan
   state_key = "inspector"
 
   assert {

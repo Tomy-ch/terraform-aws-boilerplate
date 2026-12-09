@@ -240,7 +240,6 @@ var (
 	nothingStagedPlan = stagingPlan{untestedPolicies: fixturePlan.untestedPolicies}
 )
 
-// stagingOUMainTF は、組織で4つの型を有効にした宣言。
 var stagingOUMainTF = func() string {
 	const two = `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]`
 	if strings.Count(ouMainTF, two) != 1 {

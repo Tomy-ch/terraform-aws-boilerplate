@@ -447,7 +447,6 @@ func Test_entries(t *testing.T) {
 				// 組織の ID を report の role の profile で引いてから、資格情報のアカウントを読む。
 				assert.Equal(t, []string{"organizations list-accounts --profile " + ec2OrgProfile, "sts get-caller-identity"}, f.joined()[:2])
 			case name == "inspector-status" || name == "inspector-check":
-				// 組織のアカウントを管理アカウントの profile で引いてから、資格情報のアカウントを読む。
 				assert.Equal(t, []string{"organizations list-accounts --profile " + icOrgProfile, "organizations describe-organization --profile " + icOrgProfile,
 					"sts get-caller-identity"}, f.joined()[:3])
 			case len(entries[name].writes) > 0:

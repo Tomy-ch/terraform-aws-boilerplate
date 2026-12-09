@@ -84,7 +84,6 @@ func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[str
 	return kinds, nil
 }
 
-// isKeyVar は、e が for 式の key の変数 v そのものか。
 func isKeyVar(e hclsyntax.Expression, v string) bool {
 	ref, ok := e.(*hclsyntax.ScopeTraversalExpr)
 

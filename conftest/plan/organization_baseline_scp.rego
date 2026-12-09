@@ -19,7 +19,7 @@ task_actions := {lower(a) | some a in object.get(ob, "assume_root_task_actions",
 
 break_glass := object.get(ob, "break_glass", {})
 
-# 規則が名指しで読む policy と OU。宣言から消えると、その規則が黙る。宣言に address と、空でない付け先の並びを求める。
+# 規則が名指しで読む policy と OU。宣言から消えると、その規則が黙るので、必須として列挙する。
 required_policies := statement_policies | {"inspector-scans"}
 
 # 文書が Statement を持つ policy。Inspector の policy の文書は Statement を持たない。
@@ -1240,7 +1240,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-13] %s の文書の enablement が object ではありません", [inspector_key])
 }
 
-# scan type の名前（Lambda code は親の下の名前）から、その一覧の object へ。
 scan_entries[name] := v if {
 	some name, v in enablement
 }
@@ -1274,7 +1273,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-13] %s に %s.%s がありません", [inspector_key, code_parent, code_key])
 }
 
-# 一覧は @@assign の文字列の並びだけを持つ。子の policy の演算子の制限も書かない。
 assigned(v, k) := v[k]["@@assign"] if {
 	object.keys(v[k]) == {"@@assign"}
 	strings(v[k]["@@assign"])

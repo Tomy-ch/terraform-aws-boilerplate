@@ -14,7 +14,7 @@ import (
 
 const (
 	inspectorPolicyKey = "inspector-scans"
-	// inspectorStatusRead は、scan type ごとの状態を返す操作。動詞が get・list・describe でないので、使う入口が名指す
+	// inspectorStatusRead は、既定の読み取りの動詞に当たらないので、使う入口の namedReads に完全一致で名指す
 	// （repository-wide/ADR-0702 決定26）。
 	inspectorStatusRead = "inspector2 batch-get-account-status"
 	// effectivePolicyNotFound は、対象に実効の policy が無いときの error code（Organizations API Reference の
@@ -51,8 +51,8 @@ type inspectorDecl struct {
 	shape   inspectorShape
 }
 
-// readInspectorDecl は、policies.tf の inspector_scan_types・inspector_code_unavailable_regions・final_targets と、委任管理者の
-// 指定のリージョンの集合を読む。式を評価せず、どれかが literal でないか形が違えば errDeclShape。
+// readInspectorDecl は、policies.tf の inspector_scan_types・inspector_code_unavailable_regions・final_targets の
+// inspector-scans と、委任管理者の指定のリージョンの集合を読む。Terraform を起動せず、読めない宣言の形は errDeclShape。
 func readInspectorDecl(o options) (inspectorDecl, error) {
 	shape, err := readInspectorShape(o)
 	if err != nil {
@@ -183,7 +183,7 @@ func readInspectorEffective(c *client, target string) (inspectorEffective, bool,
 		}
 
 		if code, ok := scan["lambda_code_scanning"]; ok {
-			// 親の key を付けて数える。lambda_standard_scanning の外に在れば、宣言の Lambda code と別の scan type になる。
+			// lambda_standard_scanning の外の Lambda code を、宣言どおりと判定しない。
 			codeKey := key + ".lambda_code_scanning"
 
 			var inner map[string]json.RawMessage
@@ -444,7 +444,7 @@ func (w inspectorOrg) ids() []string {
 	return ids
 }
 
-// inspectorScopeWant は、宣言の付け先の OU の下に置くメンバーの env（期待の範囲）。子の OU は親をたどる。
+// inspectorScopeWant は、宣言の OU の path に付け先を含むメンバーの env（期待の範囲）。
 func inspectorScopeWant(d inspectorDecl, org organization) []string {
 	var want []string
 
@@ -472,8 +472,8 @@ func targetOUPath(t string, org organization) []string {
 	return []string{t}
 }
 
-// inspectorScopeGot は、祖先のどれかが付け先の OU であるアカウントの名前（実際の範囲）。親は organizations list-parents で
-// Root に着くまでたどり、着かないか、同じ親が2回現れるか、親が1つに決まらなければ errAWSResponse。
+// inspectorScopeGot は、祖先に付け先の OU を持つアカウントの名前（実際の範囲）。親は organizations list-parents で
+// 付け先か Root に着くまでたどり、親が1つに決まらない・同じ親が2回現れる・たどる上限を超えるなら errAWSResponse。
 func inspectorScopeGot(org *client, w inspectorOrg, targetIDs []string) ([]string, error) {
 	var got []string
 

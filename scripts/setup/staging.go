@@ -1118,7 +1118,6 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	// 付く policy の種類は、AWS を読む前に宣言から決める。
 	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
 	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
 		kind, ok := kinds[k]

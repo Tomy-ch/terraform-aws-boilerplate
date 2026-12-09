@@ -596,8 +596,7 @@ locals {
     }
   }
 
-  # Inspector の有効化の policy（organization-baseline/ADR-0101 決定12）。scan type とリージョンは security-tooling/ADR-0401 決定2 が
-  # 決める。lambda_code_scanning は lambda_standard_scanning の中に書く（Organizations の Inspector の policy の構文）。
+  # scan type とリージョンの正本は security-tooling/ADR-0401 決定2。
   inspector_scan_types = ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"]
   # 集合のうち、Inspector が Lambda code scanning を提供しないリージョン。集合にリージョンが足されて Contract Test が赤になったら、
   # Inspector User Guide の Regions and endpoints でそのリージョンの提供を確かめてから、この一覧か期待値を直す。
@@ -698,7 +697,6 @@ resource "aws_organizations_policy_attachment" "this" {
   policy_id = aws_organizations_policy.this[each.value.policy].id
   target_id = each.value.target_id
 
-  # Inspector の policy は、Inspector の委任管理者の指定の後に付ける（organization-baseline/ADR-0101 決定12）。
   depends_on = [aws_inspector2_delegated_admin_account.this]
 }
 
