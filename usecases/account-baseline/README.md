@@ -61,7 +61,7 @@ unsupported:
 
 | 要求 | 理由 |
 | --- | --- |
-| 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知） | 委任管理者で持つ `security-tooling`（#473）の責務（[account-baseline/ADR-0001](docs/adr/0001-workload-root-in-every-account.md)） |
+| 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知） | 委任管理者で持つ `security-tooling`（#473）の責務。検知の有効・無効をアカウントとリージョンへ配る Organizations の policy は `organization-baseline` が持ち、その中身は `security-tooling` が決める（[account-baseline/ADR-0001](docs/adr/0001-workload-root-in-every-account.md)） |
 | Macie（Security Hub の Macie.1・2） | アカウント単位の安全側の設定ではなく、データの検知である。持つかどうかは `security-tooling`（#473）で決める |
 | AWS Support の role（Security Hub の IAM.18） | 人の到達の経路は `organization-baseline` が持つ。`support` の permission set の割当が、割り当てたアカウントで満たす（[organization-baseline/ADR-0204](../organization-baseline/docs/adr/0204-identity-center-permission-sets.md)） |
 | Access Analyzer の unused access の analyzer | Security Hub のコントロールに無く、有料で、要求する利用者が無い（[ADR-0102](../../docs/adr/0102-use-case-centric-scope.md) 決定6） |

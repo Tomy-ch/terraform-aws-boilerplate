@@ -1220,11 +1220,32 @@ func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error
 }
 
 // checkStagingPlacement は、3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
-// PolicyStaging に直接付く policy（AWS の管理の policy を除く）が宣言の一覧とちょうど一致することを確かめる。
+// PolicyStaging に直接付く、組織で有効にした型の policy（AWS の管理の policy を除く）が宣言の一覧とちょうど一致することを確かめる。
+// 数える型は宣言の enabled_policy_types で、Root で ENABLED の型と一致することも見る。
 func checkStagingPlacement(o options, c *client, w io.Writer) error {
 	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
 	if err != nil {
 		return err
+	}
+
+	types, err := readPolicyTypes(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	kinds, err := readPolicyKinds(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
+	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
+		kind, ok := kinds[k]
+		if !ok {
+			return xerrors.Wrap(errDeclShape, "locals の policies から、PolicyStaging に付く "+k+" の種類を読めません")
+		}
+
+		want = append(want, kind+"/"+o.project+"-"+k)
 	}
 
 	accounts, err := listAccounts(c)
@@ -1263,9 +1284,24 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 
 	r.check(len(parents.Parents) == 1 && parents.Parents[0].ID == staging, name+" の親が "+stagingOU+" の OU である")
 
+	root, err := readRoot(c)
+	if err != nil {
+		return err
+	}
+
+	var enabled []string
+
+	for _, p := range root.PolicyTypes {
+		if p.Status == "ENABLED" {
+			enabled = append(enabled, p.Type)
+		}
+	}
+
+	r.check(sameSet(enabled, types), fmt.Sprintf("Root で ENABLED の policy の種類が、宣言の %s（今: %s）", joinOrNone(types), joinOrNone(enabled)))
+
 	var attached []string
 
-	for _, kind := range []string{"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2"} {
+	for _, kind := range types {
 		var resp struct {
 			Policies *[]struct {
 				Name       string `json:"Name"`
@@ -1287,14 +1323,9 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 			}
 
 			if !p.AwsManaged {
-				attached = append(attached, p.Name)
+				attached = append(attached, kind+"/"+p.Name)
 			}
 		}
-	}
-
-	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
-	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
-		want = append(want, o.project+"-"+k)
 	}
 
 	missing, extra := setDiff(want, attached)
@@ -1310,6 +1341,21 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 	}
 
 	return r.result()
+}
+
+// readPolicyTypes は、宣言の組織の resource の enabled_policy_types（literal の文字列のリスト）。
+func readPolicyTypes(readFile func(string) ([]byte, error), dir string) ([]string, error) {
+	body, err := parseFile(readFile, path.Join(dir, ouFile))
+	if err != nil {
+		return nil, err
+	}
+
+	org, err := singleResource(body, "aws_organizations_organization")
+	if err != nil {
+		return nil, err
+	}
+
+	return literalStrings(org.Body.Attributes["enabled_policy_types"])
 }
 
 // setDiff は、want に在って got に無いものと、got に在って want に無いものを、整列して返す。

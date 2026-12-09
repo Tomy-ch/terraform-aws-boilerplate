@@ -14,7 +14,7 @@ Security Hub の ECR.1 は push 時か継続のスキャンを、Inspector.2（F
 1. このユースケースは registry のスキャンの設定を持たない。アカウントかリージョンに1つしか置けない設定は `account-baseline` が持つ（repository-wide/ADR-0102 (use-case-centric-scope) 決定16）。
 2. repository 単位の `scan_on_push = true` を置く。道具の要求を値で満たすもので、抑止ではない。
 3. このユースケースは create on push・pull through cache・replication を使わない。
-4. Inspector の有効化はこのユースケースが持たない（`security-tooling`、#473）。
+4. Inspector の有効化はこのユースケースが持たない（scan type とリージョンは security-tooling/ADR-0401、有効・無効を配る policy は `organization-baseline`）。
 
 ## 検討した代替案
 
