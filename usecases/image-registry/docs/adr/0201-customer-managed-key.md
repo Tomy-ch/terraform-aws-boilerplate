@@ -13,7 +13,7 @@ ECR の暗号化の既定は AES256 で、FSBP と CIS AWS Foundations Benchmark
 
 1. repository を `encryption_type = "KMS"` で、このユースケースが持つ CMK（`modules/kms`）で暗号化する。暗号化方式を入力にしない。
 2. 鍵はアカウントに1本とし、全 repository が共有する。
-3. 鍵の Key Policy は、ECR 経由（`kms:ViaService = ecr.<region>.amazonaws.com`）の `kms:CreateGrant`・`kms:DescribeKey`・`kms:RetireGrant` を、入力 `registry_manager_role_arn` の role だけに許す（`modules/kms` の `via = "ecr"`）。ECR は repository の作成者の権限で grant を作り、削除で廃止する（Amazon ECR User Guide「Encryption at rest」）。
+3. 鍵の Key Policy は、ECR 経由（`kms:ViaService = ecr.<region>.amazonaws.com`）の `kms:CreateGrant`・`kms:DescribeKey` を、入力 `registry_manager_role_arn` の role だけに許す（`modules/kms` の `via = "ecr"`）。ECR は repository の作成者の権限で grant を作る（Amazon ECR User Guide「Encryption at rest」）。repository の削除で ECR が送る grant の廃止（`kms:RetireGrant`）は、Key Policy では効かないので Key Policy に置かず、repository を消す主体の IAM の側に ECR 経由で要る（AWS KMS Developer Guide「Retiring and revoking grants」）。
 
 ## 検討した代替案
 
@@ -42,7 +42,7 @@ Checkov は通るが、KICS は CMK の ID を要求する。鍵を使う主体�
 
 ## 影響
 
-鍵の費用と、push・pull ごとの KMS の要求が掛かる。Amazon ECR User Guide は、repository の作成者の IAM policy に `kms:RetireGrant` を要るとする。Key Policy が名指しで許すので IAM の側の Allow が要るかは確かめていない。要るなら workload root の apply の role の権限の列挙（#222）に入れる。
+鍵の費用と、push・pull ごとの KMS の要求が掛かる。repository を消す主体の IAM に ECR 経由の `kms:RetireGrant` が無いと、ECR の grant の廃止が拒まれて grant が残り、鍵の grant の上限に数えられる（Amazon ECR User Guide「Encryption at rest」）。workload root の apply の role は repository を消さないので、これを持たない（deployment-identity/ADR-0201 決定13）。
 
 ## 見直し条件
 
