@@ -89,6 +89,17 @@ func Test_showInspectorStatus(t *testing.T) {
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 
+	t.Run("宣言の scan type の欄が無く、宣言の外の欄だけなら、errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		state := `{"accountId":"%s","resourceState":{"unexpected":{"status":"ENABLED"}}}`
+		f.responses[icStatusCall] = ok(`{"accounts":[` + strings.Replace(state, "%s", "222222222222", 1) + `,` + strings.Replace(state, "%s", "333333333333", 1) +
+			`,` + strings.Replace(state, "%s", "444444444444", 1) + `]}`)
+		_, err := runShowInspectorStatus(t, f)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
 	t.Run("宣言が読めなければ、AWS を呼ばずに失敗する", func(t *testing.T) {
 		t.Parallel()
 

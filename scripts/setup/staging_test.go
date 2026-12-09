@@ -2943,6 +2943,7 @@ func Test_checkStagingPlacement_types(t *testing.T) {
 		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "inspector-scans")
+		assert.Empty(t, f.joined())
 	})
 
 	t.Run("宣言の policies から種類を読めなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {

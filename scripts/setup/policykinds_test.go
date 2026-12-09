@@ -30,11 +30,17 @@ func Test_readPolicyKinds(t *testing.T) {
 	})
 
 	for name, policies := range map[string]string{
-		"merge でない":          strings.Replace(stagingPoliciesTF, "policies = merge(", "policies = concat(", 1),
-		"for 式が別の local を回す": strings.Replace(stagingPoliciesTF, "for k, v in local.resource_control_policies", "for k, v in local.final_targets", 1),
-		"type が literal でない": strings.Replace(stagingPoliciesTF, `{ type = "RESOURCE_CONTROL_POLICY" }`, "{ type = var.t }", 1),
-		"merge の引数が local":   strings.Replace(stagingPoliciesTF, "	policies = merge(\n", "	policies = merge(\n		local.extra,\n", 1),
-		"policies が無い":       strings.Replace(stagingPoliciesTF, "	policies = merge(", "	x = merge(", 1),
+		"merge でない":              strings.Replace(stagingPoliciesTF, "policies = merge(", "policies = concat(", 1),
+		"for 式が別の local を回す":     strings.Replace(stagingPoliciesTF, "for k, v in local.resource_control_policies", "for k, v in local.final_targets", 1),
+		"type が literal でない":     strings.Replace(stagingPoliciesTF, `{ type = "RESOURCE_CONTROL_POLICY" }`, "{ type = var.t }", 1),
+		"merge の引数が local":       strings.Replace(stagingPoliciesTF, "	policies = merge(\n", "	policies = merge(\n		local.extra,\n", 1),
+		"policies が無い":           strings.Replace(stagingPoliciesTF, "	policies = merge(", "	x = merge(", 1),
+		"for 式が if で絞る":          strings.Replace(stagingPoliciesTF, `k => { type = "RESOURCE_CONTROL_POLICY" } }`, `k => { type = "RESOURCE_CONTROL_POLICY" } if k != "x" }`, 1),
+		"for 式の key が回す key でない": strings.Replace(stagingPoliciesTF, `{ for k, v in local.resource_control_policies : k =>`, `{ for k, v in local.resource_control_policies : "${k}-x" =>`, 1),
+		"同じ key が2つの引数に在る": strings.Replace(stagingPoliciesTF, `			inspector-scans = { type = "INSPECTOR_POLICY" }
+`, `			inspector-scans = { type = "INSPECTOR_POLICY" }
+			deny-state-write = { type = "DECLARATIVE_POLICY_EC2" }
+`, 1),
 	} {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -43,6 +49,22 @@ func Test_readPolicyKinds(t *testing.T) {
 
 			_, err := read(policies)
 			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_isKeyVar(t *testing.T) {
+	t.Parallel()
+
+	t.Run("key の変数そのものなら真", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, isKeyVar(parseExpr(t, "k"), "k"))
+	})
+
+	for name, src := range map[string]string{"別の変数": "v", "属性を辿る": "k.x", "template": `"${k}"`} {
+		t.Run(name+"なら偽", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, isKeyVar(parseExpr(t, src), "k"))
 		})
 	}
 }

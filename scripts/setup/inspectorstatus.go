@@ -83,8 +83,12 @@ func showInspectorStatus(o options, c *client, w io.Writer, org organization) er
 				continue
 			}
 
-			if len(s.status) > 0 {
-				read++
+			for _, scan := range d.scans {
+				if s.status[scan.field] != "" {
+					read++
+
+					break
+				}
 			}
 
 			fmt.Fprintf(w, "  %s: 関連づけ %s、%s\n", world.names[a.ID], relation, formatStatus(d, s))

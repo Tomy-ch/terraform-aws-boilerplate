@@ -252,7 +252,8 @@ func Test_checkInspector(t *testing.T) {
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 dev）")
 		assert.NotContains(t, out, "Inspector.1")
-		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+		assert.NotContains(t, out, "sandbox の実効の Inspector の policy")
+		assert.Contains(t, out, "❌ dev（範囲の外）に実効の Inspector の policy が無い")
 	})
 
 	t.Run("宣言のメンバーのアカウントが ACTIVE でなければ、範囲のアカウントの行を判定せずに errNG", func(t *testing.T) {
@@ -260,11 +261,15 @@ func Test_checkInspector(t *testing.T) {
 
 		f := icWorld(t)
 		f.responses["organizations list-accounts"+icOrg] = ok(strings.Replace(icAccountsJSON, `"Name":"tabp-sandbox","State":"ACTIVE"`, `"Name":"tabp-sandbox","State":"SUSPENDED"`, 1))
-		f.responses[icStatusCall] = ok(`{"accounts":[` + icState("222222222222", "ENABLED") + `,` + icState("444444444444", "ENABLED") + `]}`)
+		f.responses["inspector2 batch-get-account-status --account-ids 222222222222 444444444444"] =
+			ok(`{"accounts":[` + icState("222222222222", "ENABLED") + `,` + icState("444444444444", "ENABLED") + `]}`)
+		f.responses[icEffective("111111111111")] = ok(icDoc(t, "ap-northeast-1"))
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 sandbox、余分 なし）")
-		assert.NotContains(t, out, "✅ Inspector.")
+		assert.NotContains(t, out, "Inspector.")
+		assert.Contains(t, out, "❌ 管理アカウントに実効の Inspector の policy が無い")
+		assert.Contains(t, out, "✅ dev（範囲の外）に実効の Inspector の policy が無い")
 	})
 
 	t.Run("宣言のメンバーの名前でないアカウントを env と取り違えない", func(t *testing.T) {

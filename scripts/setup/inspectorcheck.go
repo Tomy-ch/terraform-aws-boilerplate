@@ -641,9 +641,8 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 	r.check(len(missing) == 0 && len(extra) == 0, fmt.Sprintf("policy が覆うアカウントが、宣言の %s（不足 %s、余分 %s）", strings.Join(want, "・"), joinOrNone(missing), joinOrNone(extra)))
 
 	// 範囲が宣言と違えば、範囲のアカウントの行は、見るべきアカウントを欠いたまま ✅ になりうるので、判定しない。
-	if len(missing) > 0 || len(extra) > 0 {
-		return r.result()
-	}
+	// 範囲の外と管理アカウントに実効の policy が無いことは、範囲に依らずに見る。
+	scopeOK := len(missing) == 0 && len(extra) == 0
 
 	inScope := map[string]bool{}
 	for _, a := range world.accounts {
@@ -664,6 +663,10 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 			continue
 		}
 
+		if !scopeOK {
+			continue
+		}
+
 		if !found {
 			r.ng(name + " の実効の Inspector の policy が宣言と一致する（今: 無い）")
 
@@ -680,6 +683,10 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 	}
 
 	r.check(!found, "管理アカウントに実効の Inspector の policy が無い")
+
+	if !scopeOK {
+		return r.result()
+	}
 
 	if err := checkInspectorAssociation(o, c, r, d, world, inScope); err != nil {
 		return err

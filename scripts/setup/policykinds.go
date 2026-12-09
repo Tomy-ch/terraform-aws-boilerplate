@@ -11,8 +11,9 @@ import (
 )
 
 // readPolicyKinds は、locals の policies（merge）から、policy の key ごとの種類を読む。for 式の引数は、locals の
-// service_control_policies か resource_control_policies を回し、値が literal の type を持つもの、object の引数は、
-// 要素ごとに literal の type を持つものだけを読む。どちらでもない引数が在れば errDeclShape。
+// service_control_policies か resource_control_policies を if を持たずに回し、出力の key が回す key そのもので、値が
+// literal の type を持つもの、object の引数は、要素ごとに literal の type を持つものだけを読む。どちらでもない引数が
+// 在るか、同じ key が2つの引数に在れば errDeclShape（merge の後に残る種類を、読み違えない）。
 func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[string]string, error) {
 	body, err := parseFile(readFile, path.Join(dir, policiesFile))
 	if err != nil {
@@ -44,7 +45,7 @@ func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[str
 				}
 			}
 
-			if !ok || local == "" {
+			if !ok || local == "" || e.CondExpr != nil || !isKeyVar(e.KeyExpr, e.KeyVar) {
 				return nil, xerrors.Wrap(errDeclShape, "locals の policies の for 式が、SCP か RCP の local を回して literal の type を置く形ではありません")
 			}
 
@@ -54,6 +55,10 @@ func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[str
 			}
 
 			for _, k := range keys {
+				if _, dup := kinds[k]; dup {
+					return nil, xerrors.Wrap(errDeclShape, "locals の policies の "+k+" が、merge の2つの引数に在ります")
+				}
+
 				kinds[k] = kind
 			}
 		case *hclsyntax.ObjectConsExpr:
@@ -65,6 +70,10 @@ func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[str
 					return nil, xerrors.Wrap(errDeclShape, "locals の policies の要素が、key と literal の type を持つ形ではありません")
 				}
 
+				if _, dup := kinds[k]; dup {
+					return nil, xerrors.Wrap(errDeclShape, "locals の policies の "+k+" が、merge の2つの引数に在ります")
+				}
+
 				kinds[k] = kind
 			}
 		default:
@@ -73,6 +82,13 @@ func readPolicyKinds(readFile func(string) ([]byte, error), dir string) (map[str
 	}
 
 	return kinds, nil
+}
+
+// isKeyVar は、e が for 式の key の変数 v そのものか。
+func isKeyVar(e hclsyntax.Expression, v string) bool {
+	ref, ok := e.(*hclsyntax.ScopeTraversalExpr)
+
+	return ok && len(ref.Traversal) == 1 && ref.Traversal.RootName() == v
 }
 
 // objectTypeAttr は、e が object の式で、type の属性が literal の空でない文字列なら、その値。
