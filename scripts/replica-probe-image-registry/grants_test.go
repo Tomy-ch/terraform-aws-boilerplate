@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,14 +118,33 @@ func Test_grantsRetired(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Contains(t, out, "✅ repository の削除の後、鍵の grant が残っていない")
-		assert.Equal(t, []time.Duration{retireInterval, retireInterval}, fc.slept)
+		assert.Equal(t, []time.Duration{15 * time.Second, 15 * time.Second}, fc.slept)
 		assert.Len(t, h.aws.Calls, 3)
+	})
+
+	t.Run("10回目で初めて空なら OK", func(t *testing.T) {
+		t.Parallel()
+
+		queue := make([]replicatest.Result, 10)
+		for i := range 9 {
+			queue[i] = grantList(workerARN)
+		}
+
+		queue[9] = replicatest.Result{Out: `{"Grants":[]}`}
+		h := ready(t, queue...)
+		fc := &fakeClock{}
+
+		_, err, res := runStage(t, h, stageArgs("grants-retired"), grantsRetired(fc.clock()))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Len(t, h.aws.Calls, 10)
+		assert.Len(t, fc.slept, 9)
 	})
 
 	t.Run("上限の回数まで待っても残れば NG", func(t *testing.T) {
 		t.Parallel()
 
-		queue := make([]replicatest.Result, retireAttempts)
+		queue := make([]replicatest.Result, 10)
 		for i := range queue {
 			queue[i] = grantList(workerARN)
 		}
@@ -136,8 +156,8 @@ func Test_grantsRetired(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ repository の削除の後、待っても鍵の grant が残っている")
-		assert.Len(t, h.aws.Calls, retireAttempts)
-		assert.Len(t, fc.slept, retireAttempts-1)
+		assert.Len(t, h.aws.Calls, 10)
+		assert.Equal(t, slices.Repeat([]time.Duration{15 * time.Second}, 9), fc.slept)
 	})
 
 	for name, edit := range map[string]func(h *harness){
@@ -157,6 +177,16 @@ func Test_grantsRetired(t *testing.T) {
 			assert.Empty(t, h.aws.Calls)
 		})
 	}
+
+	t.Run("続きの頁を示す空の一覧は、残っていないと数えず、判定できない", func(t *testing.T) {
+		t.Parallel()
+
+		h := ready(t, replicatest.Result{Out: `{"Grants":[],"NextMarker":"m"}`})
+
+		out, err, _ := runStage(t, h, stageArgs("grants-retired"), grantsRetired((&fakeClock{}).clock()))
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.NotContains(t, out, "✅")
+	})
 
 	t.Run("待つ間に一覧を読めなくなれば、判定できない", func(t *testing.T) {
 		t.Parallel()
@@ -197,13 +227,15 @@ func Test_listGrants(t *testing.T) {
 	})
 
 	for name, out := range map[string]string{
-		"JSON でない":        "x",
-		"Grants の欄が無い":    `{}`,
-		"Grants が null":   `{"Grants":null}`,
-		"続きの頁が在る":         `{"Grants":[],"Truncated":true,"NextMarker":"m"}`,
-		"Constraints が無い": `{"Grants":[{"GrantId":"g"}]}`,
-		"帰属の key が無い":     `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:other":"x"}}}]}`,
-		"帰属の値が空":          `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":""}}}]}`,
+		"JSON でない":         "x",
+		"Grants の欄が無い":     `{}`,
+		"Grants が null":    `{"Grants":null}`,
+		"Truncated が真":     `{"Grants":[],"Truncated":true}`,
+		"NextMarker が在る":   `{"Grants":[],"NextMarker":"m"}`,
+		"Truncated が真偽でない": `{"Grants":[],"Truncated":"yes"}`,
+		"Constraints が無い":  `{"Grants":[{"GrantId":"g"}]}`,
+		"帰属の key が無い":      `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:other":"x"}}}]}`,
+		"帰属の値が空":           `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":""}}}]}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()

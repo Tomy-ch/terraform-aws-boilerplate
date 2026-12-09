@@ -88,7 +88,7 @@ unsupported:
 - 外部: GitHub Actions の OIDC（発火側のリポジトリと environment）
 - 判断 Issue: #94（ECR を各環境アカウントに置く）、#95（digest の供給経路。[ADR-0601](../../docs/adr/0601-change-delivery-path.md) 決定20-23）
 - sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。照合は、候補を、Bucket・role・alias は複製に固有の名前の形で、鍵は実行の識別子と usecase の2つの tag で絞り、型は S3 の Bucket・IAM の role・KMS の鍵と alias に限る。消すかどうかは、そのうえで alias の参照先の鍵と、鍵の状態も見て決める。このユースケースの repository は、その型に無い。鍵と push の role は、複製の名前の形と tag を持たない。このユースケースの実環境テストの複製（接頭辞 `itir`）は、掃除 CI が消さない（期待残存の宣言の消し方が、どの種類も `none`）。打ち切られた run の複製は、次の run の検証の残存の照合が余剰として赤にし、人が消す。複製の push の role は inline policy を持つので、aws-nuke の `IAMRole.Remove` では消せない
-- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ。ECR の repository の分と push の role の書き込みは `<project>-<env>-ci-apply-image-registry` と `-image-registry-read` が、push の role の読み取りと鍵の分は共有の workload の policy が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13）。鍵の grant の作成と廃止は Key Policy が許し、IAM の側には grant の Action を与えていない。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は、下の Integration の `grants-retired` が見る（複製の作り手の検証の role も、IAM の側に grant の Action を持たない）
+- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ。ECR の repository の分と push の role の書き込みは `<project>-<env>-ci-apply-image-registry` と `-image-registry-read` が、push の role の読み取りと鍵の分は共有の workload の policy が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13）。鍵の grant の作成と廃止は Key Policy が許し、IAM の側には grant の Action を与えていない。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は、下の Integration の `grants-retired` が見る（複製の作り手の検証の role も、IAM の側に `kms:CreateGrant`・`kms:RetireGrant` を持たない。持つのは読み取りの `kms:ListGrants` だけ）
 
 ## 検証方法
 
@@ -102,7 +102,7 @@ unsupported:
 - push の Action の過不足。docker・buildx・cosign（referrer 方式）の実 push が、語彙の外の Action を要るかどうか
 - ENHANCED の registry の下で、repository 単位の `scan_on_push` がどう扱われるか。plan に差分が出続けないか
 - repository policy の Deny（Principal にアカウント）が、検証の role のほかの IAM 主体にも効くこと（Integration の `policy-deny` が見るのは検証の role だけ）。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと
-- workload root の apply の role で、ECR が grant を作り、廃止できること。Integration が見るのは、複製の作り手の検証の role（Key Policy の `RolesViaEcr` に名指され、IAM の側に grant の Action を持たない）での作成と廃止である
+- workload root の apply の role で、ECR が grant を作り、廃止できること。Integration が見るのは、複製の作り手の検証の role（Key Policy の `RolesViaEcr` に名指され、IAM の側に `kms:CreateGrant`・`kms:RetireGrant` を持たない）での作成と廃止である
 - OCI 1.1 の referrer が、lifecycle の `tagged` の件数に数えられないこと
 - 常駐の drift を見る手段はまだ無い。定期 plan（`terraform-drift.yaml`）が plan するのは env の root だけで、このユースケースを呼ぶ env は無い。sandbox の掃除 CI が照合して消すのは state-backend の複製の余剰だけである。候補は名前の形と tag と型で絞られ、資源がどのユースケースのものかを別に確かめる検査は無い
 

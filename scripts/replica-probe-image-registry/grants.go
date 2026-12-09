@@ -106,7 +106,8 @@ func grantsRetired(c clock) func(*replica.Stage) error {
 }
 
 // listGrants は、記録の鍵の grant を、それぞれの帰属（暗号化コンテキストの repository の ARN）で返します。要求が拒まれた、
-// 応答を読めない、Grants の欄が無い、続きの頁が在る、帰属の欄の無い grant が在る、のどれも ErrResponse にする。
+// 応答を読めない、Grants の欄が無い、続きの頁が在る（Truncated が真か、NextMarker が在る）、帰属の欄の無い grant が在る、の
+// どれも ErrResponse にする。
 func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
 	out, ae, err := replica.Try(s.Env.AWS, "kms", "list-grants", "--key-id", r.keyID, "--region", r.region, "--output", "json")
 
@@ -128,9 +129,10 @@ func listGrants(s *replica.Stage, r replicaSet) ([]string, error) {
 		Grants *[]struct {
 			Constraints *context `json:"Constraints"`
 		} `json:"Grants"`
-		Truncated bool `json:"Truncated"`
+		Truncated  *bool   `json:"Truncated"`
+		NextMarker *string `json:"NextMarker"`
 	}
-	if err := json.Unmarshal(out, &body); err != nil || body.Grants == nil || body.Truncated {
+	if err := json.Unmarshal(out, &body); err != nil || body.Grants == nil || (body.Truncated != nil && *body.Truncated) || body.NextMarker != nil {
 		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-grants")
 	}
 

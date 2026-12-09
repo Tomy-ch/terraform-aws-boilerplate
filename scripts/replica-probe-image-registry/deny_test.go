@@ -67,13 +67,19 @@ func Test_deny(t *testing.T) {
 	}{
 		"常駐の名前の形の lifecycle の読み取りが通る": {map[string]replicatest.Result{lifecycleCall(residentRepo): {Out: "{}"}}, "拒まれなかった"},
 		"常駐の名前の形の role の読み取りが許す文の無い拒否": {
-			map[string]replicatest.Result{"iam get-role " + residentRole: implicitDeny("AccessDenied", "GetRole", "iam:GetRole")}, "明示の Deny でない理由",
+			map[string]replicatest.Result{"iam get-role " + residentRole: implicitDeny("AccessDenied", "GetRole", "iam:GetRole")}, "許す文が無いことで拒まれた",
 		},
 		"対照の lifecycle の読み取りが通らない": {
 			map[string]replicatest.Result{lifecycleCall(apiRepo): implicitDeny("AccessDeniedException", "GetLifecyclePolicy", "ecr:GetLifecyclePolicy")}, "通らなかった（対照）",
 		},
 		"対照の push の role の読み取りが通らない": {
 			map[string]replicatest.Result{"iam get-role " + apiRole: identityDeny("AccessDenied", "GetRole", "iam:GetRole")}, "通らなかった（対照）",
+		},
+		"常駐の名前の形の lifecycle の読み取りが、Deny が無く repository が無いことで失敗する": {
+			map[string]replicatest.Result{lifecycleCall(residentRepo): cliError("RepositoryNotFoundException", "GetLifecyclePolicy")}, "認可を通った",
+		},
+		"常駐の名前の形の role の読み取りが、Deny が無く role が無いことで失敗する": {
+			map[string]replicatest.Result{"iam get-role " + residentRole: cliError("NoSuchEntity", "GetRole")}, "認可を通った",
 		},
 		"常駐の名前の形の一覧が拒まれる": {
 			map[string]replicatest.Result{listCall: identityDeny("AccessDeniedException", "DescribeRepositories", "ecr:DescribeRepositories")}, "一覧の要求が、拒まれた",
@@ -88,6 +94,16 @@ func Test_deny(t *testing.T) {
 			assert.Contains(t, out, c.want)
 		})
 	}
+
+	t.Run("常駐の名前の形の要求の拒否の理由を取れなければ、後の要求を打たずに判定できない", func(t *testing.T) {
+		t.Parallel()
+
+		h := denyHarness(t, map[string]replicatest.Result{lifecycleCall(residentRepo): cliError("AccessDeniedException", "GetLifecyclePolicy")})
+
+		_, err, _ := runStage(t, h, denyArgs(), deny)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Equal(t, []string{lifecycleCall(residentRepo)}, h.aws.Calls)
+	})
 
 	t.Run("記録が無ければ、要求を打たずに前提の欠けにする", func(t *testing.T) {
 		t.Parallel()
@@ -124,9 +140,10 @@ func Test_expectListed(t *testing.T) {
 		t.Run(name+"なら、拒まれなかったので OK", func(t *testing.T) {
 			t.Parallel()
 
-			_, err, res := run(t, res)
+			out, err, res := run(t, res)
 			require.NoError(t, err)
 			require.NoError(t, res)
+			assert.Equal(t, 1, strings.Count(out, "✅ 常駐の名前の形の repository の一覧の要求が、拒まれなかった"))
 		})
 	}
 

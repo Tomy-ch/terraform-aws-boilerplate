@@ -54,9 +54,7 @@ func checkRepositories(s *replica.Stage, r replicaSet) error {
 	case err != nil:
 		return err
 	case ae != nil:
-		s.Report.Fail("この run の repository を読めない", ae.Fields...)
-
-		return nil
+		return readFailure(s, "この run の repository", ae, "RepositoryNotFoundException")
 	}
 
 	var body struct {
@@ -119,9 +117,7 @@ func checkLifecycle(s *replica.Stage, r replicaSet, repo repository) error {
 	case err != nil:
 		return err
 	case ae != nil:
-		s.Report.Fail("この run の repository の lifecycle policy を読めない", ae.Fields...)
-
-		return nil
+		return readFailure(s, "この run の repository の lifecycle policy", ae, "LifecyclePolicyNotFoundException")
 	}
 
 	var body struct {
@@ -145,9 +141,9 @@ func checkLifecycle(s *replica.Stage, r replicaSet, repo repository) error {
 	}
 
 	var policy struct {
-		Rules []rule `json:"rules"`
+		Rules *[]rule `json:"rules"`
 	}
-	if err := json.Unmarshal([]byte(*body.Text), &policy); err != nil {
+	if err := json.Unmarshal([]byte(*body.Text), &policy); err != nil || policy.Rules == nil {
 		return xerrors.Wrap(replica.ErrResponse, "lifecycle policy の文書")
 	}
 
@@ -157,7 +153,7 @@ func checkLifecycle(s *replica.Stage, r replicaSet, repo repository) error {
 	want.Selection.CountType, want.Selection.CountNumber = "imageCountMoreThan", retainedImages
 	want.Action.Type = "expire"
 
-	if reflect.DeepEqual(policy.Rules, []rule{want}) {
+	if reflect.DeepEqual(*policy.Rules, []rule{want}) {
 		s.Report.OK("この run の repository の lifecycle policy は、タグ付きのイメージを件数で消す1規則だけ")
 	} else {
 		s.Report.Fail("この run の repository の lifecycle policy が、タグ付きのイメージを件数で消す1規則だけでない")
@@ -175,9 +171,7 @@ func checkRepositoryPolicy(s *replica.Stage, r replicaSet, repo repository) erro
 	case err != nil:
 		return err
 	case ae != nil:
-		s.Report.Fail("この run の repository の repository policy を読めない", ae.Fields...)
-
-		return nil
+		return readFailure(s, "この run の repository の repository policy", ae, "RepositoryPolicyNotFoundException")
 	}
 
 	var body struct {
@@ -188,19 +182,33 @@ func checkRepositoryPolicy(s *replica.Stage, r replicaSet, repo repository) erro
 	}
 
 	var doc struct {
-		Statement []map[string]any `json:"Statement"`
+		Statement *[]map[string]any `json:"Statement"`
 	}
-	if err := json.Unmarshal([]byte(*body.Text), &doc); err != nil {
+	if err := json.Unmarshal([]byte(*body.Text), &doc); err != nil || doc.Statement == nil {
 		return xerrors.Wrap(replica.ErrResponse, "repository policy の文書")
 	}
 
-	if reflect.DeepEqual(normalizeStatements(doc.Statement), normalizeStatements(expectedRepositoryPolicy(r, repo))) {
+	if reflect.DeepEqual(normalizeStatements(*doc.Statement), normalizeStatements(expectedRepositoryPolicy(r, repo))) {
 		s.Report.OK("この run の repository の repository policy は、push の role のほかの書き込みとイメージの削除を拒む2つの Deny だけ")
 	} else {
 		s.Report.Fail("この run の repository の repository policy が、usecase の決めた2つの Deny だけでない")
 	}
 
 	return nil
+}
+
+// readFailure は、what の読み取りの失敗 ae を、code が notFound（対象が無い）なら NG にし、ほかは判定できないとして
+// ErrResponse を返します。
+func readFailure(s *replica.Stage, what string, ae *replica.Rejection, notFound string) error {
+	if replica.Field(ae.Fields, "code") == notFound {
+		s.Report.Fail(what+"が無い", ae.Fields...)
+
+		return nil
+	}
+
+	s.Report.Line(what+"を読めない", ae.Fields)
+
+	return xerrors.Wrap(replica.ErrResponse, what)
 }
 
 // expectedRepositoryPolicy は、usecase（internal/repository の repository_policy）が repository に置く文を返します。

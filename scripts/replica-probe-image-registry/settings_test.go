@@ -170,12 +170,15 @@ func Test_checkRepositories(t *testing.T) {
 	}
 
 	for name, body := range map[string]string{
-		"JSON でない":           "x",
-		"repositories の欄が無い": `{}`,
-		"名前の欄が無い":            `{"repositories":[{"imageTagMutability":"IMMUTABLE"}]}`,
-		"暗号化の欄が無い":           `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"encryptionConfiguration":{"encryptionType":"KMS","kmsKey":"`+keyARN+`"},`, "", 1) + `]}`,
-		"スキャンの欄が無い":          `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `,"imageScanningConfiguration":{"scanOnPush":true}`, "", 1) + `]}`,
-		"tag の不変の欄が無い":       `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"imageTagMutability":"IMMUTABLE",`, "", 1) + `]}`,
+		"JSON でない":            "x",
+		"repositories の欄が無い":  `{}`,
+		"名前の欄が無い":             `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"repositoryName":"`+apiRepo+`",`, "", 1) + `,` + repoJSON(workerRepo) + `]}`,
+		"暗号化の種類の欄が無い":         `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"encryptionType":"KMS",`, "", 1) + `,` + repoJSON(workerRepo) + `]}`,
+		"スキャンの真偽の欄が無い":        `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"scanOnPush":true`, "", 1) + `,` + repoJSON(workerRepo) + `]}`,
+		"repositories が null": `{"repositories":null}`,
+		"暗号化の欄が無い":            `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"encryptionConfiguration":{"encryptionType":"KMS","kmsKey":"`+keyARN+`"},`, "", 1) + `]}`,
+		"スキャンの欄が無い":           `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `,"imageScanningConfiguration":{"scanOnPush":true}`, "", 1) + `]}`,
+		"tag の不変の欄が無い":        `{"repositories":[` + strings.Replace(repoJSON(apiRepo), `"imageTagMutability":"IMMUTABLE",`, "", 1) + `]}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -185,14 +188,13 @@ func Test_checkRepositories(t *testing.T) {
 		})
 	}
 
-	t.Run("要求が拒まれれば NG にし、拒否の欄を出す", func(t *testing.T) {
+	t.Run("要求が拒まれれば、拒否の欄を出して判定できない", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, map[string]replicatest.Result{describeCall: implicitDeny("AccessDeniedException", "DescribeRepositories", "ecr:DescribeRepositories")})
 		s, buf := newStage(t, h, stageArgs("settings"))
 
-		require.NoError(t, checkRepositories(s, r))
-		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		require.ErrorIs(t, checkRepositories(s, r), replica.ErrResponse)
 		assert.Contains(t, buf.String(), "action=ecr:DescribeRepositories")
 	})
 }
@@ -224,6 +226,7 @@ func Test_checkLifecycle(t *testing.T) {
 	for name, text := range map[string]string{
 		"残す件数が違う":      lifecycleText(3),
 		"untagged の規則": strings.Replace(lifecycleText(2), `"tagStatus":"tagged","tagPatternList":["*"]`, `"tagStatus":"untagged"`, 1),
+		"一部の tag だけ":   strings.Replace(lifecycleText(2), `["*"]`, `["release-*"]`, 1),
 		"規則が2つ":        strings.Replace(lifecycleText(2), `}]}`, `},{"rulePriority":2,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":1},"action":{"type":"expire"}}]}`, 1),
 		"規則が無い":        `{"rules":[]}`,
 		"日数で消す":        strings.Replace(lifecycleText(2), "imageCountMoreThan", "sinceImagePushed", 1),
@@ -241,6 +244,8 @@ func Test_checkLifecycle(t *testing.T) {
 		"JSON でない":     "x",
 		"文書の欄が無い":      `{}`,
 		"文書が JSON でない": `{"lifecyclePolicyText":"x"}`,
+		"文書が規則の欄を持たない": `{"lifecyclePolicyText":"{}"}`,
+		"規則が null":     `{"lifecyclePolicyText":"{\\"rules\\":null}"}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -311,6 +316,7 @@ func Test_checkRepositoryPolicy(t *testing.T) {
 		"JSON でない":     "x",
 		"文書の欄が無い":      `{}`,
 		"文書が JSON でない": `{"policyText":"x"}`,
+		"文書が文の欄を持たない":  `{"policyText":"{}"}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -326,6 +332,13 @@ func Test_checkRepositoryPolicy(t *testing.T) {
 		err, res := run(t, cliError("RepositoryPolicyNotFoundException", "GetRepositoryPolicy"))
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
+	})
+
+	t.Run("読み取りが拒まれれば、判定できない", func(t *testing.T) {
+		t.Parallel()
+
+		err, _ := run(t, implicitDeny("AccessDeniedException", "GetRepositoryPolicy", "ecr:GetRepositoryPolicy"))
+		require.ErrorIs(t, err, replica.ErrResponse)
 	})
 }
 
@@ -400,6 +413,49 @@ func Test_stringSet(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, c.want, stringSet(c.in))
+		})
+	}
+}
+
+func Test_readFailure(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, r replicatest.Result) (string, error, error) {
+		t.Helper()
+
+		h := newHarness(t, map[string]replicatest.Result{"ecr x": r})
+		s, buf := newStage(t, h, stageArgs("settings"))
+
+		_, ae, err := replica.Try(h.env.AWS, "ecr", "x")
+		require.NoError(t, err)
+		require.NotNil(t, ae)
+
+		err = readFailure(s, "対象", ae, "LifecyclePolicyNotFoundException")
+
+		return buf.String(), err, s.Report.Result()
+	}
+
+	t.Run("対象が無いと分かる code なら NG にし、code を出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, cliError("LifecyclePolicyNotFoundException", "GetLifecyclePolicy"))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, "❌ 対象が無い")
+		assert.Contains(t, out, "code=LifecyclePolicyNotFoundException")
+	})
+
+	for name, r := range map[string]replicatest.Result{
+		"拒否":          implicitDeny("AccessDeniedException", "GetLifecyclePolicy", "ecr:GetLifecyclePolicy"),
+		"ほかの code":    cliError("ThrottlingException", "GetLifecyclePolicy"),
+		"CLI の形でない失敗": replicatest.CLIFailure("x"),
+	} {
+		t.Run(name+"なら、確かめを出さずに判定できない", func(t *testing.T) {
+			t.Parallel()
+
+			out, err, _ := run(t, r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.NotContains(t, out, "❌")
 		})
 	}
 }

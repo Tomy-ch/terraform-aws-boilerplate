@@ -37,7 +37,7 @@ func deny(s *replica.Stage) error {
 		{"repository の ecr:GetLifecyclePolicy の要求", lifecycle(resident + residentRepositoryProbe), lifecycle(own.name)},
 		{"role の iam:GetRole の要求", role(resident + residentProbe), role(own.publisher)},
 	} {
-		if err := s.Report.ExpectDenied(s.Env.AWS, "常駐の名前の形の "+c.what, replica.IdentityDeny, c.resident...); err != nil {
+		if err := expectDenied(s, "常駐の名前の形の "+c.what, replica.IdentityDeny, true, c.resident...); err != nil {
 			return err
 		}
 
