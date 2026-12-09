@@ -234,6 +234,8 @@ CloudTrail・AWS Config・IAM Access Analyzer の分はセキュリティのサ�
 
 指定の変更が昇格した後に、`make setup-organization-baseline-delegated-admin-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（サービスの主体のそれぞれで、委任管理者が security のアカウントだけである）。
 
+Amazon Inspector を Organizations の policy で配る変更の前に、`make setup-organization-baseline-inspector-preflight-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く。`inspector2.amazonaws.com` の信頼アクセスが有効で、委任管理者が Organizations でも、宣言のリージョンのそれぞれの Inspector でも security のアカウントだけで、管理アカウントに `AWSServiceRoleForAmazonInspector2` が在ることを確かめる。組織の resource-based policy の有無と、Root での `INSPECTOR_POLICY` の状態は、判定せずに出す。
+
 ### 3.10 break-glass の CLI の経路を試す <!-- v1.0.0 で削除: #141 -->
 
 break-glass の user の `aws login` のセッションから、break-glass の role を AWS CLI で引き受けられるかを確かめる（[ADR-0301](../adr/0301-least-privilege-policy.md) 決定19 の `aws login` の期間）。group の `aws login` の権限を足す変更が昇格した後に1回行い、結果を Pull Request か issue に記録する。この試験は break-glass の使用であり、3.6 の毎月の試験を兼ねてよい。 <!-- v1.0.0 で削除: #141 -->

@@ -220,12 +220,14 @@ func testOrg(t *testing.T) organization {
 // 組んだ引数の誤りが黙って通らない。--cli-input-json の一時ファイルの中身は secrets に覚える。
 // after は書き込みの引数の列ごとの、その書き込みが成功した後の応答で、成功した順に重ね、新しいものから引く。
 // 書き込みごとに世界が進むので、読み直しが書き込みより前に動けば古い応答を読む。引けない呼び出しはテストを落とす。
+// namedReads は、client が名指しした読み取り。読み取りと書き込みの分類は client と同じ isRead で行う。
 type fakeAWS struct {
-	t         *testing.T
-	mu        sync.Mutex
-	responses map[string]awsResult
-	after     map[string]map[string]awsResult
-	overlays  []map[string]awsResult
+	t          *testing.T
+	namedReads []string
+	mu         sync.Mutex
+	responses  map[string]awsResult
+	after      map[string]map[string]awsResult
+	overlays   []map[string]awsResult
 	// seq は、引数の列ごとに、呼ばれた順に返す応答。尽きたら responses・after から引く。書き込みの後の
 	// 読み直しが、結果整合で何回目に見えるかを表す。
 	seq     map[string][]awsResult
@@ -300,7 +302,7 @@ func (f *fakeAWS) fn() awsFunc {
 			return awsResult{err: exitError(f.t), stderr: "unexpected"}
 		}
 
-		if m, ok := f.after[strings.Join(bare, " ")]; ok && !isRead(bare) && r.err == nil {
+		if m, ok := f.after[strings.Join(bare, " ")]; ok && !isRead(f.namedReads, bare) && r.err == nil {
 			f.overlays = append(f.overlays, m)
 		}
 
@@ -327,7 +329,7 @@ func (f *fakeAWS) lookup(bare []string) (awsResult, bool) {
 			return r, true
 		}
 
-		if r, ok := m[op(bare)]; ok && isRead(bare) {
+		if r, ok := m[op(bare)]; ok && isRead(f.namedReads, bare) {
 			return r, true
 		}
 	}
@@ -361,7 +363,7 @@ func (f *fakeAWS) writes() []string {
 			bare = bare[:n-2]
 		}
 
-		if !isRead(bare) {
+		if !isRead(f.namedReads, bare) {
 			out = append(out, strings.Join(bare, " "))
 		}
 	}
@@ -411,6 +413,13 @@ func profileEnv(k string) string {
 
 func testClient(f *fakeAWS, writes ...string) *client {
 	return &client{aws: f.fn(), region: testRegion, writes: writes}
+}
+
+// namedClient は、f.namedReads も named にする。
+func namedClient(f *fakeAWS, named ...string) *client {
+	f.namedReads = named
+
+	return &client{aws: f.fn(), region: testRegion, namedReads: named}
 }
 
 func tty(input string) (*terminal, *bytes.Buffer) {
