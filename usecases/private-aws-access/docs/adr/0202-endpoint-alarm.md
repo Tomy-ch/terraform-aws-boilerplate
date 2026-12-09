@@ -45,13 +45,14 @@ endpoint の不調を、消費者の側のエラーでしか知れない。通�
 ## 保証範囲
 
 - alarm が interface 型の endpoint ごとに1つ在り、`PacketsDropped` の合計が 0 を超えたら鳴り、action が有効で、3つの action が同じ Topic であることは、Unit Test と Policy（`PLAN-PAA-08`、`plan.metric_alarm_actions`）が見る。評価の期間と回数は Unit Test だけが見る。
-- alarm の次元が、その endpoint 自身の ID を指すことは、Unit Test だけが見る。endpoint の ID は作成まで決まらないので、Policy は次元のキーの集合までを見る。
+- alarm の次元が、その endpoint 自身の ID を指すことは、Unit Test が resource の参照との一致で、sandbox の実環境テスト（`scripts/replica-probe-private-aws-access` の `alarm` の段）が作成された endpoint の ID との一致で見る。endpoint の ID は作成まで決まらないので、Policy は次元のキーの集合までを見る。
 - 閾値が実際の不調を捉えることは保証しない。観測で直す。
 
 ## 検証方法
 
 - `internal/interface-endpoints/tests/alarm.tftest.hcl`。
 - `conftest/plan/private_aws_access.rego`。
+- sandbox の実環境テスト（`scripts/replica-probe-private-aws-access` の `alarm` の段）。
 
 ## 影響
 
