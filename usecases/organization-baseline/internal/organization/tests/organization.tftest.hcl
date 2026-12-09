@@ -65,8 +65,8 @@ run "organization" {
   }
 
   assert {
-    condition     = toset(aws_organizations_organization.this.enabled_policy_types) == toset(["DECLARATIVE_POLICY_EC2", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
-    error_message = "有効にする policy の種類は SCP・RCP・EC2 の declarative policy の3つです。"
+    condition     = toset(aws_organizations_organization.this.enabled_policy_types) == toset(["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
+    error_message = "有効にする policy の種類は SCP・RCP・EC2 の declarative policy・Inspector の policy の4つです。"
   }
 
   assert {
@@ -130,6 +130,7 @@ run "policies" {
       data-perimeter-org-principals  = "RESOURCE_CONTROL_POLICY"
       data-perimeter-prod-principals = "RESOURCE_CONTROL_POLICY"
       ec2-defaults                   = "DECLARATIVE_POLICY_EC2"
+      inspector-scans                = "INSPECTOR_POLICY"
     }
     error_message = "policy の一覧と種類が計画と違います。"
   }
@@ -313,7 +314,7 @@ run "policies" {
 
   assert {
     condition     = alltrue([for k, p in aws_organizations_policy.this : length(p.content) <= (p.type == "RESOURCE_CONTROL_POLICY" ? 5120 : 10240)])
-    error_message = "policy の文書が Organizations の上限（SCP 10,240 文字、RCP 5,120 文字）を超えます。"
+    error_message = "policy の文書が上限（RCP 5,120 文字、ほかは SCP と同じ 10,240 文字。Inspector と declarative policy の上限は quota の頁に無いので、SCP の線を当てる）を超えます。"
   }
 }
 
@@ -343,6 +344,7 @@ run "attachments" {
       "deny-baseline-stop",
       "deny-enable-region",
       "data-perimeter-org-principals",
+      "inspector-scans",
     ])
     error_message = "PolicyStaging に付けるのは、試している deny-detection-stop・deny-unused-regions と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
@@ -435,6 +437,18 @@ run "attachments" {
     error_message = "declarative policy とその付け先が、organization-baseline/ADR-0101 決定7（ec2-defaults は Security・Workloads・Sandbox）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
   }
 
+  # 読み取りで確かめてから付け先を広げるので、Sandbox で確かめる段の配置を固定する（organization-baseline/ADR-0101 決定4・13）。
+  assert {
+    condition = {
+      for k, a in aws_organizations_policy_attachment.this : k => a.target_id
+      if aws_organizations_policy.this[split("/", k)[0]].type == "INSPECTOR_POLICY"
+      } == {
+      "inspector-scans/sandbox"                = "ou-exam-sandboxx"
+      "inspector-scans/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "Inspector の policy とその付け先が、Sandbox と PolicyStaging の写しの2つと違います（organization-baseline/ADR-0101 決定4・13）。"
+  }
+
   assert {
     condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "deny-unused-regions/policy-staging"]
     error_message = "PolicyStaging で試している policy は deny-detection-stop と deny-unused-regions です。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
@@ -453,6 +467,55 @@ run "attachments" {
   assert {
     condition     = !contains([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0]], "deny-bootstrap-role")
     error_message = "OrganizationAccountAccessRole の拒否は、アカウントを作る変更まで付けません。"
+  }
+}
+
+# 既定のリージョンの集合を literal で書く形と、Lambda code の提供の無いリージョンを引き忘れる形を見分ける
+# （organization-baseline/ADR-0101 決定13、security-tooling/ADR-0401 決定2）。
+run "inspector_policy" {
+  command = plan
+
+  variables {
+    delegated_admin_regions = ["us-west-1", "us-east-1", "ap-northeast-1"]
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["inspector-scans"].content) == {
+      inspector = {
+        enablement = {
+          ec2_scanning = {
+            enable_in_regions  = { "@@assign" = ["ap-northeast-1", "us-east-1", "us-west-1"] }
+            disable_in_regions = { "@@assign" = [] }
+          }
+          ecr_scanning = {
+            enable_in_regions  = { "@@assign" = ["ap-northeast-1", "us-east-1", "us-west-1"] }
+            disable_in_regions = { "@@assign" = [] }
+          }
+          lambda_standard_scanning = {
+            enable_in_regions  = { "@@assign" = ["ap-northeast-1", "us-east-1", "us-west-1"] }
+            disable_in_regions = { "@@assign" = [] }
+            lambda_code_scanning = {
+              enable_in_regions  = { "@@assign" = ["ap-northeast-1", "us-east-1"] }
+              disable_in_regions = { "@@assign" = [] }
+            }
+          }
+        }
+      }
+    }
+    error_message = "Inspector の policy の文書が、入力のリージョンの集合を整列して3つの scan type に書き、Lambda code scanning から提供の無いリージョンを引いた形と違います。"
+  }
+}
+
+run "inspector_policy_code_empty" {
+  command = plan
+
+  variables {
+    delegated_admin_regions = ["us-west-1", "sa-east-1"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_organizations_policy.this["inspector-scans"].content).inspector.enablement.lambda_standard_scanning.lambda_code_scanning == { enable_in_regions = { "@@assign" = [] }, disable_in_regions = { "@@assign" = [] } }
+    error_message = "Lambda code scanning の提供の無いリージョンだけのとき、lambda_code_scanning の key を残して一覧を空にしていません。"
   }
 }
 
@@ -992,7 +1055,7 @@ run "detection_scp" {
           "iam:PutRolePolicy",
           "iam:UpdateAssumeRolePolicy",
         ]
-        Resource  = "arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs*"
+        Resource  = ["arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs*", "arn:aws:iam::*:role/tabp-security-sec-config-org"]
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
       {
@@ -1081,7 +1144,7 @@ run "detection_scp_project" {
       "arn:aws:cloudwatch:*:*:alarm:other-security-sec-cloudtrail-logs*",
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
-      "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
+      ["arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*", "arn:aws:iam::*:role/other-security-sec-config-org"],
       ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*"],
       "arn:aws:sqs:*:*:other-security-sec-guardduty-*",
       "arn:aws:kms:*:*:key/*",

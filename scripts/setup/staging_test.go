@@ -124,6 +124,20 @@ const (
 		}
 	}
 
+	resource_control_policies = {
+		data-perimeter-org-principals  = { statements = [] }
+		data-perimeter-prod-principals = { statements = [] }
+	}
+
+	policies = merge(
+		{ for k, v in local.service_control_policies : k => { type = "SERVICE_CONTROL_POLICY" } },
+		{ for k, v in local.resource_control_policies : k => { type = "RESOURCE_CONTROL_POLICY" } },
+		{
+			ec2-defaults    = { type = "DECLARATIVE_POLICY_EC2" }
+			inspector-scans = { type = "INSPECTOR_POLICY" }
+		},
+	)
+
 	final_targets = {
 		protect-governance-roles       = ["Security", "Workloads", "Sandbox"]
 		deny-root-user                 = ["Security", "Workloads", "Sandbox"]
@@ -134,6 +148,7 @@ const (
 		deny-enable-region             = ["Security", "Workloads", "Sandbox"]
 		data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
 		data-perimeter-prod-principals = ["Prod"]
+		inspector-scans                = ["Sandbox"]
 	}
 
 	attachments = merge(
@@ -229,10 +244,20 @@ var (
 	nothingStagedPlan = stagingPlan{untestedPolicies: fixturePlan.untestedPolicies}
 )
 
+var stagingOUMainTF = func() string {
+	const two = `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]`
+	if strings.Count(ouMainTF, two) != 1 {
+		panic("stagingOUMainTF: ouMainTF に enabled_policy_types の2つの型がちょうど1つ在りません")
+	}
+
+	return strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
+}()
+
 func stagingFiles(policies string) map[string]string {
 	return map[string]string{
 		path.Join(testUsecase, usecaseFile):  stagingMainTF,
 		path.Join(testUsecase, policiesFile): policies,
+		path.Join(testUsecase, ouFile):       stagingOUMainTF,
 	}
 }
 
@@ -385,7 +410,8 @@ func Test_readStagingDecl(t *testing.T) {
 		d := stagingDeclOf(t, stagingPoliciesTF)
 		assert.Equal(t, []string{"deny-state-write", "data-perimeter-prod-resources", "ec2-defaults", "deny-detection-stop", "deny-unused-regions"}, d.staged)
 		assert.Equal(t, []string{
-			"data-perimeter-org-principals", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user", "protect-governance-roles",
+			"data-perimeter-org-principals", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user", "inspector-scans",
+			"protect-governance-roles",
 		}, d.mirrored)
 		assert.NotContains(t, d.staged, "deny-leave-and-close")
 		assert.Equal(t, []string{"arn:aws:iam::*:role/break-glass/tabp-break-glass"}, d.statements["DenyBreakGlassRoleChange"].resources)
@@ -1280,7 +1306,7 @@ func Test_deleteRolePolicyProbe(t *testing.T) {
 func Test_absentProbe(t *testing.T) {
 	t.Parallel()
 
-	p := absentProbe(stagingProbe{policy: "x-policy", sid: "XSid", action: "svc:DeleteThing", operation: "DeleteThing"}, "ThingNotFound",
+	p := absentProbe(stagingProbe{policy: "x-policy", sid: "XSid", action: "svc:DeleteThing", operation: "DeleteThing"}, "ThingNotFound", "GetThing",
 		func(n stagingNames) []string { return []string{"svc", "get-thing", "--name", n.probeName()} },
 		func(n stagingNames) string { return "thing " + n.probeName() })
 	get := "svc get-thing --name tabp-staging-probe"
@@ -1319,6 +1345,194 @@ func Test_absentProbe(t *testing.T) {
 		skip, err := p.pre(testClient(f), stagingNamesOf(t))
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Empty(t, skip)
+	})
+
+	// 部分一致で読むと、別の失敗を「無い」と読んで、在るかもしれない対象へ要求を打つ。
+	t.Run("message に code の名前が現れるだけの別の失敗は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (AccessDeniedException) when calling the GetThing operation: ThingNotFound")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("code が notFound を接頭辞に持つだけの別の code は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ThingNotFoundExtra) when calling the GetThing operation: x")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("別の操作の失敗の code は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ThingNotFound) when calling the GetOther operation: x")})
+		skip, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+}
+
+func Test_securityHubNotSubscribed(t *testing.T) {
+	t.Parallel()
+
+	line := "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " + stagingAccount +
+		" is not subscribed to AWS Security Hub CSPM"
+
+	t.Run("account の未購読の文とちょうど一致すれば true。末尾の句点と前後の空白は許す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, securityHubNotSubscribed(line, stagingAccount))
+		assert.True(t, securityHubNotSubscribed(" "+line+".\n", stagingAccount))
+	})
+
+	t.Run("別の account・前置き・後ろの続きは false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, securityHubNotSubscribed(line, "other"))
+		assert.False(t, securityHubNotSubscribed("x "+line, stagingAccount))
+		assert.False(t, securityHubNotSubscribed(line+" in this Region", stagingAccount))
+		assert.False(t, securityHubNotSubscribed(line+"..", stagingAccount))
+	})
+}
+
+func Test_findingAggregatorPre(t *testing.T) {
+	t.Parallel()
+
+	get := "securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator
+	hub := "securityhub describe-hub"
+	notSubscribed := func(operation string) awsResult {
+		return fail(t, "An error occurred (InvalidAccessException) when calling the "+operation+" operation: Account "+stagingAccount+" is not subscribed to AWS Security Hub CSPM")
+	}
+
+	pre := func(t *testing.T, m map[string]awsResult) (string, *fakeAWS, error) {
+		t.Helper()
+
+		f := newFakeAWS(t, m)
+		skip, err := findingAggregatorPre(testClient(f), stagingNamesOf(t))
+
+		return skip, f, err
+	}
+
+	t.Run("集約が在れば試さない", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: ok(`{}`)})
+		require.NoError(t, err)
+		assert.Equal(t, "Security Hub の集約 "+stagingAggregatorID+" が在る", skip)
+	})
+
+	t.Run("集約の読み取りが ResourceNotFoundException なら、describe-hub を読まずに試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, f, err := pre(t, map[string]awsResult{
+			get: fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingAggregator operation: x"),
+		})
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+		assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
+	})
+
+	t.Run("集約も describe-hub も InvalidAccessException なら、Security Hub が有効でないので試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: notSubscribed("DescribeHub")})
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// Security Hub が有効なのに集約を読めないなら、集約が無いとは言えない。
+	t.Run("集約が InvalidAccessException で describe-hub が成功すれば、集約の読み取りの失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: ok(`{"HubArn":"x"}`)})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "aws securityhub get-finding-aggregator: ")
+		assert.Empty(t, skip)
+	})
+
+	t.Run("集約が InvalidAccessException で describe-hub が別の code で失敗すれば、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: fail(t, "An error occurred (AccessDeniedException) when calling the DescribeHub operation: InvalidAccessException"),
+		})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "aws securityhub describe-hub: ")
+		assert.Empty(t, skip)
+	})
+
+	// Security Hub が有効でないこと以外の理由の失敗は、集約が無いことの根拠にならない。
+	t.Run("describe-hub の失敗の行が sandbox の未購読の文とちょうど一致しなければ、describe-hub の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, line := range []string{
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: x",
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: Cannot determine whether Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account other is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (AccessDeniedException) when calling the DescribeHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			"An error occurred (InvalidAccessException) when calling the GetHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			// 判定は最初の行だけを読む。後ろの行に未購読の文が在っても、最初の行の失敗を見る。
+			"An error occurred (AccessDeniedException) when calling the DescribeHub operation: x\nAn error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " +
+				stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+		} {
+			skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: fail(t, line)})
+			require.ErrorIs(t, err, errAWSFailed, line)
+			assert.Contains(t, err.Error(), "aws securityhub describe-hub: ", line)
+			assert.Empty(t, skip, line)
+		}
+	})
+
+	// 起動できなかった aws CLI の stderr は、AWS の応答ではない。
+	t.Run("describe-hub を起動できなければ、stderr が未購読の文でも起動の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: {err: xerrors.New("exec: aws: not found"), stderr: "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM"},
+		})
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("末尾の句点だけが違う未購読の文は、Security Hub が有効でないと読んで試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, _, err := pre(t, map[string]awsResult{
+			get: notSubscribed("GetFindingAggregator"),
+			hub: fail(t, "An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account "+stagingAccount+" is not subscribed to AWS Security Hub CSPM."),
+		})
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("集約の読み取りの code が合っても操作の名前が違えば、describe-hub を読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, res := range []awsResult{
+			fail(t, "An error occurred (ResourceNotFoundException) when calling the GetOther operation: x"),
+			notSubscribed("GetOther"),
+		} {
+			skip, f, err := pre(t, map[string]awsResult{get: res})
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.Empty(t, skip)
+			assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
+		}
+	})
+
+	t.Run("集約の読み取りが別の code で失敗すれば、describe-hub を読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, f, err := pre(t, map[string]awsResult{
+			get: fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingAggregator operation: InvalidAccessException ResourceNotFoundException"),
+		})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+		assert.Equal(t, []string{"securityhub get-finding-aggregator"}, f.ops())
 	})
 }
 
@@ -1845,7 +2059,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		assert.Equal(t, []string{"deny-detection-stop", "deny-unused-regions"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
-			"deny-state-write", "ec2-defaults", "protect-governance-roles",
+			"deny-state-write", "ec2-defaults", "inspector-scans", "protect-governance-roles",
 		}, d.mirrored)
 	})
 
@@ -2745,14 +2959,21 @@ func stagingPlacementWorld(t *testing.T, parent string, scps, rcps string) *fake
 
 	return newFakeAWS(t, map[string]awsResult{
 		listAccountsCall:           ok(`{"Accounts":[{"Id":"` + stagingAccount + `","Name":"tabp-sandbox","State":"ACTIVE"}]}`),
-		"organizations list-roots": ok(`{"Roots":[{"Id":"r-1"}]}`),
+		"organizations list-roots": ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[` + enabledTypesJSON + `]}]}`),
 		"organizations list-organizational-units-for-parent --parent-id r-1":                             ok(`{"OrganizationalUnits":[{"Id":"ou-staging","Name":"PolicyStaging"},{"Id":"ou-sandbox","Name":"Sandbox"}]}`),
 		"organizations list-parents --child-id " + stagingAccount:                                        ok(`{"Parents":[{"Id":"` + parent + `","Type":"ORGANIZATIONAL_UNIT"}]}`),
 		"organizations list-policies-for-target --target-id ou-staging --filter SERVICE_CONTROL_POLICY":  ok(`{"Policies":[` + scps + `]}`),
 		"organizations list-policies-for-target --target-id ou-staging --filter RESOURCE_CONTROL_POLICY": ok(`{"Policies":[` + rcps + `]}`),
 		"organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2":  ok(`{"Policies":[{"Name":"tabp-ec2-defaults","AwsManaged":false}]}`),
+		inspectorStagingCall: ok(`{"Policies":[{"Name":"tabp-inspector-scans","AwsManaged":false}]}`),
 	})
 }
+
+const (
+	inspectorStagingCall = "organizations list-policies-for-target --target-id ou-staging --filter INSPECTOR_POLICY"
+	enabledTypesJSON     = `{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"},{"Type":"RESOURCE_CONTROL_POLICY","Status":"ENABLED"},` +
+		`{"Type":"DECLARATIVE_POLICY_EC2","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}`
+)
 
 func policyJSON(names ...string) string {
 	parts := make([]string, 0, len(names))
@@ -2815,6 +3036,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		f := stagingPlacementWorld(t, "ou-staging", "", "")
 		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] = ok(`{"Policies":[]}`)
+		f.responses[inspectorStagingCall] = ok(`{"Policies":[]}`)
 		out, err := runPlacement(t, f)
 		require.ErrorIs(t, err, errNG)
 		d := stagingDeclOf(t, stagingPoliciesTF)
@@ -2835,7 +3057,8 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs))
 		require.NoError(t, err)
-		assert.Equal(t, 3, strings.Count(out, "✅"))
+		assert.Equal(t, 4, strings.Count(out, "✅"))
+		assert.NotContains(t, out, "❌")
 	})
 
 	t.Run("sandbox の親が PolicyStaging でなければ errNG", func(t *testing.T) {
@@ -2854,7 +3077,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", scps, stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-deny-root-user")
+		assert.Contains(t, out, "付いていない: SERVICE_CONTROL_POLICY/tabp-deny-root-user")
 	})
 
 	t.Run("最終の付け先に Sandbox を含まない policy が PolicyStaging に付けば errNG で、宣言に無いと出す", func(t *testing.T) {
@@ -2862,20 +3085,22 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-prod-principals")+","+stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "宣言に無い: tabp-data-perimeter-prod-principals")
+		assert.Contains(t, out, "宣言に無い: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-prod-principals")
 	})
 
 	t.Run("最終の付け先に Sandbox を含む policy が無ければ、試している policy だけと突き合わせる", func(t *testing.T) {
 		t.Parallel()
 
-		policies := strings.ReplaceAll(strings.Replace(stagingPoliciesTF, `deny-guardduty-stop            = ["Sandbox"]`, `deny-guardduty-stop            = ["Security"]`, 1),
-			`, "Sandbox"]`, `]`)
+		policies := strings.ReplaceAll(strings.Replace(strings.Replace(stagingPoliciesTF, `deny-guardduty-stop            = ["Sandbox"]`, `deny-guardduty-stop            = ["Security"]`, 1),
+			`inspector-scans                = ["Sandbox"]`, `inspector-scans                = ["Security"]`, 1), `, "Sandbox"]`, `]`)
 		require.NotContains(t, policies, `"Sandbox"]`)
 
 		var out bytes.Buffer
 
 		scps := policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-deny-detection-stop", "tabp-deny-unused-regions") + `,{"Name":"FullAWSAccess","AwsManaged":true}`
-		err := checkStagingPlacement(stagingOptions(policies), testClient(stagingPlacementWorld(t, "ou-staging", scps, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`)), &out)
+		f := stagingPlacementWorld(t, "ou-staging", scps, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`)
+		f.responses[inspectorStagingCall] = ok(`{"Policies":[]}`)
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &out)
 		require.NoError(t, err)
 		assert.Contains(t, out.String(), "最終の付け先に Sandbox を含む 0 個")
 	})
@@ -2891,7 +3116,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] = ok(`{"Policies":[]}`)
 		err := checkStagingPlacement(stagingOptions(emptyStagedTF()), testClient(f), &out)
 		require.NoError(t, err)
-		assert.Contains(t, out.String(), "宣言の 6 個（試している 0 個と、最終の付け先に Sandbox を含む 6 個）と一致する")
+		assert.Contains(t, out.String(), "宣言の 7 個（試している 0 個と、最終の付け先に Sandbox を含む 7 個）と一致する")
 	})
 
 	t.Run("PolicyStaging へ付ける一覧が空でも、試していた policy が残っていれば errNG で、宣言に無いと出す", func(t *testing.T) {
@@ -2902,8 +3127,8 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
 		err := checkStagingPlacement(stagingOptions(emptyStagedTF()), testClient(f), &out)
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out.String(), "宣言に無い: tabp-deny-state-write")
-		assert.Contains(t, out.String(), "宣言に無い: tabp-ec2-defaults")
+		assert.Contains(t, out.String(), "宣言に無い: SERVICE_CONTROL_POLICY/tabp-deny-state-write")
+		assert.Contains(t, out.String(), "宣言に無い: DECLARATIVE_POLICY_EC2/tabp-ec2-defaults")
 	})
 
 	t.Run("最終の付け先に Sandbox を含む policy の写しが PolicyStaging に無ければ errNG で、付いていないと出す", func(t *testing.T) {
@@ -2911,7 +3136,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
+		assert.Contains(t, out, "付いていない: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("宣言に無い policy が付けば errNG で、それを出す", func(t *testing.T) {
@@ -2919,7 +3144,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs+","+policyJSON("tabp-hand-made"), stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "宣言に無い: tabp-hand-made")
+		assert.Contains(t, out, "宣言に無い: SERVICE_CONTROL_POLICY/tabp-hand-made")
 	})
 
 	t.Run("AWS の管理の policy は比べない", func(t *testing.T) {
@@ -2951,7 +3176,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f.responses["organizations list-policies-for-target --target-id ou-staging --filter RESOURCE_CONTROL_POLICY"] = ok(`{"Policies":[]}`)
 		out, err := runPlacement(t, f)
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
+		assert.Contains(t, out, "付いていない: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("名前の無い policy は errAWSResponse", func(t *testing.T) {
@@ -2991,5 +3216,157 @@ func Test_setDiff(t *testing.T) {
 		missing, extra := setDiff([]string{"b", "a", "c"}, []string{"c", "z", "y", "z"})
 		assert.Equal(t, []string{"a", "b"}, missing)
 		assert.Equal(t, []string{"y", "z"}, extra)
+	})
+}
+
+func Test_checkStagingPlacement_types(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Root で ENABLED の型が宣言と違えば errNG で、両方の型を出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"},` +
+			`{"Type":"RESOURCE_CONTROL_POLICY","Status":"ENABLED"},{"Type":"DECLARATIVE_POLICY_EC2","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"PENDING_ENABLE"}]}]}`)
+		out, err := runPlacement(t, f)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ Root で ENABLED の policy の種類が、宣言の SERVICE_CONTROL_POLICY・RESOURCE_CONTROL_POLICY・DECLARATIVE_POLICY_EC2・INSPECTOR_POLICY"+
+			"（今: SERVICE_CONTROL_POLICY・RESOURCE_CONTROL_POLICY・DECLARATIVE_POLICY_EC2）")
+	})
+
+	t.Run("宣言の型で数え、宣言に無い型の policy は読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		_, err := runPlacement(t, f)
+		require.NoError(t, err)
+		assert.Contains(t, f.joined(), inspectorStagingCall)
+		assert.NotContains(t, f.joined(), "--filter TAG_POLICY")
+	})
+
+	t.Run("Inspector の写しが別の種類で付けば errNG で、種類と名前の組で出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses[inspectorStagingCall] = ok(`{"Policies":[]}`)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] =
+			ok(`{"Policies":[{"Name":"tabp-ec2-defaults","AwsManaged":false},{"Name":"tabp-inspector-scans","AwsManaged":false}]}`)
+		out, err := runPlacement(t, f)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "  付いていない: INSPECTOR_POLICY/tabp-inspector-scans")
+		assert.Contains(t, out, "  宣言に無い: DECLARATIVE_POLICY_EC2/tabp-inspector-scans")
+	})
+
+	t.Run("Inspector の正しい付け先があっても、別の種類で同じ名前が付けば errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] =
+			ok(`{"Policies":[{"Name":"tabp-ec2-defaults","AwsManaged":false},{"Name":"tabp-inspector-scans","AwsManaged":false}]}`)
+		out, err := runPlacement(t, f)
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, out, "付いていない:")
+		assert.Contains(t, out, "  宣言に無い: DECLARATIVE_POLICY_EC2/tabp-inspector-scans")
+	})
+
+	t.Run("宣言と Root に足した型も読み、その型の宣言に無い付けを errNG にする", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		k := path.Join(testUsecase, ouFile)
+		files[k] = strings.Replace(files[k], `"INSPECTOR_POLICY"]`, `"INSPECTOR_POLICY", "TAG_POLICY"]`, 1)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[` + enabledTypesJSON + `,{"Type":"TAG_POLICY","Status":"ENABLED"}]}]}`)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter TAG_POLICY"] = ok(`{"Policies":[{"Name":"tabp-tags","AwsManaged":false}]}`)
+
+		var out bytes.Buffer
+
+		err := checkStagingPlacement(testOptionsUC(files), testClient(f), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "  宣言に無い: TAG_POLICY/tabp-tags")
+	})
+
+	t.Run("Inspector の写しを宣言していなくても、その型の付け先の読み取りの失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `inspector-scans                = ["Sandbox"]`, `inspector-scans                = ["Security"]`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses[inspectorStagingCall] = fail(t, "An error occurred (AccessDeniedException) when calling the ListPoliciesForTarget operation: denied")
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("PolicyStaging に付く policy の種類が policies に無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `			inspector-scans = { type = "INSPECTOR_POLICY" }
+`, "", 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "inspector-scans")
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("宣言の policies から種類を読めなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `inspector-scans = { type = "INSPECTOR_POLICY" }`, `inspector-scans = { type = var.t }`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("enabled_policy_types が literal でなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		k := path.Join(testUsecase, ouFile)
+		files[k] = strings.Replace(files[k], `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, "var.types", 1)
+		require.NotEqual(t, stagingOUMainTF, files[k])
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		err := checkStagingPlacement(testOptionsUC(files), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+}
+
+func Test_readPolicyTypes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("組織の resource の enabled_policy_types を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readPolicyTypes(readFiles(stagingFiles(stagingPoliciesTF)), testUsecase)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"}, got)
+	})
+
+	t.Run("組織の resource が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		k := path.Join(testUsecase, ouFile)
+		files[k] = strings.Replace(files[k], `"aws_organizations_organization"`, `"x"`, 1)
+		_, err := readPolicyTypes(readFiles(files), testUsecase)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("宣言のファイルが無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		delete(files, path.Join(testUsecase, ouFile))
+		_, err := readPolicyTypes(readFiles(files), testUsecase)
+		require.Error(t, err)
 	})
 }

@@ -62,6 +62,9 @@ func Test_entries(t *testing.T) {
 			"ram-sharing-check":                    nil,
 			"delegated-admin-check":                nil,
 			"inspector-preflight-check":            nil,
+			"inspector-status":                     nil,
+			"inspector-member-status":              nil,
+			"inspector-check":                      nil,
 			"organization-check":                   nil,
 			"identity-center-check":                nil,
 			"identity-center-user-check":           nil,
@@ -103,6 +106,7 @@ func Test_entries(t *testing.T) {
 			"ec2-defaults-check":                nil,
 			"output-read-check":                 nil,
 			"sectool-notification-check":        nil,
+			"sectool-aggregator-check":          nil,
 			"sectool-sample-findings":           {"guardduty create-sample-findings"},
 			"sectool-dlq-read":                  {"sqs receive-message"},
 			"sectool-retired-regions-check":     nil,
@@ -128,13 +132,16 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 30, checks)
+		assert.Equal(t, 32, checks)
 	})
 
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
 		t.Parallel()
 
-		want := map[string][]string{}
+		want := map[string][]string{
+			"inspector-status": {"inspector2 batch-get-account-status"},
+			"inspector-check":  {"inspector2 batch-get-account-status"},
+		}
 
 		for name, e := range entries {
 			assert.Equal(t, want[name], e.namedReads, name)
@@ -219,6 +226,9 @@ func Test_entries(t *testing.T) {
 				map[string]string{"cloudtrail.amazonaws.com": `{"Id":"222222222222"}`, "config.amazonaws.com": `{"Id":"222222222222"}`})
 		}, "", "organizations list-delegated-administrators --service-principal config.amazonaws.com"},
 		"inspector-preflight-check": {[]string{"-usecase", testUsecase}, inspectorWorld, "", inspectorListAdmins},
+		"inspector-status":          {[]string{"-usecase", testUsecase, "-org-profile", icOrgProfile}, icWorld, "", icStatusCall},
+		"inspector-check":           {[]string{"-usecase", testUsecase, "-org-profile", icOrgProfile}, icWorld, "", icStatusCall},
+		"inspector-member-status":   {[]string{"-usecase", testUsecase, "-env", "sandbox"}, imsWorld, "", imsScanConfig},
 		"organization-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return orgWorld(t, nil)
 		}, "", topOUsCall},
@@ -354,6 +364,9 @@ func Test_entries(t *testing.T) {
 		"sectool-notification-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, okFindingResponses())
 		}, "", describeFindingRule},
+		"sectool-aggregator-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, okAggregatorResponses())
+		}, "", describeAggregators},
 		"sectool-sample-findings": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), listDetectors: ok(`{"DetectorIds":["d1"]}`), createSample: ok(`{}`)})
 			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
@@ -390,9 +403,11 @@ func Test_entries(t *testing.T) {
 		"finops-preflight-check":  opsFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
-		"output-read-check":          orFiles(),
-		"inspector-preflight-check":  inspectorFiles(),
+		"output-read-check":         orFiles(),
+		"inspector-preflight-check": inspectorFiles(),
+		"inspector-status":          icFiles(), "inspector-check": icFiles(), "inspector-member-status": icFiles(),
 		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
+		"sectool-aggregator-check":      aggFiles(),
 		"sectool-retired-regions-check": retiredFiles(), "sectool-retired-regions-disable": retiredFiles(),
 	}
 
@@ -404,8 +419,9 @@ func Test_entries(t *testing.T) {
 	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。inspector-preflight-check は、リージョンの集合を
 	// 引く partition を資格情報から読む。
 	readsCaller := map[string]bool{
-		"inspector-preflight-check":        true,
+		"inspector-preflight-check": true, "inspector-member-status": true,
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true,
+		"sectool-aggregator-check": true,
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
@@ -448,6 +464,9 @@ func Test_entries(t *testing.T) {
 			case name == "ec2-impact" || name == "ec2-defaults-check":
 				// 組織の ID を report の role の profile で引いてから、資格情報のアカウントを読む。
 				assert.Equal(t, []string{"organizations list-accounts --profile " + ec2OrgProfile, "sts get-caller-identity"}, f.joined()[:2])
+			case name == "inspector-status" || name == "inspector-check":
+				assert.Equal(t, []string{"organizations list-accounts --profile " + icOrgProfile, "organizations describe-organization --profile " + icOrgProfile,
+					"sts get-caller-identity"}, f.joined()[:3])
 			case len(entries[name].writes) > 0:
 				assert.Equal(t, "sts get-caller-identity", f.joined()[0])
 			case strings.HasPrefix(name, "audit-") || readsCaller[name]:
@@ -762,7 +781,7 @@ func Test_parseArgs(t *testing.T) {
 		"ec2-defaults-check に -org-profile が無い":     {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-org-profile は"},
 		"ec2-defaults-check に -ou":                  {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ou", "Sandbox"}, "-ou は"},
 		"output-read-check に -deny-profiles が無い":    {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-deny-profiles は"},
-		"output-read-check に -env が無い":              {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "ec2-defaults-check・output-read-check の入口"},
+		"output-read-check に -env が無い":              {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "ec2-defaults-check・output-read-check・inspector-member-status の入口"},
 		"output-read-check に -usecase が無い":          {[]string{"output-read-check", "-project", "p", "-region", "r", "-env", "dev", "-deny-profiles", "x"}, "-usecase は"},
 		"output-read-check に -ids":                  {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-deny-profiles", "x", "-ids"}, "-ids は"},
 		"ほかの入口に -deny-profiles":                     {[]string{"member-emails-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "-deny-profiles は"},

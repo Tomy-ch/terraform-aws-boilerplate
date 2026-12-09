@@ -14,6 +14,10 @@ endef
 setup-security-tooling-notification-check:
 	$(call SETUP_SECTOOL_RUN,sectool-notification-check)
 
+.PHONY: setup-security-tooling-aggregator-check ## 3.4: Config の組織の aggregator の構成・source の状態・集まったデータの範囲を、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-aggregator-check:
+	$(call SETUP_SECTOOL_RUN,sectool-aggregator-check)
+
 .PHONY: setup-security-tooling-sample-findings ## 3.2: sample finding を1つ作り、Slack に届くことを人が見る（PROFILE=<security の break-glass の role の profile>）
 setup-security-tooling-sample-findings:
 	$(call SETUP_SECTOOL_RUN,sectool-sample-findings)
@@ -22,10 +26,10 @@ setup-security-tooling-sample-findings:
 setup-security-tooling-dlq-read:
 	$(call SETUP_SECTOOL_RUN,sectool-dlq-read)
 
-.PHONY: setup-security-tooling-retired-regions-check ## 3.4: 使うリージョンの外に GuardDuty の detector と Security Hub が無いことを、読み取りで確かめる（PROFILE=<security の profile>）
+.PHONY: setup-security-tooling-retired-regions-check ## 3.5: 使うリージョンの外に GuardDuty の detector と Security Hub が無いことを、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-retired-regions-check:
 	$(call SETUP_SECTOOL_RUN,sectool-retired-regions-check)
 
-.PHONY: setup-security-tooling-retired-regions-disable ## 3.4: 使うリージョンの外の finding の無い GuardDuty の detector を消し、Security Hub を無効にする（PROFILE=<security の break-glass の role の profile>）
+.PHONY: setup-security-tooling-retired-regions-disable ## 3.5: 使うリージョンの外の finding の無い GuardDuty の detector を消し、Security Hub を無効にする（PROFILE=<security の break-glass の role の profile>）
 setup-security-tooling-retired-regions-disable:
 	$(call SETUP_SECTOOL_RUN,sectool-retired-regions-disable)

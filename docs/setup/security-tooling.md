@@ -68,7 +68,33 @@ make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の pe
 - 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。message から出す値は、表示できない文字を空白に替え、12 桁の数字を伏せ、300 文字で切って出す。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
 - 送り直しの経路は無い。経路を直した後に、message の時刻から取りこぼした期間を読み、その期間の finding を GuardDuty のコンソールで見る
 
-### 3.4 使うリージョンの外の GuardDuty と Security Hub を止める
+### 3.4 Config の aggregator を確かめる
+
+security の workload root に aggregator を置いた apply の後と、集まっていないと疑うときに行う。読み取りだけである。
+
+```sh
+make setup-security-tooling-aggregator-check PROFILE=<security の profile>
+```
+
+- 資格情報が ACTIVE の `<project>-security` のものでなければ、aggregator を読まずに止まる
+- provider の region に、aggregator `<project>-organization` がちょうど1つ在り、ほかの aggregator が無いこと
+- その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が、このアカウントの `<project>-security-sec-config-org` であること（ARN の全体を比べる）
+- source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す。英字と下線だけの1〜64文字の語と、リージョンの名前の形でない値は、出さずに印に替える
+- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
+- アカウントごとの数にも、データの在る宣言のアカウントが現れること
+- 宣言の外のアカウントのデータが無いこと。sandbox のデータは、行として出すだけである（由来は、この確認では判定しない）
+
+どれかが違えば `❌` を出して NG で終わる。合否に数えないものを3つ出す。
+
+- source の種類（`ORGANIZATION`・`ACCOUNT`）ごとの、状態の行の数。行の粒度は AWS が決める
+- アカウント × リージョンの組のうち、resource の数が正の組の数。欠けた組は合否に使わない（resource が0件のリージョンを AWS がどう返すかは、確かめていない）
+- 宣言の外のリージョンのデータが在るアカウント
+
+見ないもの: role の信頼と inline policy の中身（Policy Test が plan で見る）、集まった構成の中身と鮮度、準拠の状態、リージョンごとの記録の状態（`account-baseline` の確かめが見る）。アカウントの ID は出さない。
+
+aggregator を置いた直後は、まだ集まっていないことが在る。`❌` のときは、時間を置いて打ち直し、それでも `❌` なら、[`usecases/security-tooling/README.md`](../../usecases/security-tooling/README.md) の失敗の表を見る。role が7日を超えて無効だと、Config は組織のデータを消す。
+
+### 3.5 使うリージョンの外の GuardDuty と Security Hub を止める
 
 GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリージョン（provider の region と us-east-1。repository-wide/ADR-0209 決定1・8）へ絞る変更（#1024）の昇格の apply の後に、1回だけ行う。指定を外したリージョンにも、security のアカウントの detector と hub は残るので、人が止める。次の2つの変更の昇格より前に行う。どちらも、Security の OU に付いた後は break-glass の role にも効く。
 
@@ -85,7 +111,7 @@ make setup-security-tooling-retired-regions-disable PROFILE=<security の break-
 - 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる。どこにも detector も hub も無ければ、打ち込みも書き込みもせずに通る
 - project の名前の入力を求めてから、detector を消す直前にその finding の数を読み直し、0 件のときだけ消す（finding と設定は戻せない。GuardDuty User Guide）。有効な hub は無効にする。**消すのは、確認の前に finding が 0 件だった detector だけで、読み直して 1 件以上か、読み直せなければ消さずに `❌` を出す。** 確認の前に finding の在った detector は、後で 0 件と読めても消さない。 その finding を GuardDuty のコンソールで読んでから、消すかを決める。読み直してから消すまでの間に出た finding は防げない
 - 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。最後に、止めたリージョンを読み直し、残っていれば `❌` を出す。すべて `✅` になるまで打ち直してよい
-- **finding の在る detector が `❌` で残ったとき。** 入口はその detector を消さないので、3.4 は終わらない。所有者は、そのリージョンの GuardDuty のコンソールで finding を読む。使うリージョンの外では資源も活動も無いはずなので、finding は sample finding か、使うリージョンの外での活動の跡である。活動の跡なら、消す前にインシデントとして扱い、finding を書き出して残す（消すと戻らない）。残す要が無いと決めたら、そのリージョンのコンソールの Settings から GuardDuty を無効にする（入口は finding の在る detector を消さないので、ここだけは人がコンソールで行う）。その後、読み取りだけの入口で `✅` になったことを確かめる
+- **finding の在る detector が `❌` で残ったとき。** 入口はその detector を消さないので、3.5 は終わらない。所有者は、そのリージョンの GuardDuty のコンソールで finding を読む。使うリージョンの外では資源も活動も無いはずなので、finding は sample finding か、使うリージョンの外での活動の跡である。活動の跡なら、消す前にインシデントとして扱い、finding を書き出して残す（消すと戻らない）。残す要が無いと決めたら、そのリージョンのコンソールの Settings から GuardDuty を無効にする（入口は finding の在る detector を消さないので、ここだけは人がコンソールで行う）。その後、読み取りだけの入口で `✅` になったことを確かめる
 - 読み取りだけで状態を見るときは、次の入口を使う
 
 ```sh
@@ -94,10 +120,14 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 ## 4. 確かめていないこと
 
+- aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
+- recorder の無いアカウント（sandbox）が、aggregator の状態や結果にどう現れるか
+- aggregator を置いてから、データが集まるまでの時間
+
 - break-glass の role でない主体が sample finding を作ろうとしたときに、AWS が拒むこと（security に割り当てる permission set は、GuardDuty の書き込みを持たない見込みである）
 
 - EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
 
-- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.4 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
+- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
 - `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）

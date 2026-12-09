@@ -66,7 +66,7 @@ unsupported:
 - pull through cache と repository creation template。どちらもこのユースケースの外で repository を作り、既定は `MUTABLE`・AES256 である
 - registry のスキャンの設定を、このユースケースが持つこと。設定はアカウント×リージョンに1つで、このユースケースの持ち物にしない（[image-registry/ADR-0301](docs/adr/0301-registry-scanning-owned-by-account-baseline.md)）
 - スキャン結果の通知。所見は Inspector と Security Hub に集まり、その経路は組織の検知（`security-tooling`、#473）が持つ
-- Inspector の有効化。#22 が組織の委任管理者として全アカウントで有効にする
+- Inspector の有効化。scan type とリージョンは [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) が決め、有効・無効を配る Organizations の policy は `organization-baseline` が持つ
 - GitHub Actions 以外の発火側
 
 ## 保証しないこと
@@ -76,7 +76,7 @@ unsupported:
 - 発火側の role の信頼条件の形を、宣言した role の外で確かめること。`plan.publisher_trust` は `conftest/plan/decl.json` の `publisher_trust.roles` の role だけを見る。env の root で足された role も見ない
 - 発火側の environment が保護されていること。GitHub の environment の deployment branch policy と承認は、発火側のリポジトリが持つ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定19）
 - このユースケースの repository が継続スキャンされること。registry のスキャンの設定と Inspector の有効化による（[image-registry/ADR-0301](docs/adr/0301-registry-scanning-owned-by-account-baseline.md)）
-- Inspector が有効であること（#22）
+- Inspector が有効であること（`organization-baseline` の有効化の policy による）
 
 ## 所有者
 
@@ -87,22 +87,23 @@ unsupported:
 - ユースケース: `deployment-identity`（`github_oidc_provider_arn`、apply の role の ARN、`permissions_boundary_arns` の `image-registry`）
 - 外部: GitHub Actions の OIDC（発火側のリポジトリと environment）
 - 判断 Issue: #94（ECR を各環境アカウントに置く）、#95（digest の供給経路。[ADR-0601](../../docs/adr/0601-change-delivery-path.md) 決定20-23）
-- sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。照合は、候補を、Bucket・role・alias は複製に固有の名前の形で、鍵は実行の識別子と usecase の2つの tag で絞り、型は S3 の Bucket・IAM の role・KMS の鍵と alias に限る。消すかどうかは、そのうえで alias の参照先の鍵と、鍵の状態も見て決める。このユースケースの repository は、その型に無い。鍵と push の role は、複製の名前の形と tag を持たない
-- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ。ECR の repository の分と push の role の書き込みは `<project>-<env>-ci-apply-image-registry` と `-image-registry-read` が、push の role の読み取りと鍵の分は共有の workload の policy が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13）。鍵の grant の作成と廃止は Key Policy が許し、IAM の側には grant の Action を与えていない。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は確かめていない
+- sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。照合は、候補を、Bucket・role・alias は複製に固有の名前の形で、鍵は実行の識別子と usecase の2つの tag で絞り、型は S3 の Bucket・IAM の role・KMS の鍵と alias に限る。消すかどうかは、そのうえで alias の参照先の鍵と、鍵の状態も見て決める。このユースケースの repository は、その型に無い。鍵と push の role は、複製の名前の形と tag を持たない。このユースケースの実環境テストの複製（接頭辞 `itir`）は、掃除 CI が消さない（期待残存の宣言の消し方が、どの種類も `none`）。打ち切られた run の複製は、次の run の検証の残存の照合が余剰として赤にし、人が消す。複製の push の role は inline policy を持つので、aws-nuke の `IAMRole.Remove` では消せない
+- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ。ECR の repository の分と push の role の書き込みは `<project>-<env>-ci-apply-image-registry` と `-image-registry-read` が、push の role の読み取りと鍵の分は共有の workload の policy が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13）。鍵の grant の作成は Key Policy の `RolesViaEcrGrant` が許し、IAM の側には `kms:CreateGrant` を与えていない。repository の削除で ECR が送る grant の廃止（`kms:RetireGrant`）は、消す主体の資格で送られ、Key Policy では効かないので、消す主体の IAM の側に要る（AWS KMS Developer Guide「Retiring and revoking grants」）。apply の role は repository を消さないので、`kms:RetireGrant` を持たない。複製の作り手の検証の role は、IAM の側に `kms:ListGrants` と、ECR 経由の `kms:RetireGrant` を持つ
 
 ## 検証方法
 
 - Unit Test（mock）: `internal/repository/tests/` が lifecycle の文書・repository policy・push の role の信頼条件と権限の Resource と permissions boundary・入力の検査を、`tests/naming.tftest.hcl` が名前を、`tests/validation.tftest.hcl` が入力の検査を、`tests/contract.tftest.hcl` が公開 output を、`reference/tests/plan.tftest.hcl` が reference の値を確かめる。鍵の Key Policy の `RolesViaEcr` の文は `modules/kms` のテストが見る
 - Policy Test（`make tf-policy`）: `reference/tests/policy-input.tftest.hcl` の plan に対して、`plan.image_registry`（`PLAN-ECR-*`）が repository ごとに1つの lifecycle policy と repository policy、件数だけで消す lifecycle、`force_delete = false`、Allow の無い repository policy の Deny の形を、`plan.image_registry_publisher`（`PLAN-PUB-*`）が push の role の Action の完全一致と Resource と排他と permissions boundary の名前を、`plan.publisher_trust`（`PLAN-PUBTRUST-*`）が信頼条件の形を、`plan.stateful_protection` が repository・lifecycle policy の削除と置換と、保持件数の短縮（`PLAN-STATE-09`）と読めない件数（`PLAN-STATE-10`）を確かめる。Policy の一覧は [`conftest/plan/README.md`](../../conftest/plan/README.md)
 - Security（`make trivy-config` / `checkov` / `kics` / `semgrep`）: 不変タグ（Trivy AVD-AWS-0031、Checkov CKV_AWS_51、KICS d1846b12）、repository 単位の scan on push（Trivy AVD-AWS-0030、Checkov CKV_AWS_163）、CMK（Checkov CKV_AWS_136、KICS 0e32d561）、public の repository policy（Trivy AVD-AWS-0032、Checkov CKV_AWS_32）、repository policy の存在（KICS 69e7c320）
-- Integration（sandbox の実 apply）: 未実施。workload root の apply の経路（#222）と sandbox のアカウント（#21）を待つ。repository・push の role・鍵は、別の `project` の token で複製を作って破棄する（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14 の「複製を作れる」）
+- Integration（sandbox の実 apply）: `make ci-test-sandbox-image-registry`（`terraform-test-sandbox.yaml` の `test-sandbox-image-registry`）が、検証の fixture（`tests/integration/replica/`。repository 2件、push の宛先はこのリポジトリの environment `sandbox-integration`、push の role は検証の全拒否の boundary の下）から、接頭辞 `itir` の複製を作って破棄する（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14 の「複製を作れる」）。apply と destroy の間に、検証の中身（`scripts/replica-probe-image-registry`）が、鍵の grant が repository ごとに在ること（`grants`）、repository の設定・lifecycle policy・repository policy の文が usecase の決めた形であること（`settings`）、repository policy の2つの Deny が、検証の role の `ecr:PutImage` と `ecr:BatchDeleteImage` を実際に拒むこと（`policy-deny`）、検証の role の常駐への Deny（`deny`）を確かめ、destroy の後に、ECR が鍵の grant を廃止したこと（`grants-retired`）を確かめる。残りは期待残存の宣言（`scripts/replica-test/expected/image-registry.json`）と照らす
 
 検出できない故障モード（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定17）:
 
 - push の Action の過不足。docker・buildx・cosign（referrer 方式）の実 push が、語彙の外の Action を要るかどうか
 - ENHANCED の registry の下で、repository 単位の `scan_on_push` がどう扱われるか。plan に差分が出続けないか
-- repository policy の Deny（Principal にアカウント）が、アカウントの全 IAM 主体に効くこと。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと
-- 鍵の Key Policy で、ECR が repository の作成時に grant を作れること。repository の削除で ECR が grant を廃止するのに、apply の role の IAM の側にも `kms:RetireGrant` が要るか
+- repository policy の Deny（Principal にアカウント）が、検証の role のほかの IAM 主体にも効くこと（Integration の `policy-deny` が見るのは検証の role だけ）。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと
+- workload root の apply の role で、ECR が grant を作れること。Integration が見るのは、複製の作り手の検証の role（Key Policy の `RolesViaEcrGrant` に名指され、IAM の側に `kms:CreateGrant` を持たない）での作成と、その role の IAM の ECR 経由の `kms:RetireGrant` での廃止である
+- 常駐の repository を消す主体の IAM の側に、ECR 経由の `kms:RetireGrant` が在ること。無いと ECR の grant の廃止が拒まれて grant が残り、鍵の grant の上限に数えられる（Amazon ECR User Guide「Encryption at rest」）
 - OCI 1.1 の referrer が、lifecycle の `tagged` の件数に数えられないこと
 - 常駐の drift を見る手段はまだ無い。定期 plan（`terraform-drift.yaml`）が plan するのは env の root だけで、このユースケースを呼ぶ env は無い。sandbox の掃除 CI が照合して消すのは state-backend の複製の余剰だけである。候補は名前の形と tag と型で絞られ、資源がどのユースケースのものかを別に確かめる検査は無い
 
@@ -119,7 +120,7 @@ unsupported:
 - repository 単位の scan on push（ECR.1）。Trivy AVD-AWS-0030・Checkov CKV_AWS_163 を値で満たす
 - lifecycle policy を1つ置く（ECR.3）
 - push の権限を repository の ARN に限り、`ecr:GetAuthorizationToken` だけを Resource `"*"` の別の文に置く（Pushing an image の単一 repository の例）
-- CMK による暗号化（ECR.5）。暗号化の設定は作成後に変えられないので最初から固定する。作成者に `kms:CreateGrant`・`kms:DescribeKey`・`kms:RetireGrant` を `kms:ViaService = ecr.<region>.amazonaws.com` で許す（Encryption at rest）
+- CMK による暗号化（ECR.5）。暗号化の設定は作成後に変えられないので最初から固定する。作成者に `kms:CreateGrant`・`kms:DescribeKey` を Key Policy で、`kms:ViaService = ecr.<region>.amazonaws.com` で許す（Encryption at rest）。User Guide が repository の作成者の IAM policy に求める `kms:RetireGrant` は、Key Policy では効かず、repository を消す主体の IAM の側に要る（AWS KMS Developer Guide「Retiring and revoking grants」）
 
 採用しなかった知見と理由:
 
@@ -130,7 +131,7 @@ unsupported:
 
 ## 公式推奨からの逸脱（[ADR-0207](../../docs/adr/0207-default-value-policy.md) 決定11）
 
-無い。Security Hub の ECR.1・ECR.2・ECR.3・ECR.5 に従う。Inspector.2 が見る registry のスキャンの設定と Inspector の有効化は、このユースケースの持ち物の外である。鍵の Key Policy がアカウントへの委任から暗号操作を外すことは、[`modules/kms`](../../modules/kms/README.md) の「公式推奨からの逸脱」が持つ。
+repository policy の文は `Resource` を持たない。ECR User Guide の repository policy の例（どの文も `"Resource": "*"`）から外れる。外れる理由と影響と見直し条件は [image-registry/ADR-0202](docs/adr/0202-repository-write-deny.md) が持つ。Security Hub の ECR.1・ECR.2・ECR.3・ECR.5 に従う。Inspector.2 が見る registry のスキャンの設定と Inspector の有効化は、このユースケースの持ち物の外である。鍵の Key Policy がアカウントへの委任から暗号操作を外すことは、[`modules/kms`](../../modules/kms/README.md) の「公式推奨からの逸脱」が持つ。
 
 Security の道具の抑止（[ADR-0501](../../docs/adr/0501-development-tooling-composition.md) 決定13）:
 

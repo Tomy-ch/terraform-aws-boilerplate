@@ -30,7 +30,7 @@ CI_PROFILE = $(TF_LOCAL_PROJECT)-$(1)-ci-$(2)
 POLICY_NAMESPACES_ADMIN_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_ADMIN_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
 POLICY_NAMESPACES_SECURITY_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_SECURITY_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.security_tooling_trail plan.security_tooling_alarms plan.security_tooling_notification plan.metric_alarm_actions plan.workload_role_boundary
+POLICY_NAMESPACES_SECURITY_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.security_tooling_trail plan.security_tooling_alarms plan.security_tooling_notification plan.security_tooling_aggregator plan.metric_alarm_actions plan.workload_role_boundary
 POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
 POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
@@ -562,6 +562,11 @@ ci-test-sandbox-audit-evidence:
 ci-test-sandbox-private-aws-access: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-private-aws-access:
 	@$(call CI_TEST,sandbox,private-aws-access)
+
+.PHONY: ci-test-sandbox-image-registry ## [CI] sandbox アカウントで image-registry の実環境テストの複製を作り、照らし、消す
+ci-test-sandbox-image-registry: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-image-registry:
+	@$(call CI_TEST,sandbox,image-registry)
 
 .PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)

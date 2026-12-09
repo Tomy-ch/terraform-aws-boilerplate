@@ -258,7 +258,7 @@ locals {
             "iam:PutRolePolicy",
             "iam:UpdateAssumeRolePolicy",
           ]
-          Resource  = "arn:aws:iam::*:role/${local.detection_prefix}*"
+          Resource  = ["arn:aws:iam::*:role/${local.detection_prefix}*", "arn:aws:iam::*:role/${var.project}-security-sec-config-org"]
           Condition = local.detection_exception
         },
         {
@@ -629,6 +629,26 @@ locals {
     }
   }
 
+  # scan type とリージョンの正本は security-tooling/ADR-0401 決定2。
+  inspector_scan_types = ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"]
+  # 集合のうち、Inspector が Lambda code scanning を提供しないリージョン。集合にリージョンが足されて Contract Test が赤になったら、
+  # Inspector User Guide の Regions and endpoints でそのリージョンの提供を確かめてから、この一覧か期待値を直す。
+  inspector_code_unavailable_regions = ["ap-northeast-2", "ap-northeast-3", "ap-south-1", "ca-central-1", "eu-west-3", "sa-east-1", "us-west-1"]
+  inspector_scan = {
+    enable_in_regions  = { "@@assign" = sort(var.delegated_admin_regions) }
+    disable_in_regions = { "@@assign" = [] }
+  }
+  inspector_code_scan = {
+    enable_in_regions  = { "@@assign" = sort(setsubtract(var.delegated_admin_regions, local.inspector_code_unavailable_regions)) }
+    disable_in_regions = { "@@assign" = [] }
+  }
+  inspector_policy = {
+    inspector = {
+      enablement = { for k in local.inspector_scan_types : k => merge(local.inspector_scan,
+      { for c in(k == "lambda_standard_scanning" ? ["lambda_code_scanning"] : []) : c => local.inspector_code_scan }) }
+    }
+  }
+
   policies = merge(
     { for k, v in local.service_control_policies : k => {
       type        = "SERVICE_CONTROL_POLICY"
@@ -646,10 +666,15 @@ locals {
         description = "EC2 の serial console、AMI と snapshot の公開、IMDSv2 を組織で固定する。"
         content     = jsonencode(local.ec2_declarative_policy)
       }
+      inspector-scans = {
+        type        = "INSPECTOR_POLICY"
+        description = "Inspector の EC2・ECR・Lambda の scan を、組織の policy で有効にする。"
+        content     = jsonencode(local.inspector_policy)
+      }
     },
   )
 
-  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7）。広げた policy は、最終の付け先に
+  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7・13）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
     deny-state-write               = ["Security", "Workloads", "Sandbox"]
@@ -664,6 +689,7 @@ locals {
     data-perimeter-prod-principals = ["Prod"]
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
     ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
+    inspector-scans                = ["Sandbox"]
   }
 
   ou_ids = merge(
@@ -695,7 +721,7 @@ resource "aws_organizations_policy" "this" {
   type        = each.value.type
   content     = each.value.content
 
-  # RCP と declarative policy の種類が組織で有効になってから作る。
+  # RCP・declarative policy・Inspector の policy の種類が組織で有効になってから作る。
   depends_on = [aws_organizations_organization.this]
 }
 
@@ -704,6 +730,8 @@ resource "aws_organizations_policy_attachment" "this" {
 
   policy_id = aws_organizations_policy.this[each.value.policy].id
   target_id = each.value.target_id
+
+  depends_on = [aws_inspector2_delegated_admin_account.this]
 }
 
 # 広げても PolicyStaging に残る付けの、広げる前の address。

@@ -30,6 +30,8 @@ const (
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
+	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
+	securityHubNotEnabled = "InvalidAccessException"
 )
 
 // errNothingStaged は、PolicyStaging に付く SCP の文がどれも試さない理由を持つ（SCP が付かないときを含む）ので、試す要求が
@@ -630,18 +632,61 @@ func alarmProbe(sid string, name func(n stagingNames) string) stagingProbe {
 	}
 }
 
-// absentProbe は、pre が対象の無いことを、notFound の code の失敗で読んでから打つ要求。read は前提の読み取りの引数。
-func absentProbe(p stagingProbe, notFound string, read func(n stagingNames) []string, what func(n stagingNames) string) stagingProbe {
+// absentProbe は、pre が対象の無いことを、read の操作（operation）の失敗の error code が notFound とちょうど一致することで
+// 読んでから打つ要求。read は前提の読み取りの引数。
+func absentProbe(p stagingProbe, notFound, operation string, read func(n stagingNames) []string, what func(n stagingNames) string) stagingProbe {
 	p.pre = func(c *client, n stagingNames) (string, error) {
-		found, err := c.readOptional(notFound, &struct{}{}, read(n)...)
-		if err != nil || !found {
+		err := c.read(&struct{}{}, read(n)...)
+
+		switch {
+		case err == nil:
+			return what(n) + " が在る", nil
+		case failedWithCode(err, notFound, operation):
+			return "", nil
+		default:
 			return "", err
 		}
-
-		return what(n) + " が在る", nil
 	}
 
 	return p
+}
+
+// findingAggregatorPre は、DenySecurityHubChange の要求の前提: sandbox に Security Hub の集約 stagingAggregatorID が無いこと。
+// 集約の読み取りが ResourceNotFoundException なら無い。InvalidAccessException なら describe-hub を読み、その失敗の行が
+// sandbox のアカウントの未購読の文とちょうど一致する（Security Hub が有効でない）なら、集約は在りえないので無いと読む。
+// describe-hub が成功すれば集約の読み取りの失敗を、未購読と確かめられない失敗なら describe-hub の失敗を返す。集約の読み取りの
+// それ以外の失敗は、その失敗を返す。
+func findingAggregatorPre(c *client, n stagingNames) (string, error) {
+	err := c.read(&struct{}{}, "securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n))
+
+	switch {
+	case err == nil:
+		return "Security Hub の集約 " + stagingAggregatorID + " が在る", nil
+	case failedWithCode(err, "ResourceNotFoundException", "GetFindingAggregator"):
+		return "", nil
+	case !failedWithCode(err, securityHubNotEnabled, "GetFindingAggregator"):
+		return "", err
+	}
+
+	res, hubErr := c.call("", "securityhub", "describe-hub")
+
+	switch {
+	case hubErr == nil:
+		return "", err
+	case xerrors.Is(hubErr, errAWSFailed) && securityHubNotSubscribed(firstLine(res.stderr), n.account):
+		return "", nil
+	default:
+		return "", hubErr
+	}
+}
+
+// securityHubNotSubscribed は、describe-hub の失敗の行が、account が Security Hub に入っていないことを示す aws CLI の文と
+// ちょうど一致するか。末尾の句点の有無だけを許す。
+func securityHubNotSubscribed(line, account string) bool {
+	want := "An error occurred (" + securityHubNotEnabled + ") when calling the DescribeHub operation: Account " + account +
+		" is not subscribed to AWS Security Hub CSPM"
+
+	return strings.TrimSuffix(strings.TrimSpace(line), ".") == want
 }
 
 // stagingProbes は、stagingProbePlan の試す要求。
@@ -694,22 +739,21 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
-	absentProbe(stagingProbe{
+	{
 		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
 		resource: findingAggregatorARN,
 		args: func(n stagingNames) []string {
 			return []string{"securityhub", "delete-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
 		},
-	}, "ResourceNotFoundException", func(n stagingNames) []string {
-		return []string{"securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
-	}, func(stagingNames) string { return "Security Hub の集約 " + stagingAggregatorID }),
+		pre: findingAggregatorPre,
+	},
 	absentProbe(stagingProbe{
 		policy: "deny-detection-stop", sid: "DenyConfigAggregatorChange", action: "config:DeleteConfigurationAggregator", operation: "DeleteConfigurationAggregator",
 		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-aggregator/"+n.probeName()) },
 		args: func(n stagingNames) []string {
 			return []string{configCLI, "delete-configuration-aggregator", "--configuration-aggregator-name", n.probeName()}
 		},
-	}, "NoSuchConfigurationAggregatorException", func(n stagingNames) []string {
+	}, "NoSuchConfigurationAggregatorException", "DescribeConfigurationAggregators", func(n stagingNames) []string {
 		return []string{configCLI, "describe-configuration-aggregators", "--configuration-aggregator-names", n.probeName()}
 	}, func(n stagingNames) string { return "Config の集約 " + n.probeName() }),
 	trailProbe("DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging", "stop-logging"),
@@ -777,7 +821,7 @@ func trailProbe(sid, action, operation, command string, flags ...string) staging
 		args: func(n stagingNames) []string {
 			return append([]string{"cloudtrail", command, "--name", n.trailARN()}, flags...)
 		},
-	}, "TrailNotFoundException", func(n stagingNames) []string {
+	}, "TrailNotFoundException", "GetTrail", func(n stagingNames) []string {
 		return []string{"cloudtrail", "get-trail", "--name", n.trailARN()}
 	}, func(n stagingNames) string { return "trail " + n.decl.trailName })
 }
@@ -1176,11 +1220,32 @@ func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error
 }
 
 // checkStagingPlacement は、3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
-// PolicyStaging に直接付く policy（AWS の管理の policy を除く）が宣言の一覧とちょうど一致することを確かめる。
+// PolicyStaging に直接付く、組織で有効にした型の policy（AWS の管理の policy を除く）が宣言の一覧とちょうど一致することを確かめる。
+// 数える型は宣言の enabled_policy_types で、Root で ENABLED の型と一致することも見る。
 func checkStagingPlacement(o options, c *client, w io.Writer) error {
 	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
 	if err != nil {
 		return err
+	}
+
+	types, err := readPolicyTypes(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	kinds, err := readPolicyKinds(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
+	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
+		kind, ok := kinds[k]
+		if !ok {
+			return xerrors.Wrap(errDeclShape, "locals の policies から、PolicyStaging に付く "+k+" の種類を読めません")
+		}
+
+		want = append(want, kind+"/"+o.project+"-"+k)
 	}
 
 	accounts, err := listAccounts(c)
@@ -1219,9 +1284,24 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 
 	r.check(len(parents.Parents) == 1 && parents.Parents[0].ID == staging, name+" の親が "+stagingOU+" の OU である")
 
+	root, err := readRoot(c)
+	if err != nil {
+		return err
+	}
+
+	var enabled []string
+
+	for _, p := range root.PolicyTypes {
+		if p.Status == "ENABLED" {
+			enabled = append(enabled, p.Type)
+		}
+	}
+
+	r.check(sameSet(enabled, types), fmt.Sprintf("Root で ENABLED の policy の種類が、宣言の %s（今: %s）", joinOrNone(types), joinOrNone(enabled)))
+
 	var attached []string
 
-	for _, kind := range []string{"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2"} {
+	for _, kind := range types {
 		var resp struct {
 			Policies *[]struct {
 				Name       string `json:"Name"`
@@ -1243,14 +1323,9 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 			}
 
 			if !p.AwsManaged {
-				attached = append(attached, p.Name)
+				attached = append(attached, kind+"/"+p.Name)
 			}
 		}
-	}
-
-	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
-	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
-		want = append(want, o.project+"-"+k)
 	}
 
 	missing, extra := setDiff(want, attached)
@@ -1266,6 +1341,21 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 	}
 
 	return r.result()
+}
+
+// readPolicyTypes は、宣言の組織の resource の enabled_policy_types（literal の文字列のリスト）。
+func readPolicyTypes(readFile func(string) ([]byte, error), dir string) ([]string, error) {
+	body, err := parseFile(readFile, path.Join(dir, ouFile))
+	if err != nil {
+		return nil, err
+	}
+
+	org, err := singleResource(body, "aws_organizations_organization")
+	if err != nil {
+		return nil, err
+	}
+
+	return literalStrings(org.Body.Attributes["enabled_policy_types"])
 }
 
 // setDiff は、want に在って got に無いものと、got に在って want に無いものを、整列して返す。

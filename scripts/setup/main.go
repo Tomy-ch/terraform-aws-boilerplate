@@ -26,6 +26,14 @@
 //	inspector-preflight-check 3.9: Inspector を Organizations の policy で配る前提。資格情報が組織の管理アカウントのもので、信頼アクセスが有効で、委任管理者が
 //	                       Organizations でも、宣言のリージョンのそれぞれの Inspector でも宣言の委任先のアカウントだけで、管理アカウントに
 //	                       service-linked role が在る。組織の resource-based policy の有無と INSPECTOR_POLICY の状態は判定せずに出す（-usecase）
+//	inspector-status       Inspector の有効化の policy を付ける前と後の観測。委任管理者の資格情報で、リージョンごとの関連づけと scan type
+//	                       ごとの状態と自動の有効化の設定を、-org-profile の管理アカウントの資格情報で、INSPECTOR_POLICY の状態と
+//	                       アカウントごとの実効の policy の有無を、判定せずに出す（-usecase）
+//	inspector-member-status -env のメンバーアカウントの資格情報で、Inspector の service-linked role の有無と、リージョンごとの registry の
+//	                       スキャンの設定の種類と規則の数を、判定せずに出す（-usecase）
+//	inspector-check        Inspector の有効化の policy を付けた後: policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの
+//	                       実効の policy と関連づけと scan type ごとの状態が宣言どおりで、範囲の外と管理アカウントに実効の policy が
+//	                       無いことを確かめる（-usecase、-org-profile）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
 //	ram-sharing-check      3.11 の確認
 //	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）
@@ -77,6 +85,7 @@
 // -usecase は usecases/security-tooling）:
 //
 //	sectool-notification-check  GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm が在り、alarm が ALARM でない
+//	sectool-aggregator-check    Config の組織の aggregator が1つ在り、source の状態が成功で、宣言のアカウントのデータが集まっている
 //	                            ことを読み、queue の message の数と、CloudWatch に在る rule の metric の名前を出す（-usecase）
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
@@ -325,6 +334,24 @@ var entries = map[string]entry{
 			return checkInspectorPreflight(o, c, t.out)
 		},
 	},
+	"inspector-status": {
+		namedReads: []string{inspectorStatusRead}, usecase: true, needsOrgProfile: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return showInspectorStatus(o, c, t.out, org)
+		},
+	},
+	"inspector-member-status": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return showInspectorMemberStatus(o, c, t.out)
+		},
+	},
+	"inspector-check": {
+		namedReads: []string{inspectorStatusRead}, usecase: true, needsOrgProfile: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkInspector(o, c, t.out, org)
+		},
+	},
 	"organization-check": {
 		usecase: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -419,6 +446,12 @@ var entries = map[string]entry{
 		terraform: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkFindingNotification(o, c, t.out)
+		},
+	},
+	"sectool-aggregator-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAggregator(o, c, t.out)
 		},
 	},
 	"sectool-sample-findings": {
@@ -750,13 +783,13 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check・inspector-member-status の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsOrgProfile != (o.orgProfile != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact と ec2-defaults-check にだけ必ず渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact・ec2-defaults-check・inspector-status・inspector-check にだけ必ず渡します")
 	case e.needsDenyProfiles != (o.denyProfiles != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-deny-profiles は output-read-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):

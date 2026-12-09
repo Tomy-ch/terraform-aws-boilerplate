@@ -87,13 +87,22 @@ deny contains msg if {
 deny contains msg if {
 	some p in repository_policies
 	not denies_foreign_writes(p)
-	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、アカウント全体へ条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、push の role と同じアカウントの root を Principal に、Resource も NotResource も持たずに、条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
 }
 
 deny contains msg if {
 	some p in repository_policies
 	not denies_image_deletion(p)
-	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage をアカウント全体へ条件なしで拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage を、push の role と同じアカウントの root を Principal に、Resource も NotResource も持たずに、条件なしで拒否していません", [p.document.path, p.document.address])
+}
+
+# 決定2 の2文のほかの文も、Resource と NotResource を持たない。Resource を持つ文書は、"*" でも ECR が文書ごと受けない
+# （image-registry/ADR-0202 の「公式推奨から外れる点」）。NotResource も同じに扱う。
+deny contains msg if {
+	some p in repository_policies
+	some s in lib.statements(p.body)
+	count({"Resource", "NotResource"} & object.keys(s)) > 0
+	msg := sprintf("[PLAN-ECR-11] %s: %s が Resource か NotResource を持つ文を持ちます", [p.document.path, p.document.address])
 }
 
 # repository policy は repository に1つで、後から書いた方が先を置き換える。
@@ -122,7 +131,9 @@ count_based(doc) if {
 	rule.action.type == "expire"
 }
 
-own(p) := {"repository": r, "role": role} if {
+# own は、repository policy p と同じ instance の repository と、push の role の名前と、その permissions boundary の partition と
+# アカウント（usecase の precondition が、module と同じ partition とアカウントに限る）を返します。
+own(p) := {"repository": r, "role": role, "account": [m2[1], m2[2]]} if {
 	inst := instance(p.document.address)
 	some r in declared_repositories
 	r.path == p.document.path
@@ -133,35 +144,40 @@ own(p) := {"repository": r, "role": role} if {
 	instance(m.rc.address) == inst
 	is_string(m.rc.change.after.name)
 	role := m.rc.change.after.name
+	is_string(m.rc.change.after.permissions_boundary)
+	m2 := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/.+$`, m.rc.change.after.permissions_boundary, 1)[0]
 }
 
-repository_arn_matches(arn, name) if regex.match(sprintf(`^arn:aws[a-z-]*:ecr:[a-z0-9-]+:([0-9]{12}):repository/%s$`, [regex.replace(name, `[.+()\[\]{}|^$\\*?]`, `\${0}`)]), arn)
+# 文は repository に付く。Resource も NotResource も持たない（持つと、"*" でも ECR が受けない。image-registry/ADR-0202 決定4）。
+repository_scoped(s) if {
+	count({"Resource", "NotResource"} & object.keys(s)) == 0
+}
 
-account_of(arn) := split(arn, ":")[4]
-
-partition_of(arn) := split(arn, ":")[1]
-
-account_root(s, arn) if s.Principal == {"AWS": sprintf("arn:%s:iam::%s:root", [partition_of(arn), account_of(arn)])}
+# account_root は、文の Principal がアカウントの root ちょうどなら、その partition とアカウントを返します。
+account_root(s) := [m[1], m[2]] if {
+	object.keys(s.Principal) == {"AWS"}
+	is_string(s.Principal.AWS)
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):root$`, s.Principal.AWS, 1)[0]
+}
 
 denies_foreign_writes(p) if {
 	o := own(p)
 	some s in lib.statements(p.body)
 	s.Effect == "Deny"
-	is_string(s.Resource)
-	repository_arn_matches(s.Resource, o.repository.name)
-	account_root(s, s.Resource)
+	repository_scoped(s)
+	[partition, account] := account_root(s)
+	[partition, account] == o.account
 	{a | some a in lib.lower_all(s.Action)} == write_actions
 	not s.NotAction
-	s.Condition == {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s", [partition_of(s.Resource), account_of(s.Resource), o.role])}}
+	s.Condition == {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s", [partition, account, o.role])}}
 }
 
 denies_image_deletion(p) if {
 	o := own(p)
 	some s in lib.statements(p.body)
 	s.Effect == "Deny"
-	is_string(s.Resource)
-	repository_arn_matches(s.Resource, o.repository.name)
-	account_root(s, s.Resource)
+	repository_scoped(s)
+	account_root(s) == o.account
 	"ecr:batchdeleteimage" in lib.lower_all(s.Action)
 	not s.NotAction
 	not s.Condition

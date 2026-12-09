@@ -15,7 +15,7 @@ usecases := object.get(di, "replica_usecases", null)
 tags := object.get(di, "replica_tags", null)
 
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
-managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1}
+managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1, "ops-notification": 2}
 
 # 検証の role に文を置かない usecase。文は専用の role に在る（決定25。plan.deployment_identity_integration_config_role が見る）。
 dedicated := {"account-baseline"}
@@ -193,6 +193,11 @@ trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, acco
 
 sns_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
 
+# schedule の ARN は `schedule/<group の名前>/<schedule の名前>`。常駐の名前の group の中と、どの group の中でも常駐の名前の schedule を守る。
+schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [partition, account, t, project]) | some t in ["schedule-group/", "schedule/", "schedule/*/"]]
+
+chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
+
 everything_denied_on(required) if {
 	some s in denials
 	unconditioned(s)
@@ -202,7 +207,10 @@ everything_denied_on(required) if {
 
 deny contains msg if {
 	is_string(project)
-	some kind, required in {"S3": s3_resident, "IAM": iam_resident, "Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": sns_resident}
+	some kind, required in {
+		"S3": s3_resident, "IAM": iam_resident, "Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident,
+		"topic": sns_resident, "schedule": schedule_resident, "Slack の channel の構成": chat_resident,
+	}
 	not everything_denied_on(required)
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
@@ -377,6 +385,8 @@ resident_kinds := {
 	"cloudtrail": ["trail/%s-"],
 	"ecr": ["repository/%s-"],
 	"sns": ["%s-"],
+	"scheduler": ["schedule-group/%s-", "schedule/%s-"],
+	"chatbot": ["chat-configuration/slack-channel/%s-"],
 }
 
 # 資源の ARN が ID で、常駐を名前で読めない service。Resource は型の全体だけを受け、文は tag の対で限る。
@@ -406,6 +416,18 @@ reaches_resident(r) if {
 	lib.iam_match(f[2], service)
 	some form in forms
 	may_start_with(concat(":", array.slice(f, 5, count(f))), sprintf(form, [project]))
+}
+
+# schedule の ARN は schedule/<group の名前>/<schedule の名前>。group が複製の名前でも、schedule の名前が常駐の名前に当たりうれば
+# 届く（常駐の Deny の schedule/*/<project>-* に当たる）。
+reaches_resident(r) if {
+	f := split(r, ":")
+	arn_shaped(f)
+	lib.iam_match(f[2], "scheduler")
+	parts := split(concat(":", array.slice(f, 5, count(f))), "/")
+	count(parts) >= 3
+	may_start_with(parts[0], "schedule")
+	may_start_with(concat("/", array.slice(parts, 2, count(parts))), sprintf("%s-", [project]))
 }
 
 # ARN の形でない Resource（"*" を除く）は、どこへ届くかを読めないので届くと読む。"*" は resource 型を持たない Action に
@@ -661,7 +683,7 @@ region := r if {
 	some r in state_regions
 }
 
-listed_usecases := {"state-backend", "audit-evidence", "account-baseline", "private-aws-access", "image-registry"}
+listed_usecases := {"state-backend", "audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification"}
 
 expected_known if {
 	is_string(project)
@@ -855,9 +877,93 @@ page_expected("image-registry", 0, prefix) := {
 	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], [roles], {}),
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-ecr", [partition, region, account, prefix, cfg.env]), key_arn], {}),
 	statement(["kms:ListGrants"], [key_arn], {}),
+	statement(["kms:RetireGrant"], [key_arn], {"StringEquals": {"kms:ViaService": sprintf("ecr.%s.amazonaws.com", [region])}}),
 } if {
 	repositories := sprintf("arn:%s:ecr:%s:%s:repository/%s*-%s/*", [partition, region, account, prefix, cfg.env])
 	roles := sprintf("arn:%s:iam::%s:role/%s*-%s-ecr-publish-*", [partition, account, prefix, cfg.env])
+}
+
+# ops-notification の複製の頁（決定23 の ops-notification の項。頁の割り方は policies.tf の ops_notification_integration_pages）。
+# usecase は、provider のリージョンと us-east-1 に資源を置く。
+ops_east := "us-east-1"
+
+# us-east-1 は aws の partition の region。ほかの partition の instance は、us-east-1 の文と Resource を持たない（repository-wide/ADR-0208 決定5）。
+ops_east_regions := [ops_east] if partition == "aws"
+
+ops_east_regions := [] if partition != "aws"
+
+ops_regions := array.concat([region], [r | some r in ops_east_regions; r != region])
+
+ops_list_regions := {"StringEquals": {"aws:RequestedRegion": ops_regions}}
+
+# provider のリージョンの ARN と、us-east-1 を持つ partition では us-east-1 の ARN。
+ops_arns(regional, east) := array.concat([regional], [east | some _ in ops_east_regions])
+
+page_expected("ops-notification", 0, prefix) := ({
+	statement(
+		["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"],
+		ops_arns(sprintf("arn:%s:sns:%s:%s:%s-notification", [partition, region, account, name]), sprintf("arn:%s:sns:%s:%s:%s-notification-us-east-1", [partition, ops_east, account, name])),
+		{},
+	),
+	statement(
+		["kms:CreateAlias", "kms:DeleteAlias"],
+		array.concat(
+			ops_arns(sprintf("arn:%s:kms:%s:%s:alias/%s-notification", [partition, region, account, name]), sprintf("arn:%s:kms:%s:%s:alias/%s-notification-us-east-1", [partition, ops_east, account, name])),
+			ops_arns(key_arn, east_key),
+		),
+		{},
+	),
+	statement(
+		["scheduler:CreateScheduleGroup", "scheduler:DeleteScheduleGroup", "scheduler:GetScheduleGroup", "scheduler:ListTagsForResource", "scheduler:TagResource"],
+		ops_arns(sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-heartbeat", [partition, region, account, name]), sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-us-east-1", [partition, ops_east, account, name])),
+		{},
+	),
+	statement(
+		["scheduler:CreateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"],
+		ops_arns(
+			sprintf("arn:%s:scheduler:%s:%s:schedule/%s-heartbeat/%s-heartbeat", [partition, region, account, name, name]),
+			sprintf("arn:%s:scheduler:%s:%s:schedule/%s-us-east-1/%s-us-east-1", [partition, ops_east, account, name, name]),
+		),
+		{},
+	),
+} | {statement([a], ["*"], ops_list_regions) | some a in ["sns:ListTopics", "sns:ListSubscriptions", "scheduler:ListScheduleGroups", "scheduler:ListSchedules"]}) | {s |
+	some _ in ops_east_regions
+	some s in [
+		statement(["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"], [east_key], {}),
+		statement(["kms:DescribeKey", "kms:ListResourceTags"], [east_key], {}),
+	]
+} if {
+	name := sprintf("%s*-%s-ops", [prefix, cfg.env])
+	east_key := sprintf("arn:%s:kms:%s:%s:key/*", [partition, ops_east, account])
+}
+
+# 検証の role が managed policy の付与を持つのは、3つ目の文の1組だけ: 付ける先は複製の channel role、付ける policy は複製の読み取りの
+# policy、role は全拒否の boundary を持つ。
+page_expected("ops-notification", 1, prefix) := {
+	statement(["iam:CreateRole", "iam:DeleteRole"], roles, bounded),
+	statement(["iam:DeleteRolePolicy", "iam:PutRolePolicy"], [roles[0]], bounded),
+	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], roles, {}),
+	statement(["iam:AttachRolePolicy", "iam:DetachRolePolicy"], [roles[1]], {"ArnLike": {"iam:PolicyARN": read_policy}, "StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
+	statement(["iam:CreatePolicy", "iam:DeletePolicy", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:TagPolicy"], [read_policy], {}),
+	statement(["iam:ListPolicies"], ["*"], {}),
+	statement(["iam:PassRole"], [roles[0]], {"StringEquals": {"iam:PassedToService": "scheduler.amazonaws.com"}}),
+	statement(["iam:PassRole"], [roles[1]], {"StringEquals": {"iam:PassedToService": "chatbot.amazonaws.com"}}),
+	statement(["iam:GetRole"], [sprintf("arn:%s:iam::%s:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot", [partition, account])], {}),
+	statement(["chatbot:CreateSlackChannelConfiguration"], ["*"], {
+		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): "ops-notification"},
+	}),
+	statement(
+		["chatbot:DeleteSlackChannelConfiguration", "chatbot:TagResource", "chatbot:UpdateSlackChannelConfiguration"],
+		[sprintf("arn:%s:chatbot::%s:chat-configuration/slack-channel/%s-chat", [partition, account, name])],
+		{},
+	),
+	statement(["chatbot:DescribeSlackChannelConfigurations"], ["*"], {}),
+} if {
+	name := sprintf("%s*-%s-ops", [prefix, cfg.env])
+	roles := [sprintf("arn:%s:iam::%s:role/%s-%s", [partition, account, name, n]) | some n in ["heartbeat", "chat"]]
+	read_policy := sprintf("arn:%s:iam::%s:policy/%s-chat-read", [partition, account, name])
+	bounded := {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
 }
 
 # inline policy の Allow は、usecase に依らない文と、inline に置く usecase の文とちょうど同じ。頁の文は頁ごとに比べる。全体の和で

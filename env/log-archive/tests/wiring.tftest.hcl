@@ -45,7 +45,7 @@ run "audit_evidence_writers" {
   command = plan
 
   assert {
-    condition = local.audit_evidence_writers == {
+    condition = { for k, v in local.audit_evidence_writers : k => v if k != "guardduty" } == {
       cloudtrail_organization_trail = {
         trail_name         = "tabp-organization"
         owner_account_id   = "222222222222"
@@ -56,6 +56,15 @@ run "audit_evidence_writers" {
       config_source_accounts = ["222222222222", "333333333333", "111111111111", "111111111111", "222222222222", "111111111111"]
     }
     error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）と、Config を配信する管理・security・log-archive・dev・stg・prd のアカウントになっていません。"
+  }
+
+  # detector の ID は値で持つので、リージョンの集合を使うリージョン（provider のリージョンと us-east-1。modules/default-regions の
+  # used_by_partition）と固定する（security の書き出しの集合）。
+  assert {
+    condition = local.audit_evidence_writers.guardduty.account_id == "333333333333" && sort(keys(local.audit_evidence_writers.guardduty.detectors)) == tolist([
+      "ap-northeast-1", "us-east-1",
+    ])
+    error_message = "audit-evidence の GuardDuty の書き手が、共有のアカウントの ID の一覧の security と、使うリージョン（ap-northeast-1 と us-east-1）の detector になっていません。"
   }
 
   # mock のアカウントの ID は env の間で重なるので、どの env を配信元にしたかは env の並びで固定する。
