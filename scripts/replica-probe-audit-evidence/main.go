@@ -1,6 +1,6 @@
 // Package main は、audit-evidence の検証の中身（probe）。検証の driver（scripts/replica-test）が fixture から作った複製に
 // 対して、audit-evidence に固有の確かめを段ごとに実行する。段の枠（引数・宣言・記録・公開の行・結果の書き込み）は
-// scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は make が持つ。
+// scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は検証の入口（scripts/replica-run）が持つ。
 //
 //	replica-probe-audit-evidence retention -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-audit-evidence delivery -decl <宣言> -run <複製の project> -work <作業> -region <region>
