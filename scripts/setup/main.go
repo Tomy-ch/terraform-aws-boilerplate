@@ -95,7 +95,7 @@
 // 入口（account-baseline の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
 // -usecase は usecases/account-baseline）:
 //
-//	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、既定のリージョンのそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
+//	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、使うリージョン（provider のリージョンと us-east-1）のそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
 //	account-baseline-security-contact 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（値は出さない）
 //
 // 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の

@@ -80,7 +80,7 @@ make setup-security-tooling-aggregator-check PROFILE=<security の profile>
 - provider の region に、aggregator `<project>-organization` がちょうど1つ在り、ほかの aggregator が無いこと
 - その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が、このアカウントの `<project>-security-sec-config-org` であること（ARN の全体を比べる）
 - source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す。英字と下線だけの1〜64文字の語と、リージョンの名前の形でない値は、出さずに印に替える
-- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
+- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き（リージョンは使うリージョンで、各 env の root の provider のリージョンと us-east-1。env によって違うか、root の provider のリージョンを読めなければ、aggregator を読まずに 2 で終わる）、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
 - アカウントごとの数にも、データの在る宣言のアカウントが現れること
 - 宣言の外のアカウントのデータが無いこと。sandbox のデータは、行として出すだけである（由来は、この確認では判定しない）
 
