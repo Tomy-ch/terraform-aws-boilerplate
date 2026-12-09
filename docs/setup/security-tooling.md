@@ -78,15 +78,16 @@ make setup-security-tooling-aggregator-check PROFILE=<security の profile>
 
 - 資格情報が ACTIVE の `<project>-security` のものでなければ、aggregator を読まずに止まる
 - provider の region に、aggregator `<project>-organization` がちょうど1つ在り、ほかの aggregator が無いこと
-- その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が `<project>-security-sec-config-org` であること
-- source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す
-- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは、`account-baseline` の宣言と、組織が共有するアカウントの ID の対応表から導く
-- 宣言の外のアカウントのデータが無いこと。sandbox のデータ（検証の一時の recorder の分）は、行として出すだけである
+- その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が、このアカウントの `<project>-security-sec-config-org` であること（ARN の全体を比べる）
+- source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す。英字の語とリージョンの名前の形でない値は、出さずに印に替える
+- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
+- アカウントごとの数にも、データの在る宣言のアカウントが現れること
+- 宣言の外のアカウントのデータが無いこと。sandbox のデータは、行として出すだけである（由来は、この確認では判定しない）
 
 どれかが違えば `❌` を出して NG で終わる。合否に数えないものを3つ出す。
 
 - source の種類（`ORGANIZATION`・`ACCOUNT`）ごとの、状態の行の数。行の粒度は AWS が決める
-- アカウント × リージョンの組のうち、resource が集まっている組の数。resource が0件のリージョンは AWS が行を返さないので、組が欠けていることは、集まっていないことの証明にならない
+- アカウント × リージョンの組のうち、resource の数が正の組の数。欠けた組は合否に使わない（resource が0件のリージョンを AWS がどう返すかは、確かめていない）
 - 宣言の外のリージョンのデータが在るアカウント
 
 見ないもの: role の信頼と inline policy の中身（Policy Test が plan で見る）、集まった構成の中身と鮮度、準拠の状態、リージョンごとの記録の状態（`account-baseline` の確かめが見る）。アカウントの ID は出さない。
