@@ -199,7 +199,7 @@ deny contains msg if {
 
 # 期待の partition とアカウントは、role の外の値（boundary の ARN）から取る。
 boundary_parts := parts[0] if {
-	parts := regex.find_all_string_submatch_n(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):policy/[A-Za-z0-9+=,.@_/-]+$`, known_string("role", "permissions_boundary"), 1)
+	parts := regex.find_all_string_submatch_n(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):policy/(?:[A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$`, known_string("role", "permissions_boundary"), 1)
 	count(parts) == 1
 }
 

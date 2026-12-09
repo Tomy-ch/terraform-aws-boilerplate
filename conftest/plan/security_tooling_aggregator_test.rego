@@ -308,7 +308,7 @@ test_violation_role_name_unknown if {
 }
 
 test_violation_boundary if {
-	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling", "arn:aws:iam::12345678901:policy/b", "arn:aws:iam::1234567890123:policy/b", "arn:aws:iam::123456789012:role/b", "arn:aws:iam::123456789012:policy/", "arn:aws:iam::123456789012:policy/ ", "arn:aws-:iam::123456789012:policy/b"] {
+	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling", "arn:aws:iam::12345678901:policy/b", "arn:aws:iam::1234567890123:policy/b", "arn:aws:iam::123456789012:role/b", "arn:aws:iam::123456789012:policy/", "arn:aws:iam::123456789012:policy/ ", "arn:aws-:iam::123456789012:policy/b", "arn:aws:iam::123456789012:policy/team/"] {
 		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
 	}
 	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
@@ -441,6 +441,19 @@ test_violation_undeclared_grant_on_mixed_case_role if {
 }
 
 # 信頼の Action は、1つの要素の配列でも、Sid を持つ文でもよい。
+# boundary の ARN は、path を持つ形と、ほかの partition の形も受ける。
+test_pass_boundary_with_path_and_partitions if {
+	count(msgs(replace(valid, 1, with_after(role, "permissions_boundary", "arn:aws:iam::123456789012:policy/team/tabp-security-ci-boundary-security-tooling")))) == 0
+	every part in ["aws-cn", "aws-us-gov"] {
+		arn := sprintf("arn:%s:iam::123456789012:role/tabp-security-sec-config-org", [part])
+		r := patch(role, [
+			{"op": "replace", "path": "/change/after/permissions_boundary", "value": sprintf("arn:%s:iam::123456789012:policy/b", [part])},
+			{"op": "replace", "path": "/change/after/arn", "value": arn},
+		])
+		count(msgs(replace(replace(valid, 0, with_source("role_arn", arn)), 1, r))) == 0
+	}
+}
+
 test_pass_trust_action_array_and_sid if {
 	count(msgs(replace(valid, 1, role_with([object.union(trust_statement, {"Action": ["sts:AssumeRole"]})])))) == 0
 	count(msgs(replace(valid, 1, role_with([object.union(trust_statement, {"Sid": "Config"})])))) == 0
