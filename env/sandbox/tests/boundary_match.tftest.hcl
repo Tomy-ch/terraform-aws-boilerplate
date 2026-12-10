@@ -1,5 +1,5 @@
-# root が組んだ permissions boundary の ARN が、送り側の deployment-identity が公開する
-# permissions_boundary_arns["ops-notification"] と一致することを、両方を同じテストで走らせて確かめる
+# root が名前の規則から組んだ ARN（ops-notification と image-registry の permissions boundary、image-registry の鍵の管理の
+# role、OIDC provider）が、送り側の deployment-identity の output と一致することを、両方を同じテストで走らせて確かめる
 # （ADR-0102 決定16 のただし書き）。deployment-identity の入力は identity root（env/sandbox/identity）と同じ project と env にする。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -60,5 +60,20 @@ run "receiver_matches_the_sender" {
   assert {
     condition     = output.ops_notification_permissions_boundary_arn == run.sender.permissions_boundary_arns["ops-notification"]
     error_message = "root が組んだ permissions boundary の ARN が、deployment-identity の permissions_boundary_arns[\"ops-notification\"] と一致しません。"
+  }
+
+  assert {
+    condition     = output.image_registry_permissions_boundary_arn == run.sender.permissions_boundary_arns["image-registry"]
+    error_message = "root が組んだ permissions boundary の ARN が、deployment-identity の permissions_boundary_arns[\"image-registry\"] と一致しません。"
+  }
+
+  assert {
+    condition     = output.image_registry_manager_role_arn == run.sender.apply_role_arn
+    error_message = "root が組んだ image-registry の鍵の管理の role の ARN が、deployment-identity の apply_role_arn と一致しません。"
+  }
+
+  assert {
+    condition     = output.github_oidc_provider_arn == run.sender.github_oidc_provider_arn
+    error_message = "root が組んだ OIDC provider の ARN が、deployment-identity の github_oidc_provider_arn と一致しません。"
   }
 }
