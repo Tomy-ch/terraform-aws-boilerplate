@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -133,7 +132,14 @@ func bootstrapFreeTree(base string, listDir func(string) ([]string, error), read
 		for _, b := range f.body.Blocks {
 			switch b.Type {
 			case "module":
-				if !isOrgBaseline(base, moduleSource(b)) {
+				target, outside := moduleTarget(moduleSource(b))
+				if outside {
+					problems = append(problems, fmt.Sprintf("%s: module %s の source が木の外を経る（%s）", f.name, strings.Join(b.Labels, " "), moduleSource(b)))
+
+					continue
+				}
+
+				if target != orgBaselineDir {
 					continue
 				}
 
@@ -166,24 +172,19 @@ func bootstrapFreeTree(base string, listDir func(string) ([]string, error), read
 	return verdict{ok: true}
 }
 
-// isOrgBaseline は、base の下の identity root から見た source が、base の下の orgBaselineDir を指すか。木の外へ出て
-// 戻る書き方も同じ場所として比べるため、絶対の path で比べる。
-func isOrgBaseline(base, source string) bool {
+// moduleTarget は、identity root から見た相対の source を、木の根からの path に解いたもの。相対でなければ空、木の外
+// へ出るなら outside。木の外を経る書き方は、根の名前や symlink で指す先が変わるので、同じ場所かを決めない。
+func moduleTarget(source string) (target string, outside bool) {
 	if !strings.HasPrefix(source, "./") && !strings.HasPrefix(source, "../") {
-		return false
+		return "", false
 	}
 
-	got, err := filepath.Abs(filepath.Join(base, identityDir, filepath.FromSlash(source)))
-	if err != nil {
-		return false
+	target = path.Clean(path.Join(identityDir, source))
+	if target == ".." || strings.HasPrefix(target, "../") {
+		return "", true
 	}
 
-	want, err := filepath.Abs(filepath.Join(base, orgBaselineDir))
-	if err != nil {
-		return false
-	}
-
-	return got == want
+	return target, false
 }
 
 // moduleSource は、module の block の source の文字列。直書きでなければ空。

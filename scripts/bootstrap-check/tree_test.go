@@ -160,6 +160,13 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			},
 			want: verdict{reason: "env/admin/identity/z.tf: local r が2か所で定義されている"},
 		},
+		"木の外を経る source の module が在れば、数えずに NG": {
+			files: map[string]string{
+				identityDir + "/main.tf":  cleanMain,
+				identityDir + "/extra.tf": "module \"ob2\" {\n\tsource = \"../../../../checkout/usecases/organization-baseline\"\n}\n",
+			},
+			want: verdict{reason: "env/admin/identity/extra.tf: module ob2 の source が木の外を経る（../../../../checkout/usecases/organization-baseline）"},
+		},
 		"local が互いを参照しても、たどり終えて判定する": {
 			files: tree(cleanMain, "locals {\n\ta = local.b\n\tb = local.a\n}\n\nprovider \"aws\" {\n\tregion = local.a\n}\n"),
 			want:  verdict{ok: true},
@@ -414,36 +421,32 @@ func Test_moduleRefs(t *testing.T) {
 	})
 }
 
-func Test_isOrgBaseline(t *testing.T) {
+func Test_moduleTarget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("木の外へ出て、同じ名前の根から戻る書き方も同じ場所として比べる", func(t *testing.T) {
-		t.Parallel()
-
-		base := filepath.Join(t.TempDir(), "checkout")
-
-		assert.True(t, isOrgBaseline(base, "../../../../checkout/usecases/organization-baseline"))
-		assert.False(t, isOrgBaseline(base, "../../../../other/usecases/organization-baseline"))
-	})
-
 	cases := map[string]struct {
-		source string
-		want   bool
+		source  string
+		target  string
+		outside bool
 	}{
-		"identity root から3段の相対は指す":       {"../../../usecases/organization-baseline", true},
-		"途中に ./ を挟んだ別の書き方も指す":            {"../../../usecases/./organization-baseline", true},
-		"2段の相対は usecases の外を指すので指さない":    {"../../usecases/organization-baseline", false},
-		"別のユースケースは指さない":                  {"../../../usecases/state-backend", false},
-		"相対でない source（registry の形）は指さない": {"usecases/organization-baseline", false},
-		"./ で始まる別の書き方も、解いた先で比べる":         {"./../../../usecases/organization-baseline", true},
-		"空は指さない": {"", false},
+		"identity root から3段の相対は usecases の下を指す": {"../../../usecases/organization-baseline", "usecases/organization-baseline", false},
+		"途中に ./ を挟んだ別の書き方も同じ先に解く":               {"../../../usecases/./organization-baseline", "usecases/organization-baseline", false},
+		"./ で始まる書き方も解く":                         {"./../../../usecases/organization-baseline", "usecases/organization-baseline", false},
+		"2段の相対は env の下を指す":                      {"../../usecases/organization-baseline", "env/usecases/organization-baseline", false},
+		"木の外へ出る書き方は outside":                    {"../../../../checkout/usecases/organization-baseline", "", true},
+		"木の根のちょうど1つ上も outside":                  {"../../../..", "", true},
+		"相対でない source（registry の形）は空":           {"usecases/organization-baseline", "", false},
+		"空は空": {"", "", false},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tc.want, isOrgBaseline(".", tc.source))
+			target, outside := moduleTarget(tc.source)
+
+			assert.Equal(t, tc.target, target)
+			assert.Equal(t, tc.outside, outside)
 		})
 	}
 }
