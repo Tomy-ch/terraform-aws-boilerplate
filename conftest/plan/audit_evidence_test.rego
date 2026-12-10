@@ -1613,3 +1613,13 @@ test_pass_shared_ignores_same_basename_other_path if {
 	]
 	count(shared_msgs(files)) == 0
 }
+
+# 共有の一覧を使う root でも、optional_roots に無ければ読み手を必ず置く（fixed の root だけに限らない）。
+test_required_shared_root_pair if {
+	ids := json.marshal({"security": "222222222222"})
+	files := shared_plan(valid, ids)
+	count(p.deny) == 0 with input as files with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+	d := object.union(reader_decl, {"optional_roots": ["p"]})
+	some m in p.deny with input as files with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+	contains(m, "読み手を必ず置く root")
+}
