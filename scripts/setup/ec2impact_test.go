@@ -513,7 +513,7 @@ func Test_requireEc2ImpactAccount(t *testing.T) {
 		name, err := check(t, f, o, &out)
 		assert.NoError(t, err)
 		assert.Equal(t, "tabp-security", name)
-		assert.Equal(t, "# 読む先: アカウント tabp-security の、使えるすべてのリージョン（一覧は region ap-northeast-1 で読む）\n", out.String())
+		assert.Equal(t, "# 読む先: アカウント tabp-security の、使えるリージョンのうち使うリージョン（一覧は region ap-northeast-1 で読む）\n", out.String())
 		assert.Equal(t, []string{at(testRegion, ec2OrgArgs), at(testRegion, ec2CallerArgs), at(testRegion, ec2AccountArgs)}, f.calls)
 	})
 
@@ -1465,7 +1465,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 func Test_checkEc2Impact(t *testing.T) {
 	t.Parallel()
 
-	head := "# 読む先: アカウント tabp-security の、使えるすべてのリージョン（一覧は region ap-northeast-1 で読む）\n" +
+	head := "# 読む先: アカウント tabp-security の、使えるリージョンのうち使うリージョン（一覧は region ap-northeast-1 で読む）\n" +
 		"# env security のアカウントで、ec2-defaults を付けると変わって困る resource（3.15 手順3）\n" +
 		"✅ 資格情報のアカウントが、組織の tabp-security と同じ ID である\n"
 
@@ -1493,6 +1493,33 @@ func Test_checkEc2Impact(t *testing.T) {
 		assert.Len(t, f.calls, 4+2*6)
 		assert.NotContains(t, out, "111111111111")
 		assert.NotContains(t, out, "222222222222")
+	})
+
+	// 使うリージョンの外は SCP が人の profile の要求を拒むので、読まずに名指す。
+	t.Run("使うリージョンの外の使えるリージョンは読まずに名指し、使うリージョンだけを読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2ImpactWorld(t, testRegion, "eu-west-1", ec2OtherRegion)
+		out, err := runEc2Impact(t, f, ec2PoliciesTF, true)
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ 使えるリージョンを読んだ（3: ap-northeast-1・eu-west-1・us-east-1）\n"+
+			"# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。"+ec2SkippedResources+"\n")
+
+		for _, c := range f.calls {
+			assert.NotContains(t, c, "eu-west-1", c)
+		}
+
+		assert.Len(t, f.calls, 4+2*6)
+	})
+
+	t.Run("使えるリージョンに使うリージョンが1つも無ければ errNG で、リージョンの設定を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2ImpactWorld(t, "eu-west-1")
+		out, err := runEc2Impact(t, f, ec2PoliciesTF, true)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 使えるリージョンのうち、読む使うリージョン（ap-northeast-1 と us-east-1）が1つも無い")
+		assert.Len(t, f.calls, 4)
 	})
 
 	t.Run("付けると変わるものが在れば errNG で、ID を伏せる", func(t *testing.T) {
@@ -1724,5 +1751,54 @@ func Test_ec2Atois(t *testing.T) {
 	t.Run("空なら空", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, ec2Atois(nil))
+	})
+}
+
+func Test_splitEc2Regions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("-region と us-east-1 を読み、ほかを読まないに分け、どちらも整列を保つ", func(t *testing.T) {
+		t.Parallel()
+
+		read, skipped := splitEc2Regions("ap-northeast-1", []string{"ap-northeast-1", "ap-northeast-2", "eu-west-1", "us-east-1", "us-west-2"})
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, read)
+		assert.Equal(t, []string{"ap-northeast-2", "eu-west-1", "us-west-2"}, skipped)
+	})
+
+	t.Run("使えるリージョンに使うリージョンが無ければ、読むものは空", func(t *testing.T) {
+		t.Parallel()
+
+		read, skipped := splitEc2Regions("ap-northeast-1", []string{"eu-west-1"})
+		assert.Empty(t, read)
+		assert.Equal(t, []string{"eu-west-1"}, skipped)
+	})
+
+	t.Run("-region が us-east-1 でも、同じリージョンを2回読まない", func(t *testing.T) {
+		t.Parallel()
+
+		read, _ := splitEc2Regions("us-east-1", []string{"ap-northeast-1", "us-east-1"})
+		assert.Equal(t, []string{"us-east-1"}, read)
+	})
+}
+
+func Test_printEc2Skipped(t *testing.T) {
+	t.Parallel()
+
+	t.Run("読まないリージョンを数と名前で出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		printEc2Skipped(&out, []string{"eu-west-1", "us-west-2"}, "代わりに見るもの")
+		assert.Equal(t, "# 読まないリージョン（2: eu-west-1・us-west-2）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。代わりに見るもの\n", out.String())
+	})
+
+	t.Run("読まないリージョンが無ければ何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		printEc2Skipped(&out, nil, "代わりに見るもの")
+		assert.Empty(t, out.String())
 	})
 }

@@ -142,11 +142,11 @@ setup-organization-baseline-ec2-report-check:
 setup-organization-baseline-ec2-report-cancel:
 	$(call SETUP_RUN,ec2-report-cancel,$(if $(filter 1,$(IDS)),-ids))
 
-.PHONY: setup-organization-baseline-ec2-impact ## 3.15 手順3: ec2-defaults を付けると変わって困る resource を、メンバーアカウントの使えるすべてのリージョンで読む（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>、ID を伏せずに出すなら IDS=1）
+.PHONY: setup-organization-baseline-ec2-impact ## 3.15 手順3: ec2-defaults を付けると変わって困る resource を、メンバーアカウントの使えるリージョンのうち使うリージョンで読む（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>、ID を伏せずに出すなら IDS=1）
 setup-organization-baseline-ec2-impact:
 	$(call SETUP_RUN,ec2-impact,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -org-profile "$$SETUP_ORG_PROFILE"$(if $(filter 1,$(IDS)), -ids))
 
-.PHONY: setup-organization-baseline-ec2-defaults-check ## 3.15 手順5: ec2-defaults を付けた後に、課した値と管理主体を、メンバーアカウントの使えるすべてのリージョンで確かめる（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>）
+.PHONY: setup-organization-baseline-ec2-defaults-check ## 3.15 手順5: ec2-defaults を付けた後に、課した値と管理主体を、メンバーアカウントの使えるリージョンのうち使うリージョンで確かめる（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>）
 setup-organization-baseline-ec2-defaults-check:
 	$(call SETUP_RUN,ec2-defaults-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -org-profile "$$SETUP_ORG_PROFILE")
 

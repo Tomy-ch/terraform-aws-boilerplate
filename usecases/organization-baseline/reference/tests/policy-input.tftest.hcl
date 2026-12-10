@@ -100,7 +100,7 @@ override_resource {
   values          = { id = "333333333333" }
 }
 
-# deny-unused-regions の例外が、env ごとのアカウントの ID で CI の role を名指す（PLAN-ORG-15）。
+# deny-enable-region の DenyUnusedRegions の例外が、env ごとのアカウントの ID で CI の role を名指す（PLAN-ORG-15）。
 override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
   override_during = plan
@@ -251,12 +251,6 @@ override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_policy.this["inspector-scans"]
   override_during = plan
   values          = { id = "p-inspectorscans" }
-}
-
-override_resource {
-  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["deny-unused-regions"]
-  override_during = plan
-  values          = { id = "p-denyunusedregions" }
 }
 
 run "policy_input" {
