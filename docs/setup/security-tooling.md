@@ -101,7 +101,11 @@ GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリー�
 - `deny-detection-stop` を Security の OU へ広げる変更（GuardDuty と Security Hub を止める操作を拒む。security-tooling/ADR-0201）
 - 使うリージョンの外への要求の拒否を Security の OU へ広げる変更（そのリージョンの読み取りから拒む。organization-baseline/ADR-0101 決定12）
 
-この2つが入った後は、この節の2つの入口（読み取りの入口を含む）は、使うリージョンの外で SCP に拒まれて止まる。
+この2つが入った後に、この節の入口が止まるのは次のとおりである。
+
+- 止める入口（`retired-regions-disable`）の detector の削除と Security Hub の無効化は、`deny-detection-stop` が拒む
+- 読み取り（`retired-regions-check` と、止める入口の読み直し）は、使うリージョンの外への要求の拒否が、break-glass の role のほかの profile に拒む
+- v1.0.0 までは、security の break-glass の role はその例外なので（organization-baseline/ADR-0101 決定9 の但し書き）、この role の profile なら読み取りは通る <!-- v1.0.0 で削除: #141 -->
 
 break-glass の role を使うので、使った日と目的を記録する。
 

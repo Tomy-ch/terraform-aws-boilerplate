@@ -1521,17 +1521,20 @@ unused_regions_exceptions(s) if {
 	count(ci) == 12
 	count({x[0] | some x in parts}) == 1
 
-	# v1.0.0 までは、メンバーの env の break-glass の role の6つも例外にする（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
-	unused_break_glass_exceptions(values) # v1.0.0 で削除: #141
-	count(values) == 18 # v1.0.0 で削除: #141
+	# CI の role の形でない例外は、宣言の追加の例外とちょうど同じ集合で、件数も同じ。
+	{v | some v in values; not regex.match(unused_exception_pattern, v)} == unused_extra_exceptions
+	count(values) == 12 + count(unused_extra_exceptions)
 }
 
-# 例外の break-glass の role は、メンバーの env ごとに、宣言のアカウントの ID と、plan の break-glass の role の path と名前で組む。 v1.0.0 で削除: #141
-unused_break_glass_exceptions(values) if { # v1.0.0 で削除: #141
+# CI の role のほかの例外。v1.0.0 で但し書きの行を消すと空に戻り、例外は CI の role の 12 だけになる。
+default unused_extra_exceptions := set()
+
+# v1.0.0 までは、メンバーの env の break-glass の role の6つ（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
+# env ごとの宣言のアカウントの ID と、plan の break-glass の role の path と名前で組む。 v1.0.0 で削除: #141
+unused_extra_exceptions := want if { # v1.0.0 で削除: #141
 	role := after(object.get(break_glass, "role", "")) # v1.0.0 で削除: #141
 	want := {sprintf("arn:aws:iam::%s:role%s%s", [declared_account_id(env), role.path, role.name]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]} # v1.0.0 で削除: #141
 	count(want) == 6 # v1.0.0 で削除: #141
-	{v | some v in values; not regex.match(unused_exception_pattern, v)} == want # v1.0.0 で削除: #141
 } # v1.0.0 で削除: #141
 
 declared_account_id(env) := after(accounts[env].address).id

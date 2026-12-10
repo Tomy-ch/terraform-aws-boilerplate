@@ -92,6 +92,9 @@ unused_ci_exceptions := [sprintf("arn:aws:iam::%s:role/tabp-%s-ci-%s", [unused_a
 	some suffix in ["plan", "apply"]
 ]
 
+# CI の role のほかの例外。v1.0.0 で但し書きの行を消すと空に戻る。
+default unused_break_glass_exceptions := []
+
 # メンバーの env の break-glass の role（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
 unused_break_glass_exceptions := [sprintf("arn:aws:iam::%s:role/break-glass/tabp-break-glass", [unused_account_ids[env]]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]] # v1.0.0 で削除: #141
 
@@ -569,11 +572,11 @@ test_violation_unused_regions_shape if {
 
 test_violation_unused_regions_exceptions if {
 	cases := {
-		"1つ欠ける": array.slice(unused_exceptions, 1, 12),
-		"同じ role の重複で12": array.concat(array.slice(unused_exceptions, 1, 12), [unused_exceptions[1]]),
-		"project が2つ": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/other-security-ci-plan"]),
-		"identity の role": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/tabp-security-ci-apply-identity"]),
-		"アカウントが *": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-plan"]),
+		"1つ欠ける": array.concat(array.slice(unused_ci_exceptions, 1, 12), unused_break_glass_exceptions),
+		"同じ role の重複で12": array.concat(array.concat(array.slice(unused_ci_exceptions, 1, 12), [unused_ci_exceptions[1]]), unused_break_glass_exceptions),
+		"project が2つ": array.concat(array.concat(array.slice(unused_ci_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/other-security-ci-plan"]), unused_break_glass_exceptions),
+		"identity の role": array.concat(array.concat(array.slice(unused_ci_exceptions, 1, 12), ["arn:aws:iam::123456789012:role/tabp-security-ci-apply-identity"]), unused_break_glass_exceptions),
+		"アカウントが *": array.concat(array.concat(array.slice(unused_ci_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-plan"]), unused_break_glass_exceptions),
 	}
 	every _, v in cases {
 		fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as pp(decl)
