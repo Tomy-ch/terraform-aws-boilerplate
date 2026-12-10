@@ -48,18 +48,24 @@ run "forwards_image_registry_outputs" {
   override_module {
     target = module.image_registry
     outputs = {
-      repositories        = { app = { arn = "arn:aws:ecr:ap-northeast-1:999999999999:repository/forwarded", url = "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/forwarded" } }
-      publisher_role_arns = { app = "arn:aws:iam::999999999999:role/forwarded" }
+      repositories = {
+        app   = { arn = "arn:aws:ecr:ap-northeast-1:999999999999:repository/forwarded", url = "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/forwarded" }
+        other = { arn = "arn:aws:ecr:ap-northeast-1:999999999999:repository/other", url = "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/other" }
+      }
+      publisher_role_arns = { app = "arn:aws:iam::999999999999:role/forwarded", other = "arn:aws:iam::999999999999:role/other" }
     }
   }
 
   assert {
-    condition     = output.image_registry_repositories["app"].arn == "arn:aws:ecr:ap-northeast-1:999999999999:repository/forwarded" && output.image_registry_repositories["app"].url == "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/forwarded"
+    condition = jsonencode(output.image_registry_repositories) == jsonencode({
+      app   = { arn = "arn:aws:ecr:ap-northeast-1:999999999999:repository/forwarded", url = "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/forwarded" }
+      other = { arn = "arn:aws:ecr:ap-northeast-1:999999999999:repository/other", url = "999999999999.dkr.ecr.ap-northeast-1.amazonaws.com/other" }
+    })
     error_message = "image_registry_repositories が module の repositories をそのまま渡していません。"
   }
 
   assert {
-    condition     = output.image_registry_publisher_role_arns == { app = "arn:aws:iam::999999999999:role/forwarded" }
+    condition     = jsonencode(output.image_registry_publisher_role_arns) == jsonencode({ app = "arn:aws:iam::999999999999:role/forwarded", other = "arn:aws:iam::999999999999:role/other" })
     error_message = "image_registry_publisher_role_arns が module の publisher_role_arns をそのまま渡していません。"
   }
 }
