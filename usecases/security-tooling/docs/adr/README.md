@@ -17,6 +17,7 @@
 | [0101](0101-organization-trail.md) | 組織の trail を、管理イベントの読み書きを全リージョンで記録し、audit-evidence と CloudWatch Logs へ送る形で置く | Accepted |
 | [0102](0102-break-glass-and-root-usage-alarms.md) | break-glass・root・`sts:AssumeRoot` の使用を、組織の trail の Log Group の metric filter と alarm で通知する | Accepted |
 | [0103](0103-guardduty-finding-notification.md) | GuardDuty の finding を、provider の region の1リージョンで、`ops-notification` の Topic へ送る | Accepted |
+| [0104](0104-guardduty-finding-export.md) | GuardDuty の finding を、使うリージョンの委任管理者の detector から、log-archive の保管庫へ書き出す | Accepted |
 
 ### 02 検知を止める操作の拒否
 
