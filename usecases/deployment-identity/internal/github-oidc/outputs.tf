@@ -22,7 +22,8 @@ output "governance_read_policy" {
 
 output "oidc_provider_arn" {
   description = "GitHub Actions の OIDC provider の ARN。"
-  value       = aws_iam_openid_connect_provider.github.arn
+  # computed の arn を読まず、issuer の URL から組む。env が名前の規則から組む値と plan で照らせる（ADR-0102 決定16）。
+  value = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/${trimprefix(aws_iam_openid_connect_provider.github.url, "https://")}"
 }
 
 output "permissions_boundary_arns" {
