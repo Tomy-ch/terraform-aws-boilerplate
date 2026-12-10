@@ -167,6 +167,13 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			},
 			want: verdict{reason: "env/admin/identity/extra.tf: module ob2 の source が木の外を経る（../../../../checkout/usecases/organization-baseline）"},
 		},
+		"木の外を経る source は、organization-baseline でない module でも NG": {
+			files: map[string]string{
+				identityDir + "/main.tf":  cleanMain,
+				identityDir + "/other.tf": "module \"x\" {\n\tsource = \"../../../../vendor/usecases/state-backend\"\n}\n",
+			},
+			want: verdict{reason: "env/admin/identity/other.tf: module x の source が木の外を経る（../../../../vendor/usecases/state-backend）"},
+		},
 		"local が互いを参照しても、たどり終えて判定する": {
 			files: tree(cleanMain, "locals {\n\ta = local.b\n\tb = local.a\n}\n\nprovider \"aws\" {\n\tregion = local.a\n}\n"),
 			want:  verdict{ok: true},
