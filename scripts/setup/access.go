@@ -392,10 +392,9 @@ func checkMemberAccounts(o options, c *client, w io.Writer, org organization) er
 		}
 	}
 
-	if idsErr == nil {
-		for _, env := range extraEnvs(ids, org.members) {
-			r.ng("共有の parameter が、対応表に無い env を持たない（" + env + " が在る）")
-		}
+	// parameter の key は人の書いた値でありうるので、対応表に無い env の名前は出さず、数だけを出す。
+	if extra := extraEnvs(ids, org.members); idsErr == nil {
+		r.check(len(extra) == 0, fmt.Sprintf("共有の parameter が、対応表に無い env を持たない（%d 個在る）", len(extra)))
 	}
 
 	return r.result()

@@ -226,6 +226,7 @@ func Test_decodeAccountIDs(t *testing.T) {
 		"同じ key が2回現れる":    `{"sandbox":"` + auditAdmin + `","sandbox":"` + auditLA + `"}`,
 		"object の後ろに余りが在る": `{"sandbox":"` + auditLA + `"} {}`,
 		"値が文字列でない":         `{"sandbox":1}`,
+		"値が null":          `{"sandbox":null}`,
 		"値が object":        `{"sandbox":{}}`,
 		"object でない":       `["` + auditLA + `"]`,
 		"null":             `null`,

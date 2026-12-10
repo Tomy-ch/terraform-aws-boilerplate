@@ -703,6 +703,7 @@ func Test_checkMemberAccounts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ 共有の parameter の security が tabp-security を指す\n")
 		assert.Contains(t, out, "✅ 共有の parameter の log-archive が tabp-log-archive を指す\n")
+		assert.Contains(t, out, "✅ 共有の parameter が、対応表に無い env を持たない（0 個在る）\n")
 		assert.NotRegexp(t, `[0-9]{12}`, out)
 		assert.Contains(t, f.joined(), accountIDsParam)
 	})
@@ -712,9 +713,21 @@ func Test_checkMemberAccounts(t *testing.T) {
 	}{
 		"別のアカウントを指す env":    {`{"security":"333333333333","log-archive":"333333333333"}`, "❌ 共有の parameter の security が tabp-security を指す（別のアカウントを指す）\n"},
 		"parameter に無い env": {`{"security":"222222222222"}`, "❌ 共有の parameter の log-archive が tabp-log-archive を指す（parameter に無い）\n"},
-		"対応表に無い env":        {`{"security":"222222222222","log-archive":"333333333333","dev":"444444444444"}`, "❌ 共有の parameter が、対応表に無い env を持たない（dev が在る）\n"},
-		"管理アカウントの env":      {`{"security":"222222222222","log-archive":"333333333333","admin":"111111111111"}`, "❌ 共有の parameter が、対応表に無い env を持たない（admin が在る）\n"},
+		"対応表に無い env":        {`{"security":"222222222222","log-archive":"333333333333","dev":"444444444444"}`, "❌ 共有の parameter が、対応表に無い env を持たない（1 個在る）\n"},
+		"管理アカウントの env":      {`{"security":"222222222222","log-archive":"333333333333","admin":"111111111111"}`, "❌ 共有の parameter が、対応表に無い env を持たない（1 個在る）\n"},
 	}
+
+	t.Run("対応表に無い env の名前は出さず、数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","internal-token":"444444444444","dev":"444444444444"}`)
+		out, err := check(t, f, testOptions(), testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 共有の parameter が、対応表に無い env を持たない（2 個在る）\n")
+		assert.NotContains(t, out, "internal-token")
+		assert.NotContains(t, out, "dev")
+	})
 
 	for name, tc := range mismatched {
 		t.Run(name+"なら、その行を ❌ にし、ID を出さずに NG", func(t *testing.T) {

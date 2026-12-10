@@ -104,8 +104,13 @@ func decodeAccountIDs(value string) (map[string]string, bool) {
 			return nil, false
 		}
 
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil || len(raw) == 0 || raw[0] != '"' {
+			return nil, false
+		}
+
 		var id string
-		if err := dec.Decode(&id); err != nil {
+		if err := json.Unmarshal(raw, &id); err != nil {
 			return nil, false
 		}
 
