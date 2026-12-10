@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // leaseFile は、handoff の連鎖を 1 段で止めるリース。環境変数ではなく作業ツリーのファイルにするのは、

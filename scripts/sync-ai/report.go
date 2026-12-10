@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // change は、起動の前後で変わったファイル 1 件。kind は A（足された）・M（変わった）・D（消えた）。

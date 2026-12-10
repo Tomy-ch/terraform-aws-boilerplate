@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (

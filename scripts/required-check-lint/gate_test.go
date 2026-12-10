@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/sandboxfixture"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/gomodules"
+	"terraform-aws-boilerplate/scripts/lib/harden"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"terraform-aws-boilerplate/scripts/lib/sandboxfixture"
 )
 
 func parsed(t *testing.T, file, src string) wfDoc {

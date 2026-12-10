@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/fakeexec"
+	"terraform-aws-boilerplate/scripts/lib/fakeexec"
+
 	"github.com/stretchr/testify/require"
 )
 

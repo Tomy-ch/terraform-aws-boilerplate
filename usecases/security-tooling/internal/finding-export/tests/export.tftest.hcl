@@ -43,6 +43,14 @@ run "destinations" {
     condition     = output.regions == toset(["ap-northeast-1", "us-east-1"])
     error_message = "出力 regions が、書き出し先を置いたリージョンの集合になっていません。"
   }
+
+  assert {
+    condition = jsonencode(output.destinations) == jsonencode({
+      "ap-northeast-1" = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+      "us-east-1"      = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+    })
+    error_message = "出力 destinations が、リージョンごとの保管庫の ARN と鍵の ARN になっていません。"
+  }
 }
 
 run "empty_regions" {

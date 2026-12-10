@@ -18,15 +18,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
+	"terraform-aws-boilerplate/scripts/lib/misetoml"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tflock"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // miseFixture は実際の mise.toml の形を最小で再現する。`[settings]` と `[env]` を混ぜてあるのは、

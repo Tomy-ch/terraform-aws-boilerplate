@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdfence"
+	"terraform-aws-boilerplate/scripts/lib/mdfence"
 )
 
 func TestFor(t *testing.T) {
