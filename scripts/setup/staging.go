@@ -995,8 +995,13 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return nothing
 	}
 
+	home, err := envProviderRegion(o, orgRootEnv)
+	if err != nil {
+		return err
+	}
+
 	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行をすべて出すので読む。
-	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, nothing != nil)
+	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, home, nothing != nil)
 	if err != nil {
 		return err
 	}
@@ -1043,10 +1048,10 @@ func (s sandboxSession) require(profile, role string) error {
 }
 
 // readSandboxSession は、sts get-caller-identity、account get-account-information、組織の管理アカウントの ID と、それが共有する
-// メンバーアカウントの ID の parameter を読む。アカウントの名前は組織をまたいで一意でないので、ID で照らす。sts の失敗は err
+// メンバーアカウントの ID の parameter（管理アカウントの identity root のリージョン home に在る）を読む。アカウントの名前は組織をまたいで一意でないので、ID で照らす。sts の失敗は err
 // で、アカウントの情報と ID の失敗は accountErr と idErr で返す。anyRole が false なら、role が違うと分かった時点で、ほかを
 // 読まずに返す（account・id は false）。
-func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxSession, error) {
+func readSandboxSession(c *client, project, role, home string, anyRole bool) (sandboxSession, error) {
 	s := sandboxSession{want: accountName(project, stagingEnv)}
 
 	var caller struct {
@@ -1076,14 +1081,14 @@ func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxS
 		s.account = account.Name == s.want && account.State == "ACTIVE"
 	}
 
-	s.id, s.idErr = sandboxIDMatches(c, project, caller.Account, caller.Arn)
+	s.id, s.idErr = sandboxIDMatches(c, home, project, caller.Account, caller.Arn)
 
 	return s, nil
 }
 
-// sandboxIDMatches は、資格情報のアカウント account が、組織の管理アカウントが共有する parameter の sandbox の ID であるか。
-// parameter の ARN の partition は資格情報の ARN から取る。parameter に sandbox が無ければ、読めない応答として扱う。
-func sandboxIDMatches(c *client, project, account, arn string) (bool, error) {
+// sandboxIDMatches は、資格情報のアカウント account が、組織の管理アカウントがリージョン home で共有する parameter の sandbox の
+// ID であるか。parameter の ARN の partition は資格情報の ARN から取る。parameter に sandbox が無ければ、読めない応答として扱う。
+func sandboxIDMatches(c *client, home, project, account, arn string) (bool, error) {
 	m := callerARN.FindStringSubmatch(arn)
 	if m == nil || !accountID.MatchString(account) || m[2] != account {
 		return false, xerrors.Wrap(errAWSResponse, "sts get-caller-identity: アカウント ID か ARN を読めません")
@@ -1094,7 +1099,7 @@ func sandboxIDMatches(c *client, project, account, arn string) (bool, error) {
 		return false, err
 	}
 
-	ids, err := readAccountIDsParameter(c, m[1], project, org.management)
+	ids, err := readAccountIDsParameter(c, home, m[1], project, org.management)
 	if err != nil {
 		return false, err
 	}

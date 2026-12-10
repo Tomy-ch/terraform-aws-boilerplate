@@ -144,7 +144,7 @@ func Test_readAccountIDsParameter(t *testing.T) {
 	run := func(t *testing.T, responses map[string]awsResult) (map[string]string, error) {
 		t.Helper()
 
-		return readAccountIDsParameter(testClient(newFakeAWS(t, responses)), "aws", testProject, auditAdmin)
+		return readAccountIDsParameter(testClient(newFakeAWS(t, responses)), testRegion, "aws", testProject, auditAdmin)
 	}
 
 	t.Run("共有の parameter の対応表を、admin を足さずにそのまま返す", func(t *testing.T) {
@@ -170,11 +170,26 @@ func Test_readAccountIDsParameter(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 	})
 
+	t.Run("parameter は渡した region で、その region の ARN を名指して読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			strings.Replace(accountIDsParam, testRegion, "us-west-2", 1): accountIDsOf(t, `{"log-archive":"`+auditLA+`"}`),
+		})
+		_, err := readAccountIDsParameter(testClient(f), "us-west-2", "aws", testProject, auditAdmin)
+		require.NoError(t, err)
+		require.Len(t, f.calls, 1)
+		assert.Equal(t, []string{"--region", "us-west-2"}, f.calls[0][len(f.calls[0])-2:])
+	})
+
 	for name, value := range map[string]string{
-		"値が JSON でない": `not json`,
-		"値が null":     `null`,
-		"ID が12桁でない":  `{"log-archive":"2222"}`,
-		"env が空":      `{"":"` + auditLA + `"}`,
+		"値が JSON でない":   `not json`,
+		"値が null":       `null`,
+		"ID が12桁でない":    `{"log-archive":"2222"}`,
+		"env が空":        `{"":"` + auditLA + `"}`,
+		"同じ env が2回現れる": `{"log-archive":"` + auditAdmin + `","log-archive":"` + auditLA + `"}`,
+		"env が ARN の形":  `{"arn:aws:ssm:x:` + auditAdmin + `:parameter/p":"` + auditLA + `"}`,
+		"env が大文字を含む":   `{"Dev":"` + auditLA + `"}`,
 	} {
 		t.Run(name+"なら errAWSResponse で、値を文に載せない", func(t *testing.T) {
 			t.Parallel()
@@ -182,6 +197,44 @@ func Test_readAccountIDsParameter(t *testing.T) {
 			_, err := run(t, map[string]awsResult{accountIDsParam: accountIDsOf(t, value)})
 			require.ErrorIs(t, err, errAWSResponse)
 			assert.NotContains(t, err.Error(), auditLA)
+		})
+	}
+}
+
+func Test_decodeAccountIDs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("文字列の値の object を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, ok := decodeAccountIDs(`{"sandbox":"` + auditLA + `","dev":"` + auditAdmin + `"}`)
+		require.True(t, ok)
+		assert.Equal(t, map[string]string{"sandbox": auditLA, "dev": auditAdmin}, got)
+	})
+
+	t.Run("空の object は空の対応表", func(t *testing.T) {
+		t.Parallel()
+
+		got, ok := decodeAccountIDs(`{}`)
+		require.True(t, ok)
+		assert.Empty(t, got)
+	})
+
+	for name, value := range map[string]string{
+		"同じ key が2回現れる":    `{"sandbox":"` + auditAdmin + `","sandbox":"` + auditLA + `"}`,
+		"object の後ろに余りが在る": `{"sandbox":"` + auditLA + `"} {}`,
+		"値が文字列でない":         `{"sandbox":1}`,
+		"値が object":        `{"sandbox":{}}`,
+		"object でない":       `["` + auditLA + `"]`,
+		"null":             `null`,
+		"空":                ``,
+		"閉じていない":           `{"sandbox":"` + auditLA + `"`,
+	} {
+		t.Run(name+"なら false", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := decodeAccountIDs(value)
+			assert.False(t, ok)
 		})
 	}
 }

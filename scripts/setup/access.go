@@ -327,7 +327,12 @@ func checkAccountQuota(o options, c *client, w io.Writer, org organization) erro
 func checkMemberAccounts(o options, c *client, w io.Writer, org organization) error {
 	r := newReport(w, "メンバーアカウント")
 
-	ids, idsErr := readSharedMemberIDs(c, o.project)
+	home, err := envProviderRegion(o, orgRootEnv)
+	if err != nil {
+		return err
+	}
+
+	ids, idsErr := readSharedMemberIDs(c, home, o.project)
 	if idsErr != nil {
 		r.ng(unreadable("共有の parameter のメンバーアカウントの ID を読める", idsErr))
 	}
@@ -396,9 +401,9 @@ func checkMemberAccounts(o options, c *client, w io.Writer, org organization) er
 	return r.result()
 }
 
-// readSharedMemberIDs は、資格情報の partition と組織の管理アカウントから ARN を組み、共有の parameter の対応表を、
-// 管理アカウントの env を足さずに読む。
-func readSharedMemberIDs(c *client, project string) (map[string]string, error) {
+// readSharedMemberIDs は、資格情報の partition と組織の管理アカウントとリージョン home（管理アカウントの identity root の
+// リージョン）から ARN を組み、共有の parameter の対応表を、管理アカウントの env を足さずに読む。
+func readSharedMemberIDs(c *client, home, project string) (map[string]string, error) {
 	caller, err := readCaller(c)
 	if err != nil {
 		return nil, quietAWS("sts get-caller-identity", err)
@@ -409,7 +414,7 @@ func readSharedMemberIDs(c *client, project string) (map[string]string, error) {
 		return nil, err
 	}
 
-	return readAccountIDsParameter(c, caller.partition, project, org.management)
+	return readAccountIDsParameter(c, home, caller.partition, project, org.management)
 }
 
 // checkSharedMemberID は、共有の parameter の env が、名前 name で組織に見つけたアカウント id を指すかの行。found が false

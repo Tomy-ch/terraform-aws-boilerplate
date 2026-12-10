@@ -897,6 +897,25 @@ func Test_requireBaselineDenyCaller(t *testing.T) {
 		assert.Contains(t, out.String(), "# 試す先: profile p、region "+testRegion+"、role tabp-break-glass、アカウント tabp-sandbox\n")
 	})
 
+	t.Run("-region が us-east-1 でも、共有の parameter は管理アカウントの identity root のリージョンで読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, denyReads())
+		c := denyClient(f)
+		c.region = "us-east-1"
+		require.NoError(t, requireBaselineDenyCaller(denyOptions(denyFiles(t, denyPoliciesTF(t))), c, "p", &bytes.Buffer{}))
+
+		var param []string
+		for _, call := range f.calls {
+			if call[0] == "ssm" {
+				param = call
+			}
+		}
+
+		require.NotNil(t, param)
+		assert.Equal(t, []string{"--region", "ap-northeast-1"}, param[len(param)-2:])
+	})
+
 	for name, c := range map[string]struct {
 		mutate func(o *options, m map[string]awsResult)
 		want   error

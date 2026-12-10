@@ -80,6 +80,7 @@ type baselineDenyDecl struct {
 	sharing  string
 	scanning registryScanning
 	used     []string
+	home     string
 }
 
 // denyNames は、確かめの要求が名指す値。
@@ -426,6 +427,7 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 		return baselineDenyDecl{}, err
 	}
 
+	d.home = home
 	d.used = []string{home}
 	if home != "us-east-1" {
 		d.used = append(d.used, "us-east-1")
@@ -811,7 +813,7 @@ func requireBaselineDenyCaller(o options, c *client, profile string, w io.Writer
 		return err
 	}
 
-	s, err := readSandboxSession(c, o.project, d.org.breakGlassRole, false)
+	s, err := readSandboxSession(c, o.project, d.org.breakGlassRole, d.home, false)
 	if err != nil {
 		return err
 	}

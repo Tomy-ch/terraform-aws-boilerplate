@@ -620,6 +620,9 @@ func Test_checkMemberAccounts(t *testing.T) {
 		t.Helper()
 
 		var out bytes.Buffer
+
+		o.usecase = testUsecase
+		o.readFile = readFiles(fixtureFiles(usecaseMainTF, ouMainTF, accountsTF))
 		err := checkMemberAccounts(o, testClient(f), &out, org)
 
 		return out.String(), err
@@ -739,6 +742,12 @@ func Test_checkMemberAccounts(t *testing.T) {
 		"資格情報の読み取りが拒まれる": {"sts get-caller-identity", func(t *testing.T) awsResult {
 			return fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: x")
 		}},
+		"同じ env が2回現れる": {accountIDsParam, func(t *testing.T) awsResult {
+			return accountIDsOf(t, `{"security":"333333333333","security":"222222222222","log-archive":"333333333333"}`)
+		}},
+		"env の名前の形に当たらない key": {accountIDsParam, func(t *testing.T) awsResult {
+			return accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","arn:aws:ssm:x":"444444444444"}`)
+		}},
 		"値が JSON でない": {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `not json`) }},
 		"値が null":     {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `null`) }},
 		"ID が12桁でない":  {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `{"security":"2222"}`) }},
@@ -781,6 +790,36 @@ func Test_checkMemberAccounts(t *testing.T) {
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ 共有の parameter の log-archive が tabp-log-archive を指す（parameter に無い）\n")
 		assert.Contains(t, out, "   log-archive の ID: 333333333333\n")
+	})
+
+	t.Run("管理アカウントの identity root の providers.tf が無ければ、aws を起動せずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := fixtureFiles(usecaseMainTF, ouMainTF, accountsTF)
+		delete(files, orgProvidersFile)
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		err := checkMemberAccounts(testOptionsUC(files), testClient(f), &bytes.Buffer{}, testOrg(t))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("parameter は、client の region ではなく、管理アカウントの identity root のリージョンで読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		c := testClient(f)
+		c.region = "us-east-1"
+		require.NoError(t, checkMemberAccounts(testOptionsUC(fixtureFiles(usecaseMainTF, ouMainTF, accountsTF)), c, &bytes.Buffer{}, testOrg(t)))
+
+		var param []string
+		for _, call := range f.calls {
+			if call[0] == "ssm" {
+				param = call
+			}
+		}
+
+		require.NotNil(t, param)
+		assert.Equal(t, []string{"--region", testRegion}, param[len(param)-2:])
 	})
 
 	t.Run("OU が無ければ確認を続けない", func(t *testing.T) {
@@ -970,7 +1009,7 @@ func Test_readSharedMemberIDs(t *testing.T) {
 		t.Parallel()
 
 		f := memberAccountsWorld(t, "", allAccountsJSON)
-		got, err := readSharedMemberIDs(testClient(f), testProject)
+		got, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{"security": "222222222222", "log-archive": "333333333333"}, got)
 		assert.Equal(t, []string{"sts get-caller-identity", describeOrg, accountIDsParam}, f.joined())
@@ -981,7 +1020,7 @@ func Test_readSharedMemberIDs(t *testing.T) {
 
 		f := memberAccountsWorld(t, "", allAccountsJSON)
 		f.responses["sts get-caller-identity"] = fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: arn:aws:sts::111111111111:x")
-		_, err := readSharedMemberIDs(testClient(f), testProject)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotRegexp(t, `[0-9]{12}`, err.Error())
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
@@ -992,7 +1031,7 @@ func Test_readSharedMemberIDs(t *testing.T) {
 
 		f := memberAccountsWorld(t, "", allAccountsJSON)
 		f.responses[describeOrg] = fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: x")
-		_, err := readSharedMemberIDs(testClient(f), testProject)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, f.joined(), accountIDsParam)
 	})
@@ -1002,7 +1041,7 @@ func Test_readSharedMemberIDs(t *testing.T) {
 
 		f := memberAccountsWorld(t, "", allAccountsJSON)
 		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"x"}`)
-		_, err := readSharedMemberIDs(testClient(f), testProject)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 }

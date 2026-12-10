@@ -254,6 +254,7 @@ func stagingFiles(policies string) map[string]string {
 		path.Join(testUsecase, usecaseFile):  stagingMainTF,
 		path.Join(testUsecase, policiesFile): policies,
 		path.Join(testUsecase, ouFile):       stagingOUMainTF,
+		orgProvidersFile:                     orgProvidersTF,
 	}
 }
 
@@ -2188,7 +2189,7 @@ func Test_readSandboxSession(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeAWS(t, withSandboxIDs(map[string]awsResult{"sts get-caller-identity": tc.caller, "account get-account-information": tc.account}))
-			s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
+			s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", testRegion, true)
 			require.NoError(t, err)
 			assert.Equal(t, sandboxSession{role: tc.role, account: tc.active, id: true, want: "tabp-sandbox"}, s)
 			assert.Equal(t, reads, f.joined())
@@ -2199,7 +2200,7 @@ func Test_readSandboxSession(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": other})
-		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", false)
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", testRegion, false)
 		require.NoError(t, err)
 		assert.Equal(t, sandboxSession{want: "tabp-sandbox"}, s)
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
@@ -2209,7 +2210,7 @@ func Test_readSandboxSession(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": sandbox}))
-		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", false)
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", testRegion, false)
 		require.NoError(t, err)
 		assert.Equal(t, sandboxSession{role: true, account: true, id: true, want: "tabp-sandbox"}, s)
 		assert.Equal(t, reads, f.joined())
@@ -2220,7 +2221,7 @@ func Test_readSandboxSession(t *testing.T) {
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": fail(t, "An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:sts::"+
 			stagingAccount+":assumed-role/r/alice is not authorized")})
-		_, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
+		_, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", testRegion, true)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, err.Error(), "alice")
 		assert.NotContains(t, err.Error(), stagingAccount)
@@ -2232,7 +2233,7 @@ func Test_readSandboxSession(t *testing.T) {
 
 		f := newFakeAWS(t, withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
 			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: User: arn:aws:sts::"+stagingAccount+":assumed-role/r/alice is not authorized")}))
-		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", testRegion, true)
 		require.NoError(t, err)
 		assert.True(t, s.role)
 		assert.False(t, s.account)
@@ -2245,7 +2246,7 @@ func Test_readSandboxSession(t *testing.T) {
 
 		m := map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": sandbox}
 		maps.Copy(m, sandboxIDReads(auditLA))
-		s, err := readSandboxSession(testClient(newFakeAWS(t, m)), testProject, "tabp-break-glass", false)
+		s, err := readSandboxSession(testClient(newFakeAWS(t, m)), testProject, "tabp-break-glass", testRegion, false)
 		require.NoError(t, err)
 		assert.Equal(t, sandboxSession{role: true, account: true, want: "tabp-sandbox"}, s)
 	})
@@ -2275,7 +2276,7 @@ func Test_readSandboxSession(t *testing.T) {
 
 			m := withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": sandbox})
 			m[tc.key] = tc.r(t)
-			s, err := readSandboxSession(testClient(newFakeAWS(t, m)), testProject, "tabp-break-glass", false)
+			s, err := readSandboxSession(testClient(newFakeAWS(t, m)), testProject, "tabp-break-glass", testRegion, false)
 			require.NoError(t, err)
 			assert.True(t, s.role)
 			assert.True(t, s.account)
@@ -2620,6 +2621,17 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		assert.Empty(t, f.writes())
 		assert.NotContains(t, out.String(), "# 試す先")
 		assert.NotRegexp(t, `[0-9]{12}`, out.String()+err.Error())
+	})
+
+	t.Run("管理アカウントの identity root の providers.tf が無ければ、aws を起動せずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := stagingFiles(stagingPoliciesTF)
+		delete(files, orgProvidersFile)
+		f := newFakeAWS(t, nil)
+		err := requireSandboxBreakGlass(testOptionsUC(files), fixturePlan, stagingClient(f), "p", &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
 	})
 
 	t.Run("parameter を読めなければ、前提の不成立ではなく読み取りの失敗で終わり、書き込みを起動しない", func(t *testing.T) {
@@ -3461,7 +3473,7 @@ func Test_sandboxIDMatches(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, sandboxIDReads(stagingAccount))
-		got, err := sandboxIDMatches(testClient(f), testProject, stagingAccount, arn)
+		got, err := sandboxIDMatches(testClient(f), testRegion, testProject, stagingAccount, arn)
 		require.NoError(t, err)
 		assert.True(t, got)
 		assert.Equal(t, []string{describeOrg, accountIDsParam}, f.joined())
@@ -3470,7 +3482,7 @@ func Test_sandboxIDMatches(t *testing.T) {
 	t.Run("parameter の sandbox が別のアカウントなら false", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := sandboxIDMatches(testClient(newFakeAWS(t, sandboxIDReads(auditLA))), testProject, stagingAccount, arn)
+		got, err := sandboxIDMatches(testClient(newFakeAWS(t, sandboxIDReads(auditLA))), testRegion, testProject, stagingAccount, arn)
 		require.NoError(t, err)
 		assert.False(t, got)
 	})
@@ -3481,7 +3493,7 @@ func Test_sandboxIDMatches(t *testing.T) {
 		m := sandboxIDReads(stagingAccount)
 		m[strings.Replace(accountIDsParam, "arn:aws:", "arn:aws-cn:", 1)] = m[accountIDsParam]
 		delete(m, accountIDsParam)
-		got, err := sandboxIDMatches(testClient(newFakeAWS(t, m)), testProject, stagingAccount, strings.Replace(arn, "arn:aws:", "arn:aws-cn:", 1))
+		got, err := sandboxIDMatches(testClient(newFakeAWS(t, m)), testRegion, testProject, stagingAccount, strings.Replace(arn, "arn:aws:", "arn:aws-cn:", 1))
 		require.NoError(t, err)
 		assert.True(t, got)
 	})
@@ -3495,18 +3507,31 @@ func Test_sandboxIDMatches(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeAWS(t, nil)
-			_, err := sandboxIDMatches(testClient(f), testProject, tc.account, tc.arn)
+			_, err := sandboxIDMatches(testClient(f), testRegion, testProject, tc.account, tc.arn)
 			require.ErrorIs(t, err, errAWSResponse)
 			assert.Empty(t, f.joined())
 		})
 	}
+
+	t.Run("parameter は、client の region ではなく home のリージョンで読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, sandboxIDReads(stagingAccount))
+		c := testClient(f)
+		c.region = "us-east-1"
+		got, err := sandboxIDMatches(c, testRegion, testProject, stagingAccount, arn)
+		require.NoError(t, err)
+		assert.True(t, got)
+		require.Len(t, f.calls, 2)
+		assert.Contains(t, strings.Join(f.calls[1], " "), "--name "+strings.TrimPrefix(accountIDsParam, "ssm get-parameter --name ")+" --output json --region "+testRegion)
+	})
 
 	t.Run("parameter に sandbox が無ければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
 		m := sandboxIDReads(stagingAccount)
 		m[accountIDsParam] = accountIDsOf(t, `{"log-archive":"`+auditLA+`"}`)
-		_, err := sandboxIDMatches(testClient(newFakeAWS(t, m)), testProject, stagingAccount, arn)
+		_, err := sandboxIDMatches(testClient(newFakeAWS(t, m)), testRegion, testProject, stagingAccount, arn)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Contains(t, err.Error(), "sandbox がありません")
 	})
@@ -3515,7 +3540,7 @@ func Test_sandboxIDMatches(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{describeOrg: fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: x")})
-		_, err := sandboxIDMatches(testClient(f), testProject, stagingAccount, arn)
+		_, err := sandboxIDMatches(testClient(f), testRegion, testProject, stagingAccount, arn)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Equal(t, []string{describeOrg}, f.joined())
 	})
