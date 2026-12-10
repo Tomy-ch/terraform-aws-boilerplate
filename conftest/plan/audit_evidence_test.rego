@@ -1419,3 +1419,54 @@ test_violation_reader_statement_outside_its_shape if {
 		said(with_reader([reader_list, s], [reader]), "サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません")
 	}
 }
+
+# Codex の推奨（#925 PR-2）: 期待の読み手を、Bucket の名前の project と region と、DescribeKey を許す組織のアカウントから組む。
+test_violation_reader_account_outside_organization if {
+	outsider := "arn:aws:iam::111111111111:role/tabp-security-sec-audit-reader"
+	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": outsider}}), object.union(reader_get, {"Principal": {"AWS": outsider}})], [outsider])
+	said(rcs, "DescribeKey を許す組織のアカウントの role ではありません")
+	said(rcs, "の別のアカウントの role の文")
+}
+
+test_violation_reader_other_project if {
+	other := "arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"
+	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": other}}), object.union(reader_get, {"Principal": {"AWS": other}})], [other])
+	said(rcs, "DescribeKey を許す組織のアカウントの role ではありません")
+	said(rcs, "の別のアカウントの role の文")
+}
+
+key_reader_with(fields) := object.union(key_reader(reader), fields)
+
+with_key_reader_statements(ks) := replace(
+	replace(valid, vault_policy([trail_write, reader_list, reader_get])),
+	key_policy(array.concat([key_admin, key_trail, key_config, describe_key(["222222222222"])], ks)),
+)
+
+test_violation_key_reader_outside_its_shape if {
+	every k in [
+		key_reader_with({"Condition": {"StringEquals": {"kms:ViaService": "s3.us-east-1.amazonaws.com"}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/*", [bucket_arn])]}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-other-123456789012-ap-northeast-1-an/AWSLogs/*"]}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn]), sprintf("%s/x/*", [bucket_arn])]}}}),
+		key_reader_with({"Action": ["kms:Decrypt", "kms:Encrypt"]}),
+		key_reader_with({"Resource": "arn:aws:kms:ap-northeast-1:123456789012:key/k"}),
+		key_reader_with({"Condition": {"StringEquals": {"kms:CallerAccount": "222222222222"}}}),
+		object.remove(key_reader(reader), ["Condition"]),
+	] {
+		said(with_key_reader_statements([k]), "の別のアカウントの role の文")
+	}
+}
+
+test_violation_key_reader_duplicated if {
+	said(with_key_reader_statements([key_reader(reader), object.union(key_reader(reader), {"Sid": "CrossAccountRolesViaS3Read1"})]), "の別のアカウントの role の文が 2 件です")
+}
+
+# 区別のための対: Sid だけを変えた文も、形で拾われて照合を通る。
+test_pass_key_reader_with_other_sid if {
+	count(msgs(with_key_reader_statements([object.union(key_reader(reader), {"Sid": "Other"})]))) == 0
+}
+
+# Sid を変えても、形の崩れた文は照合から外れない。
+test_violation_key_reader_with_other_sid_outside_shape if {
+	said(with_key_reader_statements([object.union(key_reader(reader), {"Sid": "Other", "Action": ["kms:Decrypt", "kms:Encrypt"]})]), "の別のアカウントの role の文")
+}

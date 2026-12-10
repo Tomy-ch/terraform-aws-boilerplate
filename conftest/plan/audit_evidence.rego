@@ -224,13 +224,100 @@ bucket_readers := {reader_role(s) | some s in statements; reader_statement(s)}
 
 reader_sids := {s.Sid | some s in statements; reader_statement(s)}
 
-# 読み手の2文は揃って在り、同じ role を名指し、証跡の鍵の Key Policy の読み手の文（modules/kms の CrossAccountRolesViaS3Read）と
-# 同じ role である（audit-evidence/ADR-0201 決定6）。
-key_readers := {a |
+# 読み手の2文は揃って在り、同じ role を名指し、証跡の鍵の Key Policy の読み手の文と同じ role である（audit-evidence/ADR-0201
+# 決定6）。Key Policy の読み手の文は Sid でなく形で拾う: Bucket のアカウントの外の role を名指す Allow（Codex の推奨。#925）。
+key_reader_statements := [s |
 	some s in lib.statements(key_policy)
 	s.Effect == "Allow"
-	startswith(object.get(s, "Sid", ""), "CrossAccountRolesViaS3Read")
 	some a in lib.as_array(object.get(object.get(s, "Principal", {}), "AWS", []))
+	foreign_role(a)
+]
+
+foreign_role(a) if {
+	is_string(a)
+	m := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):role/`, a, 1)
+	count(m) == 1
+	m[0][1] != bucket_account
+}
+
+key_readers := {a |
+	some s in key_reader_statements
+	some a in lib.as_array(s.Principal.AWS)
+}
+
+# 期待の読み手は、保管庫の Bucket の名前（<project>-<env>-audit-<account>-<region>-an）から project と region を、Key Policy の
+# DescribeKey の文から組織のアカウントを取って組む（audit-evidence/ADR-0201 決定5・6）。
+bucket_parts := m[0] if {
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):s3:::([a-z0-9]+)-[a-z-]+-audit-[0-9]{12}-([a-z0-9-]+)-an$`, bucket_arn, 1)
+	count(m) == 1
+}
+
+expected_reader_name := sprintf("%s-security-sec-audit-reader", [bucket_parts[2]])
+
+expected_key_reader(arn) := {
+	"Effect": "Allow",
+	"Principal": {"AWS": [arn]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:ViaService": sprintf("s3.%s.amazonaws.com", [bucket_parts[3]])},
+		"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn])]},
+	},
+}
+
+key_reader_ok(s) if {
+	ps := lib.as_array(s.Principal.AWS)
+	count(ps) == 1
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):role/(.+)$`, ps[0], 1)
+	count(m) == 1
+	m[0][1] == bucket_parts[1]
+	m[0][2] in describe_key_accounts
+	m[0][3] == expected_reader_name
+	normalized := object.union(object.remove(s, ["Sid", "Principal", "Action", "Condition"]), {
+		"Principal": {"AWS": ps},
+		"Action": one_action(s),
+		"Condition": object.union(s.Condition, {
+			"StringEquals": {"kms:ViaService": one_value(s.Condition.StringEquals["kms:ViaService"])},
+			"StringLike": {"kms:EncryptionContext:aws:s3:arn": lib.as_array(s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"])},
+		}),
+	})
+	normalized == expected_key_reader(ps[0])
+}
+
+one_action(s) := xs[0] if {
+	xs := lib.as_array(s.Action)
+	count(xs) == 1
+}
+
+one_value(v) := xs[0] if {
+	xs := lib.as_array(v)
+	count(xs) == 1
+}
+
+deny contains msg if {
+	some s in key_reader_statements
+	not key_reader_ok(s)
+	msg := sprintf("[PLAN-AUDIT-05] %s の別のアカウントの role の文 %v が、DescribeKey を許す組織のアカウントの、Bucket の名前の project の <project>-security-sec-audit-reader の1つに、Bucket の region の S3 を経た保管庫の AWSLogs/* の kms:Decrypt だけを許す形ではありません", [address("key_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	count(key_reader_statements) > 1
+	msg := sprintf("[PLAN-AUDIT-05] %s の別のアカウントの role の文が %d 件です（1件まで）", [address("key_policy"), count(key_reader_statements)])
+}
+
+deny contains msg if {
+	some s in statements
+	reader_statement(s)
+	not reader_role(s) == expected_reader_arn
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %v の role が、Bucket の名前の project の <project>-security-sec-audit-reader で、DescribeKey を許す組織のアカウントの role ではありません", [address("bucket_policy"), s.Sid])
+}
+
+expected_reader_arn := r if {
+	some r in bucket_readers
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):role/(.+)$`, r, 1)
+	m[0][1] == bucket_parts[1]
+	m[0][2] in describe_key_accounts
+	m[0][3] == expected_reader_name
 }
 
 deny contains msg if {
