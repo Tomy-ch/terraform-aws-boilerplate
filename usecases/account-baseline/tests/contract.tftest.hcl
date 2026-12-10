@@ -59,6 +59,11 @@ run "workload_account" {
     condition     = module.account_controls.password_policy_count == 1
     error_message = "管理アカウントの外で、IAM の password policy を置いていません。"
   }
+
+  assert {
+    condition     = length(module.registry_scanning) == 1 && sort(keys(module.registry_scanning[0].configurations)) == tolist(["ap-northeast-1", "us-east-1"])
+    error_message = "registry のスキャンの設定が、使うリージョン（provider のリージョンと us-east-1）のちょうど2つに置かれていません（account-baseline/ADR-0105 決定2）。"
+  }
 }
 
 run "sandbox_has_no_config" {
@@ -116,6 +121,11 @@ run "management_account_has_no_password_policy" {
     condition     = length(module.config_recorder) == 1
     error_message = "管理アカウントに AWS Config を置いていません。"
   }
+
+  assert {
+    condition     = length(module.registry_scanning) == 0
+    error_message = "管理アカウントに registry のスキャンの設定を置いています（Inspector の範囲の外。account-baseline/ADR-0105 決定2）。"
+  }
 }
 
 run "unsupported_partition" {
@@ -139,6 +149,27 @@ run "every_other_env_has_config_and_password_policy" {
   assert {
     condition     = length(module.config_recorder) == 1 && module.account_controls.password_policy_count == 1
     error_message = "security に AWS Config か password policy を置いていません。"
+  }
+
+  assert {
+    condition     = length(module.registry_scanning) == 1
+    error_message = "security に registry のスキャンの設定を置いていません。"
+  }
+}
+
+# sandbox は Config を置かないが、registry のスキャンの設定は置く（Inspector の範囲に在る）。
+run "sandbox_has_registry_scanning" {
+  command = plan
+
+  variables {
+    env                           = "sandbox"
+    config_delivery               = null
+    config_history_retention_days = null
+  }
+
+  assert {
+    condition     = length(module.registry_scanning) == 1 && sort(keys(module.registry_scanning[0].configurations)) == tolist(["ap-northeast-1", "us-east-1"])
+    error_message = "sandbox の使うリージョンに、registry のスキャンの設定が置かれていません。"
   }
 }
 
@@ -203,5 +234,10 @@ run "recorder_follows_provider_region" {
   assert {
     condition     = jsonencode(module.config_recorder[0].recorders) == jsonencode({ "eu-west-1" = true, "us-east-1" = false })
     error_message = "provider のリージョンが eu-west-1 のとき、Config の recorder が eu-west-1 と us-east-1 だけに置かれ、グローバルな記録が eu-west-1 に無ければなりません。"
+  }
+
+  assert {
+    condition     = sort(keys(module.registry_scanning[0].configurations)) == tolist(["eu-west-1", "us-east-1"])
+    error_message = "provider のリージョンが eu-west-1 のとき、registry のスキャンの設定が eu-west-1 と us-east-1 だけに置かれていません。"
   }
 }

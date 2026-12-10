@@ -17,7 +17,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | 入力 | 型 | 意味 |
 | --- | --- | --- |
 | `project` | `string`（英小文字で始まり、英小文字と数字だけ、234文字以内） | 名前の先頭に置くプロジェクトの token |
-| `env` | `admin` / `security` / `log-archive` / `sandbox` / `dev` / `stg` / `prd` | 置くアカウントの env の token。`sandbox` では AWS Config を置かず、`admin` では IAM の password policy を置かない |
+| `env` | `admin` / `security` / `log-archive` / `sandbox` / `dev` / `stg` / `prd` | 置くアカウントの env の token。`sandbox` では AWS Config を置かず、`admin` では IAM の password policy と ECR の registry のスキャンの設定を置かない |
 | `config_delivery` | `object({ bucket_name = string, kms_key_arn = string })` | Config の配信先。log-archive の `audit-evidence` の `config_bucket_name`（Config の受けの Bucket）と `kms_key_arn`。鍵は単一リージョンの鍵の ARN だけを受け、alias と multi-Region key（`mrk-`）を受けない。`sandbox` では `null` を渡し、`sandbox` の外では `null` を受けない |
 | `config_history_retention_days` | `number`（30 以上 2557 以下の整数） | Config の構成の履歴を保持する日数。`sandbox` では `null` を渡し、`sandbox` の外では `null` を受けない |
 | `security_contact` | `object({ name, title, email_address, phone_number })`（すべて `string`、`sensitive`） | セキュリティの代替の連絡先。長さと形は PutAlternateContact の API の制約に合わせる。`name` は1文字以上64文字以内、`title` は1文字以上50文字以内、`email_address` は254文字以内のメールアドレス、`phone_number` は `+` と数字で始まる国際形式で25文字以内 |
@@ -45,6 +45,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | SSM document の公開共有 | リージョン | `Disable` | SSM.7 | - |
 | SSM Automation のログの出力先 | リージョン | `CloudWatch` | SSM.6 | - |
 | EMR の block public access | リージョン | 有効。公開を許す port は 22 だけ | EMR.2 | - |
+| ECR の registry のスキャンの設定 | リージョン | 使うリージョンだけに置く。`ENHANCED`、規則1つ（`CONTINUOUS_SCAN`、filter `*`）（[account-baseline/ADR-0105](docs/adr/0105-registry-scanning-in-member-used-regions.md)） | ECR.1・Inspector.2 | `admin` |
 | account alias | アカウント | `<project>-sandbox-<アカウントの ID>`。掃除の道具（aws-nuke）が対象のアカウントを alias で確かめるため（[account-baseline/ADR-0104](docs/adr/0104-account-alias-in-sandbox.md)） | - | `sandbox` の外のすべて |
 
 service-linked role は、Config のものだけを持つ（[account-baseline/ADR-0103](docs/adr/0103-service-linked-roles-by-arn-reference.md)）。
@@ -55,7 +56,8 @@ supported:
 
 - 7つのアカウントの workload root から1つずつ呼ぶ構成
 - aws の partition の、既定で有効な17のリージョンだけが有効なアカウント
-- `sandbox` で Config を置かない構成と、`admin` で password policy を置かない構成
+- `sandbox` で Config を置かない構成と、`admin` で password policy と ECR の registry のスキャンの設定を置かない構成
+- Inspector の ECR のスキャンが有効になった後に、メンバーの workload root を apply する順序（[account-baseline/ADR-0105](docs/adr/0105-registry-scanning-in-member-used-regions.md) 決定4）
 
 unsupported:
 
@@ -82,6 +84,8 @@ unsupported:
 | S3 Public Access Block、代替の連絡先、password policy | [`internal/account-controls`](internal/account-controls/) |
 | EBS の既定の暗号化、analyzer、VPC Block Public Access、SSM の2つのサービス設定、EMR の block public access | [`internal/regional-controls`](internal/regional-controls/) |
 | Config の SLR・recorder・delivery channel・status・retention | [`internal/config-recorder`](internal/config-recorder/) |
+| ECR の registry のスキャンの設定 | [`internal/registry-scanning`](internal/registry-scanning/) |
+| Inspector の有効化 | `security-tooling` が決め、`organization-baseline` の Organizations の policy が配る |
 | 管理アカウントの password policy | `organization-baseline` の break-glass |
 | Config の配信先の Bucket と鍵、その Bucket Policy と Key Policy | `audit-evidence` |
 | AWS Chatbot の service-linked role | `deployment-identity`（#472） |
@@ -95,7 +99,7 @@ unsupported:
 - `deployment-identity`: 各アカウントの apply の role が、このユースケースの resource を作る権限を持つ。管理は `<project>-<env>-ci-apply-workload-2`、読み取りは `<project>-<env>-ci-apply-workload-read`（plan の role にも付く）に置く。env の root がこのユースケースへ渡す値（代替の連絡先の parameter と Config の配信先の鍵）の読み取りは `<project>-<env>-ci-apply-workload-read-2`（plan の role にも付く）に置く。リージョンごとの Action は、`aws:RequestedRegion` の Deny で、Config の Action は使うリージョン（`modules/default-regions` の `used_by_partition`）の外を、ほかは repository-wide/ADR-0209 の集合（同 `by_partition`）の外を拒む。アカウントに1つの設定（S3 の Public Access Block・代替の連絡先・password policy）と service-linked role は、リージョンで限らない。password policy の更新は、`DenyGovernanceChange` が管理アカウントでだけ拒む（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定5・13・17）
 - 呼ぶ env の root: 各アカウントの workload root（`env/<env>/`）。配線済みは管理アカウントの `env/admin/` と、security・log-archive・dev・stg・prd・sandbox の `env/security/`・`env/log-archive/`・`env/dev/`・`env/stg/`・`env/prd/`・`env/sandbox/` である。sandbox の root は `config_delivery` と `config_history_retention_days` に `null` を渡す。log-archive の外の root は Config の配信先を、log-archive のアカウントの ID と audit-evidence の固定の名前から組み、鍵の ARN を alias の ARN から `kms:DescribeKey` で引く。log-archive の root は、同じ root の `audit-evidence` の出力 `config_bucket_name` と `kms_key_arn` を渡す。出力は Bucket Policy と Key Policy の後に決まるので、配信元を広げる更新が delivery channel の作成より先に走る。代替の連絡先は、人が置く parameter `/<project>/account-baseline/security-contact` から読む（[`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md)）
 - リージョンの集合: `modules/default-regions`（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）
-- 全リージョンの egress の宣言: `.github/egress.toml` の class `aws-baseline`（`region_set` の `default-regions` の各 region）。account-baseline を呼ぶ root の job に付ける
+- 全リージョンの egress の宣言: `.github/egress.toml` の class `aws-baseline`（`region_set` の `default-regions` の各 region。ECR の API は使うリージョン）。account-baseline を呼ぶ root の job に付ける。class の単位なので、ECR の宛先は管理アカウントの job にも開く
 - 判断 Issue: #86（sandbox の Config を常駐させない）、#98（常駐層の完了条件）、#472（Chatbot の SLR の持ち主）
 
 ## 検証方法
@@ -104,9 +108,9 @@ unsupported:
 
 | 層 | 何を確かめるか | 道具 |
 | --- | --- | --- |
-| Unit | `internal/account-controls` の PAB の4項目・代替の連絡先・password policy の値と有無、`internal/regional-controls` の各リージョンの6つの設定の値と件数・集合の外の有効なリージョンで plan が落ちること・空の集合の拒否、`internal/config-recorder` の SLR・記録の範囲・home だけのグローバルな記録・配信先・status・保持日数・provider のリージョンが集合の外にあるときに recorder の precondition で plan が落ちること・空の集合の拒否 | `make tf-test`（`internal/*/tests/`） |
-| Contract | env ごとの合成（Config と password policy の件数）、aws の集合が届くこと、`config_delivery` の届き先、aws の外の partition で plan が落ちること、入力の検査（`project` の形と234文字の境界、代替の連絡先の長さと形の境界） | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` |
-| Policy | `PLAN-ACB-00`-`06`（宣言の形とキーの集合、見る型の変更の存在、単一の型が層の宣言の `singletons` に持ち主 `account-baseline` として在ること、リージョンごとの型と、Config の型を1つでも持つ instance の Config の型と、SSM の2つの設定のそれぞれが宣言のリージョンに過不足なく在ること、設定の値・recorder の `role_arn`・status、グローバルな記録が1つのリージョン、PAB の4項目、password policy の値が `organization-baseline` の break-glass と一致すること）。01-04 の形の検査は account-baseline の reference の plan にだけ掛ける | `make tf-policy`（reference の root の mock の plan） |
+| Unit | `internal/account-controls` の PAB の4項目・代替の連絡先・password policy の値と有無、`internal/regional-controls` の各リージョンの6つの設定の値と件数・集合の外の有効なリージョンで plan が落ちること・空の集合の拒否、`internal/config-recorder` の SLR・記録の範囲・home だけのグローバルな記録・配信先・status・保持日数・provider のリージョンが集合の外にあるときに recorder の precondition で plan が落ちること・空の集合の拒否、`internal/registry-scanning` の使うリージョンごとに1つと値（`ENHANCED`・`CONTINUOUS_SCAN`・filter `*`）と空の集合の拒否 | `make tf-test`（`internal/*/tests/`） |
+| Contract | env ごとの合成（Config と password policy と ECR の registry のスキャンの設定の件数。`admin` は registry のスキャンの設定が0、ほかは使うリージョンの数で、home が東京の外でも集合が追う）、aws の集合が届くこと、`config_delivery` の届き先、aws の外の partition で plan が落ちること、入力の検査（`project` の形と234文字の境界、代替の連絡先の長さと形の境界） | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` |
+| Policy | `PLAN-ACB-00`-`06`（宣言の形とキーの集合、見る型の変更の存在、単一の型が層の宣言の `singletons` に持ち主 `account-baseline` として在ること、リージョンごとの型と、Config の型を1つでも持つ instance の Config の型と、SSM の2つの設定のそれぞれが宣言のリージョンに過不足なく在ること、設定の値・recorder の `role_arn`・status、グローバルな記録が1つのリージョン、PAB の4項目、password policy の値が `organization-baseline` の break-glass と一致すること）。01-04 の形の検査は account-baseline の reference の plan にだけ掛ける。`PLAN-RSC-*`（`plan.registry_scanning`）が、reference の plan と、メンバーの6つの workload root の実 plan で、ECR の registry のスキャンの設定が `admin` では0、ほかでは使うリージョンのそれぞれにちょうど1つ在り、値が `ENHANCED`・`CONTINUOUS_SCAN`・filter `*` の規則1つであることを見る。`PLAN-ORG-09` が、`deny-baseline-stop` の Action に `ecr:PutRegistryScanningConfiguration` が在ることを見る | `make tf-policy`（reference の root の mock の plan） |
 | Policy（削除の保護） | `PLAN-STATE-*`（`stateful_protection.protected_types` の14型。PAB・代替の連絡先・password policy・account alias・EBS の既定の暗号化・analyzer・SSM のサービス設定・EMR の block public access・VPC Block Public Access・SLR・recorder・delivery channel・recorder の status・retention の削除と置換）。reference の plan は作成しか持たないので、ここでは効かない。型が宣言から外れることは `conftest/plan/stateful_protection_test.rego` が落とす | CI の実 plan（`plan.stateful_protection`）。account-baseline を呼ぶ root（`env/admin/`・`env/security/`・`env/log-archive/`・`env/dev/`・`env/stg/`・`env/prd/`・`env/sandbox/`）の plan にだけ効く |
 | Static | 層の規則（アカウントかリージョンに1つの型を、ほかのユースケース・env・一般 module が宣言しないこと（`LY401`）を含む）、型の分類 | `make layer-check`、`make infra-code-gate` |
 | Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | `internal/config-recorder` の作成と破棄は、`terraform-test-sandbox.yaml` の `test-sandbox-account-baseline`（`make ci-test-sandbox-account-baseline`）が、検証の fixture（`tests/integration/replica/`）を Config の検証の role で作り、検証の中身（`scripts/replica-probe-account-baseline/`）で確かめ、消し、期待残存の宣言（`scripts/replica-test/expected/account-baseline.json`）と照らす。作る前の段は、使うリージョンに利用者の recorder（サービスが作る recorder は数えない）・delivery channel・retention configuration とアカウントに service-linked role が無いことを読み取りで確かめ、在れば何も作らずに止まる（前の run の残りは人が消す）。destroy の後の段は、retention configuration と service-linked role が残っていないことを見る。sandbox に常駐の Config が無いことを前提にする。拒まれるべき操作と drift 0 は未実施で、sandbox の workload root（`env/sandbox/`）の最初の apply の後に行う |
@@ -118,6 +122,11 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 故障モード | 起きたときの症状 | 代わりに検出するもの |
 | --- | --- | --- |
 | 公開の ACL の要求や暗号化を指定しない EBS volume が、実際には拒まれないか暗号化されない | 設定は在るが効かない | apply の後の人の確認（未実施） |
+| 所有者が今の registry のスキャンの設定を読んでから最初の apply が PUT するまでに、値が変わる | 最初の apply が、前の値を plan に出さずに宣言の値へ揃える | 無い。昇格の直前と再試行の直前に読み直して狭める（`make setup-organization-baseline-inspector-member-status`） |
+| CI の apply の role の、値を変える registry のスキャンの設定の PUT が、組織の Inspector の policy の下で拒まれるか、呼び手の `inspector2:Enable` を要る | ずれを apply が直せず、apply が落ちる | apply の失敗。最初の apply で分かるのは、同じ値の PUT が通ることまで |
+| Inspector の有効化の書き手が SCP の対象で、`deny-baseline-stop` が registry のスキャンの設定の書き込みを拒む | 新しいメンバーか、Inspector を有効にし直したアカウントで、ENHANCED にならない | `make setup-organization-baseline-inspector-check` の Inspector.2 の行と、`inspector-member-status` |
+| Inspector を無効にしてから有効にし直した後の registry のスキャンの設定の値 | 次の plan に差分が出る。apply が宣言の値へ戻す | 定期の plan（sandbox は次の `sandbox-apply`） |
+| 組織の Inspector の policy の下で、メンバーの主体が filter を狭められる | 当たらない repository がスキャンされない | `deny-baseline-stop` が CI の apply の role の外を拒む。拒否の実際の確かめは account-baseline/ADR-0201 の検証方法 |
 | Config の SLR が既に在るアカウントで、SLR の作成が失敗する | apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`） |
 | 既存の代替の連絡先と password policy に対する作成が、上書きでなく失敗する | apply が落ちる | apply の失敗 |
 | SLR の主体での、別のアカウントの Bucket と鍵への配信が拒まれる | Config の配信が届かない | 無い。`audit-evidence` の配信の途絶の alarm は、組織の trail が書き込んでいる間は鳴らない。複製の alarm は受けの Bucket に届いた版の複製しか見ない |
@@ -142,6 +151,8 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 - S3 Public Access Block・EMR の block public access・VPC Block Public Access を、CI の apply の role が外さないこと。これらの削除は作成と同じ Action で行うので、権限で分けられない（同 決定13）
 - `project` の上限（234文字）で組んだ255文字の analyzer の名前を、AWS が実際に受けること。入力の検査の境界は `tests/validation.tftest.hcl` が確かめる
 - Security Hub のコントロールの判定そのもの。Security Hub はこのユースケースが有効にしない
+- repository が実際に継続スキャンされること。registry のスキャンの設定の値までを持ち、Inspector の有効化とスキャンの実行は持たない
+- ECR の registry のスキャンの設定を、CI の apply の role が BASIC に戻さないこと。削除は作成と同じ `ecr:PutRegistryScanningConfiguration` で行うので、権限で分けられない
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
@@ -157,6 +168,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 - 外部アクセスの analyzer をアカウントごとに置く。組織の analyzer は IAM.28 に数えられない（IAM.28）
 - 代替の連絡先（Account.1）、password policy（IAM.7・15・16）、VPC Block Public Access（EC2.172）、document の公開共有の無効化（SSM.7）、Automation のログの CloudWatch Logs への出力（SSM.6）、EMR の block public access（EMR.2）
 - 既定のリージョンは無効にできず、opt-in のリージョンだけが集合を広げる（リージョンの管理の文書）
+- ECR の registry のスキャンの設定を、Inspector が有効な範囲（管理アカウントの外、使うリージョン）に、ENHANCED・継続スキャン・全 repository で置く（Amazon Inspector User Guide「Scanning Amazon ECR container images」、Amazon ECR User Guide「Enhanced scanning」、Security Hub の ECR.1・Inspector.2。参照日 2026-12-10。[account-baseline/ADR-0105](docs/adr/0105-registry-scanning-in-member-used-regions.md)）
 
 採用しなかった知見と理由:
 
