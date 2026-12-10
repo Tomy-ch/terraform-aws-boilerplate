@@ -24,7 +24,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `deny-leave-and-close` | 組織からの離脱、アカウントの閉鎖 | Root |
    | `deny-bootstrap-role` | `OrganizationAccountAccessRole` のすべての要求 | 立ち上げの中でない各メンバーアカウント |
    | `deny-state-write` | メンバーの state Bucket の object の書き込み。CI の apply 系と lock の解除の role と break-glass の role を除く（repository-wide/ADR-0602 決定11） | Security・Workloads・Sandbox |
-   | `protect-governance-roles` | break-glass の role の変更。StackSets の実行の role（`stacksets-exec-*`）を除く（organization-baseline/ADR-0202） | Security・Workloads・Sandbox |
+   | `protect-governance-roles` | break-glass の role の変更。StackSets の実行の role（`stacksets-exec-*`）を除く（organization-baseline/ADR-0202）。IAM Identity Center の role（path `/aws-reserved/sso.amazonaws.com/`）と SAML provider（`saml-provider/AWSSSO_*`）の書き込み。例外を置かない | Security・Workloads・Sandbox |
    | `deny-root-user` | `aws:AssumedRoot` の無い root の要求 | Security・Workloads・Sandbox |
    | `deny-iam-user` | IAM user と長期の資格情報の作成 | Security・Workloads |
    | `deny-guardduty-stop` | GuardDuty の停止と削除 | Sandbox |
@@ -33,6 +33,8 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm・複製の role の変更。log-archive の CI の apply の role を除く（Bucket の inventory の設定は Batch Replication の role も除く） | Security |
    | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion）と、使うリージョン（repository-wide/ADR-0209）の外への要求。後者は、AWS の例の SCP の `NotAction` の Action と、メンバーの env の CI の plan・apply の role（その env のアカウントの ID で限る）と、`sts:AssumeRoot` の特権のセッションを除く | Security・Workloads・Sandbox |
    | `data-perimeter-prod-resources` | Prod の OU に在る resource への操作（role の引き受けを含む） | NonProd・Sandbox |
+
+   IAM Identity Center の role と SAML provider の文は、出力の鍵の Key Policy が読み手を permission set の role の名前の pattern で名指すので（state-backend/ADR-0201 決定10）、その pattern に当たる role と、その role の信頼が指す SAML provider を、メンバーの主体に作らせず書き換えさせないためのものである。メンバーで Identity Center がそれらを置くのは service-linked role で、SCP を受けない。Action は、ほかの文と同じ書き込みの動詞（`iam:Attach*`・`Create*`・`Delete*`・`Detach*`・`PassRole`・`Put*`・`Tag*`・`Untag*`・`Update*`）に限り、`*` にしない。`*` は role の ARN を Resource に持つ引き受けの Action まで含むからである。PolicyStaging で試す間は、この文を別の SCP `protect-identity-center-roles` に置き、最終の付け先へ広げる変更で `protect-governance-roles` へ移して `protect-identity-center-roles` を消す。理由は決定12 の `deny-unused-regions` と同じである。
 
    アカウント単位の安全側の設定の停止の拒否と、opt-in のリージョンの有効化の拒否（Security・Workloads・Sandbox）の中身は `account-baseline` が決める。使うリージョンの集合と、その外への要求を拒むことは repository-wide/ADR-0209 が決め、この usecase が文の形を決める。組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty とその通知、Inspector、Security Hub、Config の集約）を止める操作と有効にする操作の拒否（Security・Workloads・Sandbox）の中身は `security-tooling` が決める。監査ログの保管庫と鍵を守る拒否（Security）の中身は `audit-evidence` が決める。この usecase はそれらを付ける。
 
