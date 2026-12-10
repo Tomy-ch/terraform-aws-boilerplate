@@ -97,7 +97,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 - 保証しないこと: subscription filter（`logs:PutSubscriptionFilter`）。事象の写しを別の宛先へ送るだけで、Log Group の事象と metric filter を変えない
 - 保証しないこと: `DenyTrailKeyChange` が実環境で鍵の要求を拒むこと。鍵の ARN は作成まで決まらず、alias の付いた仮の鍵を作る要求は何かを変える（repository-wide/ADR-0702 決定27）ので、PolicyStaging でも広げた後も実環境では試さず、Policy Test と Unit Test の文の一致だけが見る。`DenyTrailAliasChange` が実環境で alias の要求を拒むことも同じである。その要求は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない
 - 保証しないこと: 組織の trail の Log Group の鍵の、rotation の無効化（`kms:DisableKeyRotation`）と grant の作成（`kms:CreateGrant`）。どちらも、trail の配送と Log Group の事象と alarm を止めず、隠さない。`DenyTrailKeyChange` が拒むのは、鍵を使えなくする操作（`kms:DisableKey`・`kms:PutKeyPolicy`・`kms:ScheduleKeyDeletion`）だけである
-- 保証しないこと: GuardDuty の finding の export 先の作成・変更・削除（`guardduty:CreatePublishingDestination`・`UpdatePublishingDestination`・`DeletePublishingDestination`）。この usecase は export を持たない。export 先の保護は、export を持つ決定が持つ
+- 保証しないこと: GuardDuty の finding の書き出し先の作成・変更・削除（`guardduty:CreatePublishingDestination`・`UpdatePublishingDestination`・`DeletePublishingDestination`）。書き出し先は security-tooling/ADR-0104 (guardduty-finding-export) が持つが、この SCP は書き出し先の Action を拒む文を持たない
 - 保証しないこと: 接頭辞 `<project>-security-sec-guardduty-` の rule・alarm・queue と、鍵の alias が、通知の経路の構成物だけであること。文は名前で拒むだけで、その名前の資源が何であるかを見ない
 - 保証しないこと: mute rule（`cloudwatch:PutAlarmMuteRule`）による alarm の通知の抑止が、実環境で拒まれること。文は Action を含むが、要求が alarm の ARN を評価に載せるかは確かめていない（未確認）
 - 保証しないこと: GuardDuty の finding の個別の archive と更新、Security Hub の finding の更新、alarm の状態の変更（`cloudwatch:SetAlarmState`）。人の triage と通知の経路の確認の操作である
