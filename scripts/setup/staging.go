@@ -995,7 +995,7 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return nothing
 	}
 
-	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行を2つとも出すので読む。
+	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行をすべて出すので読む。
 	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, nothing != nil)
 	if err != nil {
 		return err
@@ -1005,17 +1005,8 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return reportNothingStaged(w, profile, decl, plan, s)
 	}
 
-	if !s.role {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
-	}
-
-	// role が合っていてアカウントの情報を読めなかった失敗を、前提の不成立（終了コード 1）に化けさせない。
-	if s.accountErr != nil {
-		return s.accountErr
-	}
-
-	if !s.account {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	if err := s.require(profile, decl.breakGlassRole); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, s.want)
@@ -1023,21 +1014,44 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 	return nil
 }
 
-// sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）と、そのアカウントが ACTIVE の want か
-// （account）。accountErr は、account get-account-information を読めなかった失敗で、そのとき account は false。
+// sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）、そのアカウントが ACTIVE の want か
+// （account）、そのアカウントの ID が、管理アカウントが共有する parameter の sandbox の ID か（id）。accountErr と idErr は、
+// それぞれを読めなかった失敗で、そのとき account・id は false。
 type sandboxSession struct {
-	role, account bool
-	want          string
-	accountErr    error
+	role, account, id bool
+	want              string
+	accountErr, idErr error
 }
 
-// readSandboxSession は、sts get-caller-identity と account get-account-information を読む。sts の失敗は err で、account
-// の失敗は accountErr で返す。anyRole が false なら、role が違うと分かった時点で、アカウントを読まずに返す（account は false）。
+// require は、break-glass の role の、ACTIVE の sandbox のアカウントの、parameter の sandbox の ID のセッションであること。
+// 読めなかった失敗は前提の不成立（errPrecondition）に化けさせず、そのまま返す。
+func (s sandboxSession) require(profile, role string) error {
+	switch {
+	case !s.role:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+role+" のセッションではありません")
+	case s.accountErr != nil:
+		return s.accountErr
+	case s.idErr != nil:
+		return s.idErr
+	case !s.account:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	case !s.id:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは、共有の parameter の "+stagingEnv+" のアカウントではありません")
+	}
+
+	return nil
+}
+
+// readSandboxSession は、sts get-caller-identity、account get-account-information、組織の管理アカウントの ID と、それが共有する
+// メンバーアカウントの ID の parameter を読む。アカウントの名前は組織をまたいで一意でないので、ID で照らす。sts の失敗は err
+// で、アカウントの情報と ID の失敗は accountErr と idErr で返す。anyRole が false なら、role が違うと分かった時点で、ほかを
+// 読まずに返す（account・id は false）。
 func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxSession, error) {
 	s := sandboxSession{want: accountName(project, stagingEnv)}
 
 	var caller struct {
-		Arn string `json:"Arn"`
+		Account string `json:"Account"`
+		Arn     string `json:"Arn"`
 	}
 
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
@@ -1058,28 +1072,49 @@ func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxS
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
 		s.accountErr = quietAWS("account get-account-information", err)
-
-		return s, nil
+	} else {
+		s.account = account.Name == s.want && account.State == "ACTIVE"
 	}
 
-	s.account = account.Name == s.want && account.State == "ACTIVE"
+	s.id, s.idErr = sandboxIDMatches(c, project, caller.Account, caller.Arn)
 
 	return s, nil
 }
 
+// sandboxIDMatches は、資格情報のアカウント account が、組織の管理アカウントが共有する parameter の sandbox の ID であるか。
+// parameter の ARN の partition は資格情報の ARN から取る。parameter に sandbox が無ければ、読めない応答として扱う。
+func sandboxIDMatches(c *client, project, account, arn string) (bool, error) {
+	m := callerARN.FindStringSubmatch(arn)
+	if m == nil || !accountID.MatchString(account) || m[2] != account {
+		return false, xerrors.Wrap(errAWSResponse, "sts get-caller-identity: アカウント ID か ARN を読めません")
+	}
+
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return false, err
+	}
+
+	ids, err := readAccountIDsParameter(c, m[1], project, org.management)
+	if err != nil {
+		return false, err
+	}
+
+	id, ok := ids[stagingEnv]
+	if !ok {
+		return false, xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+stagingEnv+" がありません")
+	}
+
+	return id == account, nil
+}
+
 // reportNothingStaged は、試す要求が無いときの staging-probe の出力: 前提の行と試さないものを出し、errNothingStaged を返す。
 // 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。アカウントの
-// 情報を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
+// 情報か ID を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
 func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan stagingPlan, s sandboxSession) error {
 	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
 	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
-
-	account := "profile " + profile + " のアカウントが ACTIVE の " + s.want + " である"
-	if s.accountErr != nil {
-		account += "（読めない: " + s.accountErr.Error() + "）"
-	}
-
-	r.check(s.account, account)
+	r.check(s.account, unreadable("profile "+profile+" のアカウントが ACTIVE の "+s.want+" である", s.accountErr))
+	r.check(s.id, unreadable("profile "+profile+" のアカウントが、共有の parameter の "+stagingEnv+" のアカウントである", s.idErr))
 
 	printUntested(w, decl, plan)
 
@@ -1087,11 +1122,24 @@ func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan sta
 		return s.accountErr
 	}
 
+	if s.idErr != nil {
+		return s.idErr
+	}
+
 	if r.result() != nil {
 		return xerrors.Wrap(errNothingStaged, "sandbox の break-glass の role のセッションの前提が成り立ちません")
 	}
 
 	return errNothingStaged
+}
+
+// unreadable は、行の文に、読めなかった失敗を添える。err が nil ならそのまま。
+func unreadable(line string, err error) string {
+	if err == nil {
+		return line
+	}
+
+	return line + "（読めない: " + err.Error() + "）"
 }
 
 // printUntested は、試さない文と policy を、理由を添えて出す。
