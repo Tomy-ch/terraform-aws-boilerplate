@@ -95,6 +95,7 @@ Least Privilegeは一般にIAMの原則として語られるが、実際の権�
     - 前項の期間は、sandbox への apply の経路（ADR-0601 決定4）が配線されるか、v1.0.0 に達するかの早い方までとする <!-- v1.0.0 で削除: #141 -->
     - すべてのアカウント（管理アカウントを含む）に break-glass の role を置く。信頼条件は、管理アカウントの break-glass の IAM user に限り、MFA で認証したことを要求する。権限は AWS managed policy の `AdministratorAccess` とする。これは決定8・10 の例外である。緊急時に要る作業を前もって列挙できないためであり、例外は break-glass の role に限る
     - メンバーアカウントの break-glass の role を SCP の拒否から外すのは、回復を妨げる拒否（state の書き込みの拒否。ADR-0602 決定11）に限り、外すのは break-glass の role の ARN に限る。検知を止めることの拒否と、監査ログとその鍵を守る拒否からは外さない。緊急の作業にそれらは要らず、外すと管理アカウントの側が自分の記録を読めなくする経路になる
+    - v1.0.0 までは、使うリージョンの外への要求の拒否（organization-baseline/ADR-0101 決定12）からも、メンバーの env の break-glass の role を外す。所有者の手元の plan・apply と、VPC Block Public Access の取り込み直しが、既定で有効な全リージョンの統制を break-glass の role で読むためである。外すのは、名前とその env のアカウントの ID で限った ARN に限る。 <!-- v1.0.0 で削除: #141 -->
     - break-glass の IAM user のサインインと、break-glass の role の引き受けを、平時には起きない事象として必ず通知する（`ops-notification` の Topic）。管理アカウントの root の使用と `sts:AssumeRoot` の呼び出しも同じく通知する
     - 管理アカウントの root と、メンバーアカウントの root の集中管理（`sts:AssumeRoot`）は、break-glass が使えないときの最後の手段として残す。管理アカウントで `sts:AssumeRoot` を許す主体は、break-glass の role と、`sts:AssumeRoot` を条件なしの Deny で拒む `AdministratorAccess` の permission set に限る（管理アカウントには SCP が効かないので、IAM で限る）。後者の限定は誤操作の防止であって境界ではない（organization-baseline/ADR-0204）
 
