@@ -448,7 +448,7 @@ run "attachments" {
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
-      if aws_organizations_policy.this[split("/", k)[0]].type == "GUARDDUTY_POLICY"
+      if aws_organizations_policy.this[split("/", k)[0]].type == "GUARDDUTY_POLICY" || a.policy_id == aws_organizations_policy.this["guardduty-enablement"].id
       } == {
       "guardduty-enablement/sandbox"                = "ou-exam-sandboxx"
       "guardduty-enablement/policy-staging-sandbox" = "ou-exam-stagingx"

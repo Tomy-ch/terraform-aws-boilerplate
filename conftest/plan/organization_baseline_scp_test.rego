@@ -2459,6 +2459,7 @@ test_violation_guardduty_declaration_shape if {
 		with_key(decl, "guardduty", {"features": array.concat(guardduty_features, ["foundational"]), "runtime_agents": guardduty_agents}),
 		with_key(decl, "guardduty", {"features": array.concat(guardduty_features, [""]), "runtime_agents": guardduty_agents}),
 		with_key(decl, "guardduty", {"features": guardduty_features, "runtime_agents": array.concat(guardduty_agents, ["ec2_agent_management"])}),
+		with_key(decl, "guardduty", {"features": guardduty_features, "runtime_agents": []}),
 	] {
 		fixture.has("[PLAN-ORG-00] 宣言 organization_baseline.guardduty", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
 	}
@@ -2480,20 +2481,53 @@ test_violation_guardduty_in_two_inputs if {
 	fixture.has("[PLAN-ORG-14] 宣言の guardduty-enablement が、種類 GUARDDUTY_POLICY の policy として入力にちょうど1つありません", inspector_msgs(inp, decl))
 }
 
+# 宣言の address に別の型の policy が1つだけ在る形を、件数の規則が落とす。
+test_violation_guardduty_declared_address_other_type if {
+	other := change(guardduty_address, "aws_organizations_policy", {"id": "p-guardduty-enablement", "name": "tabp-guardduty-enablement", "type": "DECLARATIVE_POLICY_EC2", "content": json.marshal(valid_guardduty_doc)})
+	inp := fixture.plan(array.concat(array.concat(base_without_guardduty, [other]), array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments)))
+	fixture.has("[PLAN-ORG-14] 宣言の guardduty-enablement が、種類 GUARDDUTY_POLICY の policy として入力にちょうど1つありません", inspector_msgs(inp, decl))
+}
+
 test_violation_guardduty_type_not_enabled if {
 	rcs := replace_org(guardduty_rcs(valid_guardduty_doc), org_with(["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]))
 	only(inspector_msgs(fixture.plan(rcs), decl), sprintf("[PLAN-ORG-13] policy %s の種類 GUARDDUTY_POLICY が", [guardduty_address]))
 }
 
 test_violation_guardduty_document_shape if {
-	every doc in [
-		{},
-		object.union(valid_guardduty_doc, {"other": {}}),
-		{"guardduty": object.union(valid_guardduty_doc.guardduty, {"auto_enable": {}})},
-		{"guardduty": {"enablement": "all"}},
-	] {
-		only(inspector_msgs(guardduty_input(doc), decl), "[PLAN-ORG-14]")
+	every doc, want in {
+		json.marshal(object.union(valid_guardduty_doc, {"other": {}})): "[PLAN-ORG-14] guardduty-enablement の文書の最上位が guardduty だけではありません",
+		json.marshal({"guardduty": object.union(valid_guardduty_doc.guardduty, {"auto_enable": {}})}): "[PLAN-ORG-14] guardduty-enablement の文書の guardduty が enablement だけを持ちません",
+		json.marshal({"guardduty": {"enablement": "all"}}): "[PLAN-ORG-14] guardduty-enablement の文書の enablement が object ではありません",
+	} {
+		msgs := org14(inspector_msgs(guardduty_input(json.unmarshal(doc)), decl))
+		count(msgs) == 1
+		some m in msgs
+		startswith(m, want)
 	}
+	empty := org14(inspector_msgs(guardduty_input({}), decl))
+	every want in [
+		"[PLAN-ORG-14] guardduty-enablement の文書の最上位が guardduty だけではありません",
+		"[PLAN-ORG-14] guardduty-enablement の文書の guardduty が enablement だけを持ちません",
+		"[PLAN-ORG-14] guardduty-enablement の文書の enablement が object ではありません",
+	] {
+		some m in empty
+		startswith(m, want)
+	}
+}
+
+# 中身はリージョンごとに見る。東京のブロックだけを壊す。
+test_violation_guardduty_block_in_each_region if {
+	block := with_key(guardduty_block, "ebs_malware_protection", {"status": {"@@assign": "disabled"}})
+	only(inspector_msgs(guardduty_input(with_region("ap-northeast-1", block)), decl), "[PLAN-ORG-14] guardduty-enablement の ap-northeast-1 のブロックが")
+}
+
+# 期待のブロックは宣言から組む。保護プランを1つ減らした宣言では、元の文書を落とし、減らした文書を通す。
+test_guardduty_block_follows_declaration if {
+	fewer := [f | some f in guardduty_features; f != "ai_protection"]
+	d := with_key(decl, "guardduty", {"features": fewer, "runtime_agents": guardduty_agents})
+	fixture.has("[PLAN-ORG-14] guardduty-enablement の us-east-1 のブロックが", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
+	smaller := object.remove(guardduty_block, ["ai_protection"])
+	count(org14(inspector_msgs(guardduty_input({"guardduty": {"enablement": {r: smaller | some r in used_regions}}}), d))) == 0
 }
 
 # default は集合の外と将来のリージョンに当たる。使うリージョンの過不足も落とす。

@@ -1438,7 +1438,7 @@ deny contains msg if {
 
 deny contains msg if {
 	guardduty_doc
-	not is_object(guardduty_enablement)
+	not is_object(object.get(object.get(guardduty_doc, "guardduty", {}), "enablement", null))
 	msg := sprintf("[PLAN-ORG-14] %s の文書の enablement が object ではありません", [guardduty_key])
 }
 
