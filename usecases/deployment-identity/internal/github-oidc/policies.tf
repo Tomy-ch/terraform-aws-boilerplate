@@ -58,10 +58,10 @@ locals {
   security       = var.env == "security"
   image_registry = contains(["dev", "stg", "prd", "sandbox"], var.env)
   usecase_iam_all = {
-    "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = "*", enabled = true }
-    "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"], passed = "*", enabled = local.security }
-    "audit-evidence"   = { prefix = "${var.name_prefix}-audit-", passed_to = ["s3.amazonaws.com"], passed = "cfg-replication", enabled = local.object_lock_configurable }
-    "image-registry"   = { prefix = "${var.name_prefix}-ecr-", passed_to = [], passed = "*", enabled = local.image_registry }
+    "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = ["*"], enabled = true }
+    "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"], passed = ["*"], enabled = local.security }
+    "audit-evidence"   = { prefix = "${var.name_prefix}-audit-", passed_to = ["s3.amazonaws.com"], passed = ["cfg-replication", "gd-replication"], enabled = local.object_lock_configurable }
+    "image-registry"   = { prefix = "${var.name_prefix}-ecr-", passed_to = [], passed = ["*"], enabled = local.image_registry }
   }
   usecase_iam           = { for k, u in local.usecase_iam_all : k => u if u.enabled }
   boundary_policy_names = { for k in keys(local.usecase_iam) : k => "${var.name_prefix}-ci-boundary-${k}" }
@@ -328,7 +328,7 @@ locals {
   workload_log_delivery_id_arns = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:logs:${x}:delivery:*"]
   workload_alarm_arns           = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:cloudwatch:${x}:alarm:${var.name_prefix}-*"]
   object_lock_configurable      = var.env == "log-archive"
-  storage_read_statements = [
+  storage_read_statements = concat([
     { Sid = "ReadWorkloadBuckets", Effect = "Allow", Action = sort(concat(local.bucket_read_actions, ["s3:GetMetricsConfiguration", "s3:ListBucket"])), Resource = local.workload_bucket_arn },
     {
       Sid      = "ReadWorkloadLogs"
@@ -340,7 +340,9 @@ locals {
     { Sid = "DescribeLogGroups", Effect = "Allow", Action = "logs:DescribeLogGroups", Resource = "*" },
     { Sid = "DescribeLogResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
     { Sid = "ReadWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = local.workload_alarm_arns },
-  ]
+    ], [for s in [
+      { Sid = "ReadGuardDutyFolders", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectTagging"], Resource = local.audit_evidence_folder_arn },
+  ] : s if local.object_lock_configurable])
   # Object Lock の既定の保持の書き込みは、取り消せない保持を掛けるので、log-archive に限る（決定13）。
   # Object Lock を有効にした CreateBucket もこの Action を要する。
   storage_manage_statements = concat([
@@ -515,7 +517,7 @@ locals {
       Sid       = "PassWorkloadRoles"
       Effect    = "Allow"
       Action    = "iam:PassRole"
-      Resource  = ["${local.iam_arn_prefix}:role/${u.prefix}${u.passed}"]
+      Resource  = [for p in u.passed : "${local.iam_arn_prefix}:role/${u.prefix}${p}"]
       Condition = { StringEquals = { "iam:PassedToService" = u.passed_to } }
     }
   } }
@@ -560,6 +562,7 @@ locals {
       { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = local.finding_notification_queue_arn },
     ],
     local.security_tooling_finding_export_manage_statements,
+    local.security_tooling_finding_export_destination_statements,
     [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
@@ -577,11 +580,17 @@ locals {
     ],
   )
   # CreatePublishingDestination は resource 型を持たない（Service Authorization Reference）。tag を付けないので TagResource を
-  # 与えない。保管庫の Bucket Policy が CI の role を許さないので、S3 の Action は与えない（security-tooling/ADR-0104）。
+  # 与えない。GuardDuty は書き出しを設定する主体に、宛先の Bucket の GetBucketLocation と PutObject を求める（GuardDuty User
+  # Guide「Exporting generated findings to Amazon S3」）。宛先の GuardDuty の受けの Bucket の Bucket Policy はこの role を許さない
+  # （security-tooling/ADR-0104 決定4）。S3 の Action の aws:RequestedRegion は Bucket のリージョンなので、region の Deny に入れない。
   security_tooling_finding_export_manage_statements = [for s in [
     { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
     { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = local.finding_destination_arn },
   ] : s if local.baseline_supported]
+  security_tooling_finding_export_destination_statements = flatten([for id in compact([var.log_archive_account_id]) : [for s in [
+    { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an" },
+    { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an/AWSLogs/${data.aws_caller_identity.current.account_id}/GuardDuty/*" },
+  ] : s if local.baseline_supported]])
   # Provider は書き出し先の tag を DescribePublishingDestination の応答から取り、ListTagsForResource を呼ばない。作成の後も、
   # 状態が PUBLISHING になるまで DescribePublishingDestination で待つ。
   security_tooling_finding_export_read_statements = [for s in [
@@ -618,11 +627,17 @@ locals {
     ],
   )
 
-  # Config の受けの Bucket の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106 決定1・4 が決める。
-  # audit-evidence の role は inline policy だけを持つので、customer managed policy の付与と書き込みを置かない。
-  audit_evidence_landing_bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}cfg-*"
+  # 受けの Bucket（Config と GuardDuty）の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106
+  # 決定1・4 が決める。audit-evidence の role は inline policy だけを持つので、customer managed policy の付与と書き込みを置かない。
+  audit_evidence_landing_bucket_arns = [for k in ["cfg", "gd"] : "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}${k}-*"]
+  # GuardDuty の受けの Bucket の folder（audit-evidence/ADR-0106 決定9）。Bucket Policy が、この role の書き込みを folder の key に限る。
+  audit_evidence_folder_arn = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}gd-*/AWSLogs/*/GuardDuty/*/"
   audit_evidence_manage_statements = concat(
-    [{ Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = local.audit_evidence_landing_bucket_arn }],
+    [
+      { Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = local.audit_evidence_landing_bucket_arns },
+      # aws_s3_object の Create は PutObject を、Read は HeadObject（s3:GetObject）と tag の読み取りを呼ぶ（Provider 6.73.0）。
+      { Sid = "WriteGuardDutyFolders", Effect = "Allow", Action = "s3:PutObject", Resource = local.audit_evidence_folder_arn },
+    ],
     flatten([for k, s in local.usecase_iam_statements : [s.manage_roles, s.pass_roles] if k == "audit-evidence"]),
   )
 
@@ -772,18 +787,18 @@ locals {
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
     # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
     "audit-evidence" = [
-      { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = local.audit_evidence_landing_bucket_arn },
+      { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = local.audit_evidence_landing_bucket_arns },
       {
         Sid      = "LandingObjects"
         Effect   = "Allow"
         Action   = ["s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl", "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging", "s3:InitiateReplication"]
-        Resource = "${local.audit_evidence_landing_bucket_arn}/*"
+        Resource = [for a in local.audit_evidence_landing_bucket_arns : "${a}/*"]
       },
       {
         Sid      = "ReplicateToVault"
         Effect   = "Allow"
         Action   = ["s3:ReplicateObject", "s3:ReplicateTags"]
-        Resource = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}${data.aws_caller_identity.current.account_id}-*/AWSLogs/*/Config/*"
+        Resource = [for w in ["Config", "GuardDuty"] : "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}${data.aws_caller_identity.current.account_id}-*/AWSLogs/*/${w}/*"]
       },
       {
         Sid       = "UseKeysViaS3"
