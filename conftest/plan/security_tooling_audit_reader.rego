@@ -60,6 +60,58 @@ empty(x) if {
 	count(x) == 0
 }
 
+# --- 検査する資源の外から取る期待 ---
+
+# 読み手の permission set の名前は宣言から、role の名前と保管庫の Bucket と鍵は、同じ plan の組織の trail から取る。trail と
+# 調査用の role は、同じ入力 archive を受ける（security-tooling/ADR-0501 決定1・3）。
+st_decl := object.get(data.policy_plan, "security_tooling", {})
+
+permission_set := v if {
+	v := object.get(st_decl, "audit_reader_permission_set", null)
+	is_string(v)
+	regex.match(`^[A-Za-z0-9+=,.@-]{1,32}$`, v)
+}
+
+deny contains msg if {
+	not permission_set
+	msg := "[PLAN-SECTOOL-16] 宣言 security_tooling.audit_reader_permission_set が無いか、_ を含まない permission set の名前ではありません"
+}
+
+trail := c.rc.change.after if {
+	some c in lib.changes
+	c.rc.address == object.get(st_decl, "trail", null)
+	is_object(c.rc.change.after)
+}
+
+trail_string(attr) := v if {
+	v := object.get(trail, attr, null)
+	is_string(v)
+	v != ""
+}
+
+deny contains msg if {
+	well_formed
+	not trail_string("name")
+	msg := "[PLAN-SECTOOL-16] 宣言 security_tooling.trail の組織の trail が入力に無いか、name が plan で決まりません。調査用の role の名前を照らせません"
+}
+
+deny contains msg if {
+	well_formed
+	trail
+	some attr in ["s3_bucket_name", "kms_key_id"]
+	not trail_string(attr)
+	msg := sprintf("[PLAN-SECTOOL-16] 組織の trail の %s が plan で決まりません。調査用の role が読む保管庫を照らせません", [attr])
+}
+
+expected_role_name := concat("", [trim_suffix(trail_string("name"), "-organization"), "-security-sec-audit-reader"]) if endswith(trail_string("name"), "-organization")
+
+deny contains msg if {
+	role_name
+	expected_role_name
+	role_name != expected_role_name
+	msg := sprintf("[PLAN-SECTOOL-16] %s の name %s が、組織の trail の名前から組んだ %s ではありません", [address("role"), role_name, expected_role_name])
+}
+
 # 文の Action を、小文字の集合で読む。文字列でない要素を捨てて数えない。
 actions(s) := {lower(a) | some a in lib.as_array(object.get(s, "Action", [])); is_string(a)}
 
@@ -120,19 +172,24 @@ trust_ok if {
 	count(lib.as_array(s.Action)) == 1
 	object.keys(s.Condition) == {"ArnLike"}
 	object.keys(s.Condition.ArnLike) == {"aws:PrincipalArn"}
-	patterns := lib.as_array(s.Condition.ArnLike["aws:PrincipalArn"])
-	count(patterns) == 1
-	regex.match(
-		sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/(?:[a-z]{2}(?:-[a-z]+)+-[0-9]/)?AWSReservedSSO_[A-Za-z0-9+=,.@_-]+_\*$`, [boundary_partition, boundary_account]),
-		patterns[0],
-	)
+	lib.as_array(s.Condition.ArnLike["aws:PrincipalArn"]) == [expected_pattern]
 }
+
+# identity source の region は、provider の region（保管庫の鍵の region）と同じとして扱う。us-east-1 では path に region の段が無い
+# （IAM Identity Center User Guide「Referencing permission sets in resource policies」）。
+identity_center_region := split(trail_string("kms_key_id"), ":")[3]
+
+region_segment := "" if identity_center_region == "us-east-1"
+
+region_segment := sprintf("%s/", [identity_center_region]) if identity_center_region != "us-east-1"
+
+expected_pattern := sprintf("arn:%s:iam::%s:role/aws-reserved/sso.amazonaws.com/%sAWSReservedSSO_%s_*", [boundary_partition, boundary_account, region_segment, permission_set])
 
 deny contains msg if {
 	trust
 	boundary_account
 	not trust_ok
-	msg := sprintf("[PLAN-SECTOOL-16] %s の信頼が、このアカウント %s の root を Principal にし、aws:PrincipalArn を ArnLike でこのアカウントの permission set の role の pattern 1つに限る、sts:AssumeRole だけの文1つではありません", [address("role"), boundary_account])
+	msg := sprintf("[PLAN-SECTOOL-16] %s の信頼が、このアカウント %s の root を Principal にし、aws:PrincipalArn を ArnLike で、宣言の permission set の role の pattern（region は組織の trail の鍵の region）1つに限る、sts:AssumeRole だけの文1つではありません", [address("role"), boundary_account])
 }
 
 # --- inline policy ---
@@ -167,8 +224,7 @@ bucket_arn := r if {
 	rs := lib.as_array(object.get(s, "Resource", []))
 	count(rs) == 1
 	r := rs[0]
-	is_string(r)
-	regex.match(`^arn:aws(?:-[a-z]+)*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, r)
+	r == sprintf("arn:%s:s3:::%s", [boundary_partition, trail_string("s3_bucket_name")])
 }
 
 plain_allow(s, keys) if {
@@ -195,7 +251,7 @@ decrypt_ok if {
 	plain_allow(s, {"Effect", "Action", "Resource", "Condition"})
 	actions(s) == {"kms:decrypt"}
 	rs := lib.as_array(s.Resource)
-	count(rs) == 1
+	rs == [trail_string("kms_key_id")]
 	regex.match(`^arn:aws(?:-[a-z]+)*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$`, rs[0])
 	# 別のアカウントの鍵に限る。同じアカウントの鍵の暗号操作は、Key Policy の名指しだけで足りる（repository-wide/ADR-0301 決定12）。
 	split(rs[0], ":")[1] == boundary_partition
@@ -217,7 +273,7 @@ deny contains msg if {
 deny contains msg if {
 	role_policy
 	not bucket_ok
-	msg := sprintf("[PLAN-SECTOOL-16] %s の ReadArchiveBucket が、保管庫の Bucket 1つへの s3:ListBucket・s3:ListBucketVersions だけの Allow ではありません", [address("role_policy")])
+	msg := sprintf("[PLAN-SECTOOL-16] %s の ReadArchiveBucket が、組織の trail の配信先の保管庫の Bucket 1つへの s3:ListBucket・s3:ListBucketVersions だけの Allow ではありません", [address("role_policy")])
 }
 
 deny contains msg if {
@@ -229,14 +285,14 @@ deny contains msg if {
 deny contains msg if {
 	role_policy
 	not decrypt_ok
-	msg := sprintf("[PLAN-SECTOOL-16] %s の DecryptArchiveViaS3 が、別のアカウントの鍵1つの kms:Decrypt だけを、その鍵のリージョンの S3 を経て、保管庫の AWSLogs/ の下の暗号化コンテキストに限る Allow ではありません", [address("role_policy")])
+	msg := sprintf("[PLAN-SECTOOL-16] %s の DecryptArchiveViaS3 が、組織の trail の鍵と同じ、別のアカウントの鍵1つの kms:Decrypt だけを、その鍵のリージョンの S3 を経て、保管庫の AWSLogs/ の下の暗号化コンテキストに限る Allow ではありません", [address("role_policy")])
 }
 
 # PLAN-IAM-04 の除外の宣言が、この文を名指すこと（repository-wide/ADR-0301 決定12 の但し書き）。
 deny contains msg if {
 	well_formed
-	not {"address": address("role_policy"), "sid": "DecryptArchiveViaS3"} in object.get(data.policy_plan, "cross_account_key_readers", [])
-	msg := sprintf("[PLAN-SECTOOL-16] 宣言 cross_account_key_readers が、%s の DecryptArchiveViaS3 を名指していません", [address("role_policy")])
+	object.get(data.policy_plan, "cross_account_key_readers", null) != [{"address": address("role_policy"), "sid": "DecryptArchiveViaS3"}]
+	msg := sprintf("[PLAN-SECTOOL-16] 宣言 cross_account_key_readers が、%s の DecryptArchiveViaS3 の1組だけの配列ではありません。外す文を足すときは、それを見る規則も足す", [address("role_policy")])
 }
 
 # --- 宣言の外の付与 ---
@@ -274,6 +330,31 @@ deny contains msg if {
 	not c.rc.address in declared_grants
 	same_role(attribute(c.rc, attr))
 	msg := sprintf("[PLAN-SECTOOL-16] %s: %s が、宣言した role %s に、宣言のほかの inline policy か managed policy を付けています", [c.path, c.rc.address, address("role")])
+}
+
+# 付与先が plan で決まらない宣言の外の付与は、調査用の role への付与でないと確かめられないので落とす。
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	attr := grant_types[c.rc.type]
+	not c.rc.address in declared_grants
+	not is_string(attribute(c.rc, attr))
+	msg := sprintf("[PLAN-SECTOOL-16] %s: %s の付与先の role の名前が plan で決まらないので、調査用の role %s への付与でないことを確かめられません", [c.path, c.rc.address, address("role")])
+}
+
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	not every_role_known(c.rc)
+	msg := sprintf("[PLAN-SECTOOL-16] %s: %s の付与先の role の名前が plan で決まらないので、調査用の role %s への付与でないことを確かめられません", [c.path, c.rc.address, address("role")])
+}
+
+every_role_known(rc) if {
+	not lib.unknown_value(object.get(object.get(rc.change, "after_unknown", {}), "roles", false))
+	every r in lib.as_array(object.get(object.get(rc.change, "after", {}), "roles", [])) {
+		is_string(r)
+	}
 }
 
 # --- 排他の一覧 ---

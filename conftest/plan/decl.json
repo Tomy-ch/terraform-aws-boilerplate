@@ -1442,6 +1442,7 @@
         "policies_exclusive": "module.security_tooling.module.audit_reader[0].aws_iam_role_policies_exclusive.this",
         "attachments_exclusive": "module.security_tooling.module.audit_reader[0].aws_iam_role_policy_attachments_exclusive.this"
       },
+      "audit_reader_permission_set": "tabp-audit-reader",
       "aggregator": {
         "aggregator": "module.security_tooling.module.config_aggregator.aws_config_configuration_aggregator.this",
         "role": "module.security_tooling.module.config_aggregator.aws_iam_role.this",

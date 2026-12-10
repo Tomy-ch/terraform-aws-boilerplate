@@ -345,3 +345,16 @@ test_violation_malformed_cross_account_key_readers if {
 		fixture.has("[PLAN-IAM-04] data.policy_plan.cross_account_key_readers[0]", p.deny) with input as fixture.plan([fixture.role_policy([fixture.allow("s3:GetObject")])]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as d
 	}
 }
+
+test_violation_cross_account_key_readers_not_array_or_duplicated if {
+	every pr in [
+		[{"address": reader_address, "sid": "DecryptArchiveViaS3"}, "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers が配列ではありません"],
+		[[reader_decl[0], reader_decl[0]], "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers に同じ組が重なっています"],
+	] {
+		fixture.has(pr[1], p.deny) with input as fixture.plan([fixture.role_policy([fixture.allow("s3:GetObject")])]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as pr[0]
+	}
+	# 配列でない宣言では、宣言と同じ文も外さない。
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	msgs := p.deny with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl[0]
+	count([m | some m in msgs; contains(m, "KMS の暗号操作 kms:decrypt")]) == 1
+}

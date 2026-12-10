@@ -53,7 +53,13 @@ policies_exclusive := rc(d.policies_exclusive, "aws_iam_role_policies_exclusive"
 
 attachments_exclusive := rc(d.attachments_exclusive, "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-security-sec-audit-reader", "policy_arns": []})
 
-valid := [role, role_policy, policies_exclusive, attachments_exclusive]
+trail := rc(data.policy_plan.security_tooling.trail, "aws_cloudtrail", {
+	"name": "tabp-organization",
+	"s3_bucket_name": "tabp-log-archive-audit-222222222222-ap-northeast-1-an",
+	"kms_key_id": key,
+})
+
+valid := [role, role_policy, policies_exclusive, attachments_exclusive, trail]
 
 patch(x, ops) := json.patch(x, ops)
 
@@ -78,13 +84,38 @@ test_pass_shape if {
 test_pass_readback_shape if {
 	readback_trust := object.union(trust_statement, {"Action": ["sts:AssumeRole"], "Principal": {"AWS": ["arn:aws:iam::111111111111:root"]}})
 	readback_attachments := with_after(attachments_exclusive, "policy_arns", null)
-	count(msgs([role_with([readback_trust]), role_policy, policies_exclusive, readback_attachments])) == 0
+	count(msgs([role_with([readback_trust]), role_policy, policies_exclusive, readback_attachments, trail])) == 0
 }
 
 # us-east-1 の identity source の role の path は region の段を持たない。
+us_east_1_key := "arn:aws:kms:us-east-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+
+us_east_1_decrypt := object.union(decrypt_statement, {"Resource": us_east_1_key, "Condition": {"StringEquals": {"kms:ViaService": "s3.us-east-1.amazonaws.com"}}})
+
+us_east_1_trust := object.union(trust_statement, {"Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-audit-reader_*"}}})
+
 test_pass_us_east_1_identity_source if {
-	t := object.union(trust_statement, {"Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-audit-reader_*"}}})
-	count(msgs(replace(valid, 0, role_with([t])))) == 0
+	rcs := [role_with([us_east_1_trust]), role_policy_with([list_statement, get_statement, us_east_1_decrypt]), policies_exclusive, attachments_exclusive, with_after(trail, "kms_key_id", us_east_1_key)]
+	count(msgs(rcs)) == 0
+}
+
+# 区別のための対: us-east-1 の pattern は、region の段を持つ鍵の region では通らない。
+test_violation_identity_source_region_mismatch if {
+	only("[PLAN-SECTOOL-16]", msgs(replace(valid, 0, role_with([us_east_1_trust]))))
+}
+
+# 形を保ったまま、名前・Bucket・鍵・permission set だけを取り違えたものを落とす。
+test_violation_expectations_from_outside if {
+	fixture.has("[PLAN-SECTOOL-16]", msgs(replace(valid, 0, with_after(role, "name", "tabp-security-sec-audit-readers"))))
+	fixture.has("[PLAN-SECTOOL-16]", msgs(replace(valid, 4, with_after(trail, "s3_bucket_name", "tabp-log-archive-audit-222222222222-ap-northeast-1-an2"))))
+	fixture.has("[PLAN-SECTOOL-16]", msgs(replace(valid, 4, with_after(trail, "kms_key_id", "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789"))))
+	fixture.has("[PLAN-SECTOOL-16]", p.deny) with input as fixture.plan(valid) with data.policy_plan as object.union(data.policy_plan, {"security_tooling": {"audit_reader_permission_set": "tabp-terraform-plan"}})
+	every v in [null, "", "tabp_audit_reader", 1] {
+		fixture.has("[PLAN-SECTOOL-16] 宣言 security_tooling.audit_reader_permission_set", p.deny) with input as fixture.plan(valid) with data.policy_plan as object.union(data.policy_plan, {"security_tooling": {"audit_reader_permission_set": v}})
+	}
+	every attr in ["s3_bucket_name", "kms_key_id"] {
+		fixture.has("[PLAN-SECTOOL-16] 組織の trail の", msgs(replace(valid, 4, with_after(trail, attr, null))))
+	}
 }
 
 # with は object を基の data へ重ねるので、宣言の object ごと差し替える。
@@ -98,8 +129,9 @@ test_violation_declaration if {
 
 test_violation_declared_resource_missing if {
 	every i in numbers.range(0, 3) {
-		fixture.has("[PLAN-SECTOOL-16] 宣言した", msgs(array.concat(array.slice(valid, 0, i), array.slice(valid, i + 1, 4))))
+		fixture.has("[PLAN-SECTOOL-16] 宣言した", msgs(array.concat(array.slice(valid, 0, i), array.slice(valid, i + 1, count(valid)))))
 	}
+	fixture.has("[PLAN-SECTOOL-16] 宣言 security_tooling.trail", msgs(array.slice(valid, 0, 4)))
 }
 
 test_violation_role if {
@@ -166,7 +198,9 @@ test_violation_role_policy if {
 }
 
 test_violation_key_reader_not_declared if {
-	only("[PLAN-SECTOOL-16] 宣言 cross_account_key_readers", p.deny) with input as fixture.plan(valid) with data.policy_plan.cross_account_key_readers as []
+	every v in [[], null, {"address": d.role_policy, "sid": "DecryptArchiveViaS3"}, [{"address": d.role_policy, "sid": "DecryptArchiveViaS3"}, {"address": "module.x.aws_iam_role_policy.this", "sid": "Other"}]] {
+		only("[PLAN-SECTOOL-16] 宣言 cross_account_key_readers", p.deny) with input as fixture.plan(valid) with data.policy_plan.cross_account_key_readers as v
+	}
 }
 
 test_violation_exclusives if {
@@ -194,4 +228,22 @@ test_violation_grant_outside_declaration if {
 	] {
 		only("[PLAN-SECTOOL-16]", msgs(array.concat(valid, [x])))
 	}
+}
+
+# 付与先が plan で決まらない宣言の外の付与は、調査用の role への付与でないと確かめられない。
+test_violation_grant_target_unknown if {
+	every x in [
+		patch(rc("module.x.aws_iam_role_policy.other", "aws_iam_role_policy", {"name": "x", "policy": "{}"}), [{"op": "add", "path": "/change/after_unknown/role", "value": true}]),
+		patch(rc("module.x.aws_iam_role_policy_attachment.other", "aws_iam_role_policy_attachment", {"policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/role", "value": true}]),
+		patch(rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": [], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/roles", "value": true}]),
+		patch(rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": ["known", null], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/roles", "value": [false, true]}]),
+	] {
+		only("[PLAN-SECTOOL-16]", msgs(array.concat(valid, [x])))
+	}
+}
+
+# 区別のための対: 付与先が決まっている、ほかの role への付与は通る。
+test_pass_grant_to_other_known_role if {
+	x := rc("module.x.aws_iam_role_policy.other", "aws_iam_role_policy", {"role": "tabp-security-sec-other", "name": "x", "policy": "{}"})
+	count(msgs(array.concat(valid, [x]))) == 0
 }
