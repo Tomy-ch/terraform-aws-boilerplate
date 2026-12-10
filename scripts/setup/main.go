@@ -103,6 +103,8 @@
 //
 //	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、使うリージョン（provider のリージョンと us-east-1）のそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
 //	account-baseline-security-contact 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（値は出さない）
+//	account-baseline-deny-probe       sandbox の break-glass の role の資格情報で、deny-baseline-stop が拒むべき要求を、拒まれなければ
+//	                                  何も変えない形で1つずつ打ち、SCP の明示の拒否で拒まれたかを行ごとに出す（-env sandbox）
 //
 // 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の
 // region、-usecase は usecases/ops-notification）:
@@ -254,7 +256,10 @@ type entry struct {
 	// ec2Report は、資格情報が組織の管理アカウントの report の role のセッションであることを、書き込まない入口でも
 	// 前提にするか。
 	ec2Report bool
-	run       func(o options, c *client, t *terminal, org organization) error
+	// baselineDeny は、資格情報が ACTIVE の sandbox の break-glass の role のセッションであることを前提にするか
+	// （account-baseline-deny-probe）。
+	baselineDeny bool
+	run          func(o options, c *client, t *terminal, org organization) error
 }
 
 var entries = map[string]entry{
@@ -571,6 +576,17 @@ var entries = map[string]entry{
 			return checkAccountBaselinePreflight(o, c, t.out)
 		},
 	},
+	"account-baseline-deny-probe": {
+		writes: []string{
+			configCLI + " stop-configuration-recorder", configCLI + " delete-configuration-recorder", configCLI + " delete-delivery-channel",
+			configCLI + " delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
+			"ssm update-service-setting", "iam delete-account-alias",
+		},
+		terraform: true, needsEnv: true, baselineDeny: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return probeBaselineDeny(o, baselineDenyPlan, c, t)
+		},
+	},
 	"finops-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -875,7 +891,7 @@ func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
-	if len(e.writes) > 0 || e.ec2Report || e.sandbox {
+	if len(e.writes) > 0 || e.ec2Report || e.sandbox || e.baselineDeny {
 		check := requireManagementAccount
 
 		switch {
@@ -885,6 +901,8 @@ func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 			check = requireBootstrapUser
 		case e.account:
 			check = requireAccountCaller
+		case e.baselineDeny:
+			check = func(c *client, profile string, w io.Writer) error { return requireBaselineDenyCaller(o, c, profile, w) }
 		case e.sandbox:
 			check = func(c *client, profile string, w io.Writer) error {
 				return requireSandboxBreakGlass(o, stagingProbePlan, c, profile, w)
