@@ -180,6 +180,8 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/workloads"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/sandbox"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/security"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/workloads"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/security"]
