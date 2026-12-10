@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 // providerBody は、provider_schemas の値（Provider のアドレス → resource_schemas）を組みます。型の名前は

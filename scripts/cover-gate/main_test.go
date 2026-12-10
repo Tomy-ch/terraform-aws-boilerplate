@@ -12,8 +12,8 @@ import (
 )
 
 // coverOutput は、`go tool cover -func` の出力形式（関数ごとの行＋末尾の total 行）を模したものです。
-const coverOutput = `github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors/user.go:12:	New		100.0%
-github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors/user.go:30:	Rename		75.0%
+const coverOutput = `terraform-aws-boilerplate/scripts/lib/xerrors/user.go:12:	New		100.0%
+terraform-aws-boilerplate/scripts/lib/xerrors/user.go:30:	Rename		75.0%
 total:						(statements)	87.5%
 `
 
@@ -56,7 +56,7 @@ func Test_parseTotal(t *testing.T) {
 		t.Run("total 行が無ければエラーにする", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := parseTotal("github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors/user.go:12:\tNew\t100.0%\n")
+			_, err := parseTotal("terraform-aws-boilerplate/scripts/lib/xerrors/user.go:12:\tNew\t100.0%\n")
 			require.ErrorIs(t, err, errNoTotalLine)
 			assert.Contains(t, err.Error(), "no total line")
 		})
@@ -286,7 +286,7 @@ func Test_coverTotal(t *testing.T) {
 			// パッケージの実在する範囲を指す必要がある。テストの cwd は自パッケージなので、
 			// module の根は1つ上。
 			path := filepath.Join(t.TempDir(), "coverage.out")
-			body := "mode: set\ngithub.com/Tomy-ch/terraform-aws-boilerplate/scripts/cover-gate/main.go:97.44,99.2 1 1\n"
+			body := "mode: set\nterraform-aws-boilerplate/scripts/cover-gate/main.go:97.44,99.2 1 1\n"
 			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 
 			got, err := coverTotal("..", path)
@@ -316,7 +316,7 @@ func Test_coverTotal(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(t.TempDir(), "coverage.out")
-			body := "mode: set\ngithub.com/Tomy-ch/terraform-aws-boilerplate/scripts/cover-gate/main.go:97.44,99.2 1 1\n"
+			body := "mode: set\nterraform-aws-boilerplate/scripts/cover-gate/main.go:97.44,99.2 1 1\n"
 			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 
 			_, err := coverTotal(t.TempDir(), path)

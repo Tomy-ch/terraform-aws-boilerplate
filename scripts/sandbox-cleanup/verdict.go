@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const resultsDir = "results"

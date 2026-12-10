@@ -30,9 +30,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cooldown"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdfence"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/cooldown"
+	"terraform-aws-boilerplate/scripts/lib/mdfence"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (

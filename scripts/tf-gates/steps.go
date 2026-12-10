@@ -14,11 +14,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/misetoml"
+	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 type toolFunc = toolrun.Func

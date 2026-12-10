@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // RecordFile は、apply が書く記録の、作業ディレクトリからの相対の名前。

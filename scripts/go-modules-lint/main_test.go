@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
 )
 
 // editorconfig-checker-disable -- raw string の fixture は埋め込んだ YAML / シェルの字下げを持つ。撤回: fixture を外部ファイルへ移したとき

@@ -9,7 +9,7 @@ package harden
 import (
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
+	"terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
 const (

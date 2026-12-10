@@ -19,16 +19,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
+	"terraform-aws-boilerplate/scripts/lib/policyresult"
+	"terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"terraform-aws-boilerplate/scripts/lib/tfoutput"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // CI の plan と apply の入口の段（ci.mk の CI_PLAN と CI_APPLY）。段ごとに起動する道具は ADR-0702 決定3・24 に従い、

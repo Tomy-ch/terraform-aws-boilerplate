@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // statementKeys は、endpoint policy の文が持ってよい key。ほかの key（NotAction・NotResource・NotPrincipal など）は、

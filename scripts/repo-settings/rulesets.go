@@ -11,9 +11,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 役割ごとの ruleset の宣言の置き場（ADR-0603 決定35）。生成する範囲は .github/settings/README.md の rulesets/ 節。

@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/mdscan"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var (

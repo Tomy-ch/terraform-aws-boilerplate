@@ -5,7 +5,7 @@ import (
 	"io"
 	"regexp"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // assumedRoleARN は、引き受けた role の session の ARN。role の名前（path を持たない）を取り出す。

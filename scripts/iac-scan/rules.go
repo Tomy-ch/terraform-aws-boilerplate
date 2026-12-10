@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // ruleMember は、semgrep-rules の tarball のうち写す member です（先頭の段は tarball の最上位のディレクトリ）。

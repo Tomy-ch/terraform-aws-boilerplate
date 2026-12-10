@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // showInspectorStatus は、Inspector の有効化の policy を付ける前と後の観測: 判定せずに、Root での INSPECTOR_POLICY の状態と、
