@@ -87,10 +87,15 @@ unused_account_ids := {
 	"dev": "818181818181", "stg": "828282828282", "prd": "838383838383",
 }
 
-unused_exceptions := [sprintf("arn:aws:iam::%s:role/tabp-%s-ci-%s", [unused_account_ids[env], env, suffix]) |
+unused_ci_exceptions := [sprintf("arn:aws:iam::%s:role/tabp-%s-ci-%s", [unused_account_ids[env], env, suffix]) |
 	some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]
 	some suffix in ["plan", "apply"]
 ]
+
+# メンバーの env の break-glass の role（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
+unused_break_glass_exceptions := [sprintf("arn:aws:iam::%s:role/break-glass/tabp-break-glass", [unused_account_ids[env]]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]] # v1.0.0 で削除: #141
+
+unused_exceptions := array.concat(unused_ci_exceptions, unused_break_glass_exceptions)
 
 enable_region_statement := {"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*"}
 
@@ -574,6 +579,20 @@ test_violation_unused_regions_exceptions if {
 		fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as pp(decl)
 	}
 }
+
+# v1.0.0 までの break-glass の role の例外は、env ごとの宣言のアカウントの ID と、plan の break-glass の role の path と名前で組む。 v1.0.0 で削除: #141
+test_violation_unused_regions_break_glass_exceptions if { # v1.0.0 で削除: #141
+	cases := { # v1.0.0 で削除: #141
+		"break-glass の role が無い": unused_ci_exceptions, # v1.0.0 で削除: #141
+		"1つ欠ける": array.concat(unused_ci_exceptions, array.slice(unused_break_glass_exceptions, 1, 6)), # v1.0.0 で削除: #141
+		"アカウントが別の env": array.concat(unused_ci_exceptions, array.concat(array.slice(unused_break_glass_exceptions, 1, 6), ["arn:aws:iam::999999999999:role/break-glass/tabp-break-glass"])), # v1.0.0 で削除: #141
+		"path が違う": array.concat(unused_ci_exceptions, array.concat(array.slice(unused_break_glass_exceptions, 1, 6), ["arn:aws:iam::123456789012:role/tabp-break-glass"])), # v1.0.0 で削除: #141
+		"アカウントが *": array.concat(unused_ci_exceptions, array.concat(array.slice(unused_break_glass_exceptions, 1, 6), ["arn:aws:iam::*:role/break-glass/tabp-break-glass"])), # v1.0.0 で削除: #141
+	} # v1.0.0 で削除: #141
+	every _, v in cases { # v1.0.0 で削除: #141
+		fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as pp(decl) # v1.0.0 で削除: #141
+	} # v1.0.0 で削除: #141
+} # v1.0.0 で削除: #141
 
 # 12個すべてを別の project に揃えても、policy の名前の project と違えば落とす。
 test_violation_unused_regions_exceptions_other_project if {

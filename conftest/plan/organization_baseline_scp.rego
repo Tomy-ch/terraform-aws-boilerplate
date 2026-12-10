@@ -1483,7 +1483,7 @@ deny contains msg if {
 deny contains msg if {
 	some s in unused_regions_statements
 	not unused_regions_exceptions(s)
-	msg := "[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role の、アカウントの ID を持つ ARN のちょうど12ではありません"
+	msg := "[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role の、アカウントの ID を持つ ARN のちょうど12と、v1.0.0 までは同じ env の break-glass の role の6つではありません"
 }
 
 unused_regions_exception_projects contains m[2] if {
@@ -1515,14 +1515,24 @@ unused_regions_exceptions(s) if {
 	c := s.Condition.ArnNotLike
 	object.keys(c) == {"aws:PrincipalArn"}
 	values := lib.as_array(c["aws:PrincipalArn"])
-	every v in values {
-		regex.match(unused_exception_pattern, v)
-	}
-	parts := {[m[2], m[3], m[4]] | some v in values; m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]}
+	ci := [v | some v in values; regex.match(unused_exception_pattern, v)]
+	parts := {[m[2], m[3], m[4]] | some v in ci; m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]}
 	count(parts) == 12
-	count(values) == 12
+	count(ci) == 12
 	count({x[0] | some x in parts}) == 1
+
+	# v1.0.0 までは、メンバーの env の break-glass の role の6つも例外にする（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
+	unused_break_glass_exceptions(values) # v1.0.0 で削除: #141
+	count(values) == 18 # v1.0.0 で削除: #141
 }
+
+# 例外の break-glass の role は、メンバーの env ごとに、宣言のアカウントの ID と、plan の break-glass の role の path と名前で組む。 v1.0.0 で削除: #141
+unused_break_glass_exceptions(values) if { # v1.0.0 で削除: #141
+	role := after(object.get(break_glass, "role", "")) # v1.0.0 で削除: #141
+	want := {sprintf("arn:aws:iam::%s:role%s%s", [declared_account_id(env), role.path, role.name]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]} # v1.0.0 で削除: #141
+	count(want) == 6 # v1.0.0 で削除: #141
+	{v | some v in values; not regex.match(unused_exception_pattern, v)} == want # v1.0.0 で削除: #141
+} # v1.0.0 で削除: #141
 
 declared_account_id(env) := after(accounts[env].address).id
 

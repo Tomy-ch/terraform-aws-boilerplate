@@ -1409,12 +1409,16 @@ run "unused_regions_scp" {
             "arn:aws:iam::555555555555:role/tabp-dev-ci-plan", "arn:aws:iam::555555555555:role/tabp-dev-ci-apply",
             "arn:aws:iam::666666666666:role/tabp-stg-ci-plan", "arn:aws:iam::666666666666:role/tabp-stg-ci-apply",
             "arn:aws:iam::777777777777:role/tabp-prd-ci-plan", "arn:aws:iam::777777777777:role/tabp-prd-ci-apply",
+            # メンバーの break-glass の role（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
+            "arn:aws:iam::333333333333:role/break-glass/tabp-break-glass", "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass", # v1.0.0 で削除: #141
+            "arn:aws:iam::444444444444:role/break-glass/tabp-break-glass", "arn:aws:iam::555555555555:role/break-glass/tabp-break-glass", # v1.0.0 で削除: #141
+            "arn:aws:iam::666666666666:role/break-glass/tabp-break-glass", "arn:aws:iam::777777777777:role/break-glass/tabp-break-glass", # v1.0.0 で削除: #141
           ] }
           Null = { "aws:AssumedRoot" = "true" }
         }
       }]
     }
-    error_message = "deny-enable-region の文が、DenyEnableRegion と、AWS の例の形（NotAction の一覧、使うリージョンの外の要求、メンバーの workload の CI の plan・apply の role の例外）と違います。例外は env ごとのアカウントの ID で限ります。break-glass の role は例外にしません（organization-baseline/ADR-0101 決定9・11）。sts:AssumeRoot の特権のセッションは外します（同 決定8）。"
+    error_message = "deny-enable-region の文が、DenyEnableRegion と、AWS の例の形（NotAction の一覧、使うリージョンの外の要求、メンバーの workload の CI の plan・apply の role の例外）と違います。例外は env ごとのアカウントの ID で限ります。break-glass の role は、v1.0.0 までの但し書きのほかは例外にしません（organization-baseline/ADR-0101 決定9・11）。sts:AssumeRoot の特権のセッションは外します（同 決定8）。"
   }
 }
 
