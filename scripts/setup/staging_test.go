@@ -1463,6 +1463,32 @@ func Test_findingsFilterPre(t *testing.T) {
 		assert.Empty(t, skip)
 	})
 
+	// code と operation の組の両方を見る。どちらか一方だけが合う失敗は、filter が無いことの根拠にならない。
+	t.Run("ResourceNotFoundException でも operation が違えば、試さずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	// 引数を1つの文字列に組み違えても、空白で繋いだ比較は通る。生の引数の列で見る。
+	t.Run("読み取りと要求の引数は、--id と ID を別の引数として渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingsFilter operation: x")})
+		_, err := findingsFilterPre(testClient(f), stagingNamesOf(t))
+		require.NoError(t, err)
+		require.Len(t, f.calls, 1)
+		i := slices.Index(f.calls[0], "--id")
+		require.GreaterOrEqual(t, i, 2)
+		assert.Equal(t, []string{"macie2", "get-findings-filter", "--id", stagingFindingsFilterID}, f.calls[0][i-2:i+2])
+
+		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
+		require.GreaterOrEqual(t, j, 0)
+		assert.Equal(t, []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}, stagingProbes[j].args(stagingNamesOf(t)))
+	})
+
 	t.Run("権限不足の AccessDeniedException は、試さずにその失敗を返す", func(t *testing.T) {
 		t.Parallel()
 

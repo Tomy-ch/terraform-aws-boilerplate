@@ -1780,6 +1780,23 @@ test_violation_detection_extra_operator_narrows if {
 	}
 }
 
+macie_index := count(detection_statements) - 1
+
+# Macie の Action を1つずつ外し、外した Action だけが名指されることを見る（1つでも残れば黙る回帰を落とす）。
+test_violation_detection_each_macie_action_missing if {
+	s := detection_statements[macie_index]
+	s.Sid == "Macie"
+	every a in s.Action {
+		stmts := detection_with(macie_index, with_key(s, "Action", [x | some x in s.Action; x != a]))
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を any について拒んでいません", [lower(a)]))
+	}
+}
+
+test_violation_detection_wildcard_outside_detection_services_in_macie if {
+	s := detection_statements[macie_index]
+	detection_has(detection_with(macie_index, with_key(s, "Action", array.concat(s.Action, ["s3:DeleteBucket"]))), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
+}
+
 test_violation_detection_wildcard_outside_detection_services if {
 	s := detection_statements[0]
 	detection_has(detection_with(0, with_key(s, "Action", array.concat(s.Action, ["s3:DeleteBucket"]))), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
