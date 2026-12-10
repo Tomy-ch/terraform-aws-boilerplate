@@ -44,9 +44,17 @@ resource "aws_organizations_account" "this" {
 `
 	icAccountsJSON = `{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"},{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"},` +
 		`{"Id":"333333333333","Name":"tabp-sandbox","State":"ACTIVE"},{"Id":"444444444444","Name":"tabp-dev","State":"ACTIVE"}]}`
-	icStatusCall   = "inspector2 batch-get-account-status --account-ids 222222222222 333333333333 444444444444"
-	icMembersCall  = "inspector2 list-members"
-	icNotFound     = "An error occurred (EffectivePolicyNotFoundException) when calling the DescribeEffectivePolicy operation: no policy"
+	icStatusCall  = "inspector2 batch-get-account-status --account-ids 222222222222 333333333333 444444444444"
+	icMembersCall = "inspector2 list-members"
+	icNotFound    = "An error occurred (EffectivePolicyNotFoundException) when calling the DescribeEffectivePolicy operation: no policy"
+	// icNoEffective は、policy の当たらないアカウントで describe-effective-policy が成功で返す形（実物の観測）。
+	icNoEffective = `{"EffectivePolicy":{"PolicyContent":"{}"}}`
+	// icObservedSandbox は、Sandbox に付けた後の sandbox の実効の policy の PolicyContent（実物の観測の写し）。
+	icObservedSandbox = `{"inspector":{"enablement":{` +
+		`"ec2_scanning":{"enable_in_regions":["ap-northeast-1","us-east-1"],"disable_in_regions":[]},` +
+		`"ecr_scanning":{"enable_in_regions":["ap-northeast-1","us-east-1"],"disable_in_regions":[]},` +
+		`"lambda_standard_scanning":{"enable_in_regions":["ap-northeast-1","us-east-1"],"disable_in_regions":[],` +
+		`"lambda_code_scanning":{"enable_in_regions":["ap-northeast-1","us-east-1"],"disable_in_regions":[]}}}}}`
 	icEnabledState = `{"status":"ENABLED"}`
 )
 
@@ -115,9 +123,9 @@ func icWorld(t *testing.T) *fakeAWS {
 		"organizations list-parents --child-id ou-wl" + icOrg:                        ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
 		"organizations list-parents --child-id ou-sbx" + icOrg:                       ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
 		icEffective("333333333333"):                                                  ok(icDoc(t, "ap-northeast-1")),
-		icEffective("222222222222"):                                                  fail(t, icNotFound),
-		icEffective("444444444444"):                                                  fail(t, icNotFound),
-		icEffective("111111111111"):                                                  fail(t, icNotFound),
+		icEffective("222222222222"):                                                  ok(icNoEffective),
+		icEffective("444444444444"):                                                  ok(icNoEffective),
+		icEffective("111111111111"):                                                  ok(icNoEffective),
 		icMembersCall:                                                                ok(`{"members":[{"accountId":"333333333333","relationshipStatus":"ENABLED"},{"accountId":"444444444444","relationshipStatus":"CREATED"}]}`),
 		icStatusCall:                                                                 ok(icStates("ENABLED")),
 		"inspector2 describe-organization-configuration":                             ok(`{"autoEnable":{"ec2":false,"ecr":false}}`),
@@ -307,11 +315,27 @@ func Test_checkInspector(t *testing.T) {
 	t.Run("範囲のアカウントに実効の policy が無ければ errNG", func(t *testing.T) {
 		t.Parallel()
 
+		for name, res := range map[string]awsResult{"NotFound": fail(t, icNotFound), "key の無い object": ok(icNoEffective)} {
+			f := icWorld(t)
+			f.responses[icEffective("333333333333")] = res
+			out, err := runCheckInspector(t, f, icFiles())
+			require.ErrorIs(t, err, errNG, name)
+			assert.Contains(t, out, "❌ sandbox の実効の Inspector の policy が宣言と一致する（今: 無い）", name)
+		}
+	})
+
+	t.Run("範囲の外と管理アカウントが NotFound でも、無いと読んで通す", func(t *testing.T) {
+		t.Parallel()
+
 		f := icWorld(t)
-		f.responses[icEffective("333333333333")] = fail(t, icNotFound)
+		for _, id := range []string{"222222222222", "444444444444", "111111111111"} {
+			f.responses[icEffective(id)] = fail(t, icNotFound)
+		}
+
 		out, err := runCheckInspector(t, f, icFiles())
-		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ sandbox の実効の Inspector の policy が宣言と一致する（今: 無い）")
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ dev（範囲の外）に実効の Inspector の policy が無い")
+		assert.Contains(t, out, "✅ 管理アカウントに実効の Inspector の policy が無い")
 	})
 
 	t.Run("範囲の外のアカウントか管理アカウントに実効の policy が在れば errNG", func(t *testing.T) {
@@ -467,7 +491,7 @@ func Test_readInspectorEffective(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{call: ok(icDoc(t, "ap-northeast-1"))})
-		e, found, err := readInspectorEffective(testClient(f), "333333333333")
+		e, found, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
 		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, []string{"ap-northeast-1"}, e.enable[codeScanKey])
@@ -483,17 +507,58 @@ func Test_readInspectorEffective(t *testing.T) {
 		require.NoError(t, err)
 
 		f := newFakeAWS(t, map[string]awsResult{call: ok(string(resp))})
-		e, _, err := readInspectorEffective(testClient(f), "333333333333")
+		e, _, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a"}, e.enable["ec2_scanning.lambda_code_scanning"])
 		assert.NotContains(t, e.enable, codeScanKey)
+	})
+
+	t.Run("実物の sandbox の形を読み、Lambda code を lambda_standard_scanning の下から読む", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := json.Marshal(map[string]any{"EffectivePolicy": map[string]any{"PolicyContent": icObservedSandbox}})
+		require.NoError(t, err)
+
+		f := newFakeAWS(t, map[string]awsResult{call: ok(string(resp))})
+		e, found, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
+		require.NoError(t, err)
+		assert.True(t, found)
+
+		both := []string{"ap-northeast-1", "us-east-1"}
+		assert.Equal(t, map[string][]string{"ec2_scanning": both, "ecr_scanning": both, "lambda_standard_scanning": both, codeScanKey: both}, e.enable)
+		assert.Equal(t, map[string][]string{"ec2_scanning": {}, "ecr_scanning": {}, "lambda_standard_scanning": {}, codeScanKey: {}}, e.disable)
+	})
+
+	t.Run("PolicyContent が key の無い object なら、成功の応答でも無いと読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{call: ok(icNoEffective)})
+		e, found, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Empty(t, e.enable)
+	})
+
+	t.Run("読めない形の誤りと AWS の失敗の誤りに、対象の名前を出し、ID を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, res := range map[string]awsResult{
+			"形":  ok(`{"EffectivePolicy":{"PolicyContent":"{\"ec2\":{}}"}}`),
+			"失敗": fail(t, "An error occurred (TargetNotFoundException) when calling the DescribeEffectivePolicy operation: x"),
+		} {
+			f := newFakeAWS(t, map[string]awsResult{call: res})
+			_, _, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
+			require.Error(t, err, name)
+			assert.Contains(t, err.Error(), "describe-effective-policy（sandbox）", name)
+			assert.NotContains(t, err.Error(), "333333333333", name)
+		}
 	})
 
 	t.Run("EffectivePolicyNotFoundException なら無いと読む", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{call: fail(t, icNotFound)})
-		_, found, err := readInspectorEffective(testClient(f), "333333333333")
+		_, found, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
@@ -502,12 +567,16 @@ func Test_readInspectorEffective(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{call: fail(t, "An error occurred (TargetNotFoundException) when calling the DescribeEffectivePolicy operation: x")})
-		_, _, err := readInspectorEffective(testClient(f), "333333333333")
+		_, _, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
 		require.ErrorIs(t, err, errAWSFailed)
 	})
 
 	for name, content := range map[string]string{
 		"JSON でない":                          `{not`,
+		"空の文字列":                             ``,
+		"null":                              `null`,
+		"object でない JSON":                   `[]`,
+		"inspector が null":                  `{"inspector":null}`,
 		"inspector が無い":                     `{"ec2":{}}`,
 		"一覧が演算子の object":                    `{"inspector":{"enablement":{"ec2_scanning":{"enable_in_regions":{"@@assign":["us-east-1"]},"disable_in_regions":[]}}}}`,
 		"disable_in_regions が無い":            `{"inspector":{"enablement":{"ec2_scanning":{"enable_in_regions":["us-east-1"]}}}}`,
@@ -520,7 +589,7 @@ func Test_readInspectorEffective(t *testing.T) {
 			require.NoError(t, err)
 
 			f := newFakeAWS(t, map[string]awsResult{call: ok(string(resp))})
-			_, _, err = readInspectorEffective(testClient(f), "333333333333")
+			_, _, err = readInspectorEffective(testClient(f), "333333333333", "sandbox")
 			require.ErrorIs(t, err, errAWSResponse)
 		})
 	}
