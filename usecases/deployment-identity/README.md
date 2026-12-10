@@ -61,7 +61,7 @@ role と environment の名前は入力から決まる。利用者は選ばな�
 | unlock | `<project>-<env>-ci-unlock` | `<env>-unlock` | workload root の state に残った lock の解除 |
 | integration | `<project>-sandbox-ci-integration` | `sandbox-integration` | 検証の driver が、実環境テストの複製（検証の fixture）を作り、消す。env が `sandbox` のときだけ作る（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定23） |
 | cleanup | `<project>-sandbox-ci-cleanup` | `sandbox-cleanup` | 掃除の driver が、実環境テストの期待残存の照合が余剰とした複製を消す。env が `sandbox` のときだけ作る（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定24） |
-| integration-config | `<project>-sandbox-ci-integration-config` | `sandbox-integration-config` | `account-baseline` の検証の fixture の Config（recorder・delivery channel・retention configuration・service-linked role）と、その配信先を作り、消す。env が `sandbox` のときだけ作る（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定25）。この role を assume する job は未配線である |
+| integration-config | `<project>-sandbox-ci-integration-config` | `sandbox-integration-config` | `account-baseline` の検証の fixture の Config（recorder・delivery channel・retention configuration・service-linked role）と、その配信先を作り、消す。env が `sandbox` のときだけ作る（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定25） |
 
 role の集合は CI の入口の種別の登録簿（`scripts/lib/cientry`）の role と過不足なく一致し、`internal/github-oidc` の `local.roles` との一致は `lib/cientry` のテスト（`TestCheckTerraformRoles`）が、この表の役割の列との一致は同じく `Test_registry_checkReadmeRoles` が見る。登録簿の種別が対象の env を限るとき、その role は `local.roles` の `envs` に同じ env を持ち、その env でだけ作る（[deployment-identity/ADR-0001](docs/adr/0001-ci-roles-in-management-account.md) 決定1）。role を足すときは、同じ変更で登録簿の種別にその role を持たせる。どの入口も取らない role は作らない。
 
