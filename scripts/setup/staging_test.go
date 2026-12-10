@@ -104,6 +104,7 @@ const (
 			statements = [
 				{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"], Resource = "*" },
 				{ Sid = "DenyInspectorChange", Action = ["inspector2:UpdateFilter"], Resource = "*" },
+				{ Sid = "DenyMacieChange", Action = ["macie2:UpdateFindingsFilter"], Resource = "*" },
 				{ Sid = "DenySecurityHubChange", Action = ["securityhub:DeleteFindingAggregator"], Resource = "*" },
 				{ Sid = "DenyConfigAggregatorChange", Action = ["config:DeleteConfigurationAggregator"], Resource = "*" },
 				{ Sid = "DenyOrganizationTrailStop", Action = ["cloudtrail:StopLogging"], Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}" },
@@ -1585,13 +1586,13 @@ func Test_stagingProbes(t *testing.T) {
 	n := stagingNamesOf(t)
 	pres := stagingPres(t)
 
-	t.Run("前提の表が、書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
+	t.Run("前提の表が、前提を読む書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
 		var sids []string
 
 		for _, p := range stagingProbes {
-			if !isRead(entries["staging-probe"].namedReads, p.args(n)) {
+			if p.noPre == "" && !isRead(entries["staging-probe"].namedReads, p.args(n)) {
 				sids = append(sids, p.sid)
 			}
 		}
@@ -1600,6 +1601,18 @@ func Test_stagingProbes(t *testing.T) {
 	})
 
 	for _, p := range fixturePlan.probes {
+		// 在りえない資源を名指す要求は、前提を読まない。理由を持ち、前提の読み取りを持たないことを見る。
+		if p.noPre != "" {
+			t.Run(p.sid+" は前提を読まない理由を持ち、前提の読み取りを持たない", func(t *testing.T) {
+				t.Parallel()
+
+				assert.Nil(t, p.pre)
+				assert.NotEmpty(t, strings.TrimSpace(p.noPre))
+			})
+
+			continue
+		}
+
 		// 読み取りの要求は、拒まれなくても何も変えないので、前提を読まない。
 		if isRead(entries["staging-probe"].namedReads, p.args(n)) {
 			t.Run(p.sid+" は読み取りなので、前提で aws を起動しない", func(t *testing.T) {
@@ -1757,6 +1770,7 @@ func Test_stagingProbes(t *testing.T) {
 		want := [][3]string{
 			{"DenyGuardDutyChange", "guardduty:UpdateFilter", "UpdateFilter"},
 			{"DenyInspectorChange", "inspector2:UpdateFilter", "UpdateFilter"},
+			{"DenyMacieChange", "macie2:UpdateFindingsFilter", "UpdateFindingsFilter"},
 			{"DenySecurityHubChange", "securityhub:DeleteFindingAggregator", "DeleteFindingAggregator"},
 			{"DenyConfigAggregatorChange", "config:DeleteConfigurationAggregator", "DeleteConfigurationAggregator"},
 			{"DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging"},
@@ -1809,6 +1823,7 @@ func Test_stagingProbes(t *testing.T) {
 		want := []string{
 			"guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe",
 			"inspector2 update-filter --filter-arn " + stagingFilterARN,
+			"macie2 update-findings-filter --id " + stagingAggregatorID,
 			"securityhub delete-finding-aggregator --finding-aggregator-arn " + stagingAggregator,
 			"configservice delete-configuration-aggregator --configuration-aggregator-name tabp-staging-probe",
 			"cloudtrail stop-logging --name " + stagingTrailARN,
