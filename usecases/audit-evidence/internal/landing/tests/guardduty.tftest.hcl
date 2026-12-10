@@ -77,15 +77,16 @@ run "lifecycle" {
   assert {
     condition = [for r in aws_s3_bucket_lifecycle_configuration.this.rule : {
       id         = r.id
-      days       = one(r.expiration).days
-      marker     = one(r.expiration).expired_object_delete_marker
+      days       = try(one(r.expiration).days, null)
+      marker     = try(one(r.expiration).expired_object_delete_marker, null)
       noncurrent = try(one(r.noncurrent_version_expiration).noncurrent_days, null)
       multipart  = try(one(r.abort_incomplete_multipart_upload).days_after_initiation, null)
       }] == [
-      { id = "expire-after-replication", days = 1, marker = false, noncurrent = 1, multipart = 1 },
+      { id = "expire-after-replication", days = 1, marker = false, noncurrent = 1, multipart = null },
       { id = "expire-delete-markers", days = 0, marker = true, noncurrent = null, multipart = null },
+      { id = "abort-incomplete-multipart-upload", days = null, marker = null, noncurrent = null, multipart = 1 },
     ]
-    error_message = "GuardDuty の受けの Bucket の lifecycle が、Config の受けの Bucket と同じ失効の日数になっていません。"
+    error_message = "GuardDuty の受けの Bucket の lifecycle が、Config の受けの Bucket と同じ失効の日数で、中断した upload の中止を大きさの filter の無い別のルールに置く形になっていません。"
   }
 }
 
