@@ -410,6 +410,8 @@ func checkAccount(o accountOptions, out io.Writer, d deps) error {
 		steps = append(steps, checkStep(c))
 	}
 
+	steps = append(steps, checkStep(treeCheck(d.glob, d.readFile)))
+
 	return runChecks(q, out, steps)
 }
 
