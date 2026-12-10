@@ -2012,6 +2012,9 @@ locals {
       { Sid = "ManageReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = [local.config_replica_alias_arn, local.replica_key_arn] },
       { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
       { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = local.config_slr_arn },
+      # service-linked role が無いとき名前で引く GetRole は、path を持たない ARN で評価される。作る前の確かめと destroy の後の段が、
+      # 無いことを NoSuchEntity で読む。
+      { Sid = "ReadAbsentConfigServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "${local.iam_arn_prefix}:role/AWSServiceRoleForConfig" },
       # service-linked role の所有は、実行の識別子の tag で決める。IAM は作成で tag を受けないので、作成の後の要求で付ける。
       # 付けられる tag を複製の2つの key と値に限り、付けられるのを、2つの tag のそれぞれが無いか複製の値を持つ role に、消せるのを、
       # その2つの tag を持つ role に限る。
