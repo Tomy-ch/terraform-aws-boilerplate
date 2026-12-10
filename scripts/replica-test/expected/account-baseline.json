@@ -1,0 +1,42 @@
+{
+  "usecase": "account-baseline",
+  "name_prefix": "itab",
+  "project_max_length": 17,
+  "fixture_vars": [],
+  "kinds": {
+    "s3-bucket": {
+      "names": [
+        { "name": "sandbox-config", "output": "bucket_name" }
+      ],
+      "delete": "none"
+    },
+    "kms-key": {
+      "keys": [{ "arn_output": "kms_key_arn", "id_output": "kms_key_id" }],
+      "delete": "none"
+    },
+    "kms-alias": {
+      "names": [{ "name": "sandbox-config", "output": "kms_alias_name" }],
+      "delete": "none"
+    },
+    "config-recorder": {
+      "names": [
+        { "name": "sandbox", "output": "recorder_name" },
+        { "name": "sandbox", "output": "recorder_name_us_east_1", "region": "us-east-1" }
+      ],
+      "delete": "none"
+    },
+    "config-delivery-channel": {
+      "names": [
+        { "name": "sandbox", "output": "delivery_channel_name" },
+        { "name": "sandbox", "output": "delivery_channel_name_us_east_1", "region": "us-east-1" }
+      ],
+      "delete": "none"
+    }
+  },
+  "residue": [
+    { "kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24 }
+  ],
+  "probes": ["recording", "delivery"],
+  "post_probes": ["removed"],
+  "destroy": ["clean"]
+}

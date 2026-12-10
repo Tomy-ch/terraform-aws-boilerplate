@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,8 +57,6 @@ func regionResponses(region string, global bool) map[string]replicatest.Result {
 func Test_recording(t *testing.T) {
 	t.Parallel()
 
-	// 枠が記録を読む成功の経路は、宣言が region の集合を資源に結ぶまで置けない（記録が regions を持てない）。中身は checkSLR と
-	// checkRegion が持ち、ここは記録の段の前提で止まることを見る。
 	t.Run("記録が無ければ、何も起動せず前提が無いことを返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -67,14 +67,36 @@ func Test_recording(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 
-	t.Run("記録が region の集合を持たなければ、何も起動せず読めない記録を返す", func(t *testing.T) {
+	t.Run("service-linked role を読み、宣言の置き場の region を順に確かめ、home でだけグローバルな resource の記録を求める", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, nil).withRecord(t, testRecord())
+		const slrCall = "iam get-role --role-name AWSServiceRoleForConfig" + tail
+
+		responses := map[string]replicatest.Result{slrCall: {Out: slrTagged}}
+		maps.Copy(responses, regionResponses(home, true))
+		maps.Copy(responses, regionResponses(other, false))
+
+		h := newHarness(t, responses).withRecord(t, testRecord())
+		s, out := newStage(t, h)
+
+		require.NoError(t, recording(s))
+		require.NoError(t, s.Report.Result())
+		assert.Equal(t, slices.Concat([]string{slrCall}, regionCalls(home), regionCalls(other)), h.aws.Calls)
+		assertPublic(t, out.String())
+	})
+
+	t.Run("us-east-1 の recorder がグローバルな resource を記録していれば、不合格にする", func(t *testing.T) {
+		t.Parallel()
+
+		responses := map[string]replicatest.Result{"iam get-role --role-name AWSServiceRoleForConfig" + tail: {Out: slrTagged}}
+		maps.Copy(responses, regionResponses(home, true))
+		maps.Copy(responses, regionResponses(other, true))
+
+		h := newHarness(t, responses).withRecord(t, testRecord())
 		s, _ := newStage(t, h)
 
-		require.ErrorIs(t, recording(s), replica.ErrRecord)
-		assert.Empty(t, h.aws.Calls)
+		require.NoError(t, recording(s))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
 	})
 }
 

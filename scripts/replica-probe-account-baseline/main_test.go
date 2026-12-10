@@ -19,13 +19,10 @@ func Test_steps(t *testing.T) {
 
 	registered := steps((&fakeClock{}).clock())
 
-	t.Run("段の集合は、テストの宣言の probes と同じ", func(t *testing.T) {
+	t.Run("段の集合は、テストの宣言の probes と post_probes の和と同じ", func(t *testing.T) {
 		t.Parallel()
 
-		decl, err := replica.ReadDeclaration(func(string) ([]byte, error) { return []byte(declJSON), nil }, "decl.json")
-		require.NoError(t, err)
-
-		assert.ElementsMatch(t, decl.Probes, slices.Collect(maps.Keys(registered)))
+		assert.ElementsMatch(t, testDecl(t).ProbeSteps(), slices.Collect(maps.Keys(registered)))
 	})
 
 	t.Run("どの段も -region を取り、aws だけを起動する段として登録する", func(t *testing.T) {
@@ -37,7 +34,11 @@ func Test_steps(t *testing.T) {
 		}
 	})
 
-	for _, name := range []string{"recording", "delivery"} {
+	argv := func(name string) []string {
+		return []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
+	}
+
+	for _, name := range []string{"recording", "delivery", "removed"} {
 		t.Run("枠を通して "+name+" を呼ぶと、記録が無ければ何も起動せず、結果に 2 を置く", func(t *testing.T) {
 			t.Parallel()
 
@@ -47,28 +48,44 @@ func Test_steps(t *testing.T) {
 
 			h.env.Stdout = &out
 
-			argv := []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
-			assert.Equal(t, 2, replica.Main(tool, registered, argv, h.env))
+			assert.Equal(t, 2, replica.Main(tool, registered, argv(name), h.env))
 			assert.Contains(t, out.String(), replica.ErrPrecondition.Error())
 			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
 			assert.Empty(t, h.aws.Calls)
 			assertPublic(t, out.String())
 		})
+	}
 
-		t.Run("枠を通して "+name+" を呼ぶと、記録が region の集合を持たなければ何も起動せず、結果に 2 を置く", func(t *testing.T) {
+	// 成功の経路。枠が宣言と記録を読み、段が宣言の置き場（run の region と us-east-1）を回って、結果に 0 を置く。
+	success := map[string]map[string]replicatest.Result{
+		"recording": func() map[string]replicatest.Result {
+			r := map[string]replicatest.Result{"iam get-role AWSServiceRoleForConfig": {Out: slrTagged}}
+			maps.Copy(r, regionResponses(home, true))
+			maps.Copy(r, regionResponses(other, false))
+
+			return r
+		}(),
+		"delivery": deliveryResponses(),
+		"removed": {
+			"configservice describe-retention-configurations --region " + home + tail:  {Out: noRetention},
+			"configservice describe-retention-configurations --region " + other + tail: {Out: noRetention},
+			"iam get-role AWSServiceRoleForConfig":                                     cliError("NoSuchEntity", "GetRole"),
+		},
+	}
+
+	for name, responses := range success {
+		t.Run("枠を通して "+name+" を呼ぶと、宣言どおりの応答なら結果に 0 を置く", func(t *testing.T) {
 			t.Parallel()
 
-			h := newHarness(t, map[string]replicatest.Result{}).withRecord(t, testRecord())
+			h := newHarness(t, responses).withRecord(t, testRecord())
 
 			var out bytes.Buffer
 
 			h.env.Stdout = &out
 
-			argv := []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
-			assert.Equal(t, 2, replica.Main(tool, registered, argv, h.env))
-			assert.Contains(t, out.String(), replica.ErrRecord.Error())
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
-			assert.Empty(t, h.aws.Calls)
+			assert.Equal(t, 0, replica.Main(tool, registered, argv(name), h.env), out.String())
+			assert.Equal(t, "0\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
+			assert.NotContains(t, out.String(), "❌")
 			assertPublic(t, out.String())
 		})
 	}
@@ -77,48 +94,47 @@ func Test_steps(t *testing.T) {
 func Test_readTarget(t *testing.T) {
 	t.Parallel()
 
-	withRegions := func(v string) replica.Record {
-		rec := testRecord()
-		rec.Outputs["regions"] = v
-
-		return rec
-	}
-
-	t.Run("記録から partition・アカウント・home・名前・配信先・region の集合を読む", func(t *testing.T) {
+	t.Run("記録から partition・アカウント・home・名前・配信先を、宣言の置き場から region の集合を読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := readTarget(withRegions(regions))
+		got, err := readTarget(testRecord(), testDecl(t))
 		require.NoError(t, err)
 		assert.Equal(t, testTarget(), got)
 	})
 
-	t.Run("home が us-east-1 なら、us-east-1 だけの集合を読む", func(t *testing.T) {
+	t.Run("run の region が us-east-1 なら、us-east-1 だけの集合を読む", func(t *testing.T) {
 		t.Parallel()
 
-		rec := withRegions(other)
+		rec := testRecord()
 		rec.Region = other
 		rec.Outputs["kms_key_arn"] = "arn:aws:kms:" + other + ":" + account + ":key/" + keyID
 
-		got, err := readTarget(rec)
+		got, err := readTarget(rec, testDecl(t))
 		require.NoError(t, err)
 		assert.Equal(t, []string{other}, got.regions)
 	})
 
-	for name, v := range map[string]string{
-		"region の集合が無い":            "",
-		"home だけで us-east-1 を含まない": home,
-		"使うリージョンの外を含む":             home + " " + other + " us-west-2",
-		"辞書順でない":                   other + " " + home,
-		"region が重なる":              home + " " + home,
-		"home を含まない":               other,
-		"region の形でない語を含む":         home + " nowhere",
-		"空白だけ":                     "  ",
-		"home の大文字の綴りを含む":          "AP-NORTHEAST-1 " + home,
+	// 宣言の置き場が使うリージョン（run の region と us-east-1）と違えば、recorder を回る region が欠ける。
+	for name, mutate := range map[string]func(*replica.Declaration){
+		"us-east-1 の要素を持たない": func(d *replica.Declaration) {
+			for _, kind := range []string{"config-recorder", "config-delivery-channel"} {
+				kd := d.Kinds[kind]
+				kd.Names = kd.Names[:1]
+				d.Kinds[kind] = kd
+			}
+		},
+		"Config の種類を持たない": func(d *replica.Declaration) {
+			delete(d.Kinds, "config-recorder")
+			delete(d.Kinds, "config-delivery-channel")
+		},
 	} {
-		t.Run(name+"なら、読めない記録にする", func(t *testing.T) {
+		t.Run("宣言が"+name+"なら、読めない記録にする", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := readTarget(withRegions(v))
+			d := testDecl(t)
+			mutate(&d)
+
+			_, err := readTarget(testRecord(), d)
 			require.ErrorIs(t, err, replica.ErrRecord)
 		})
 	}
@@ -140,10 +156,10 @@ func Test_readTarget(t *testing.T) {
 		t.Run(name+"なら、読めない記録にする", func(t *testing.T) {
 			t.Parallel()
 
-			rec := withRegions(regions)
+			rec := testRecord()
 			mutate(&rec)
 
-			_, err := readTarget(rec)
+			_, err := readTarget(rec, testDecl(t))
 			require.ErrorIs(t, err, replica.ErrRecord)
 		})
 	}
