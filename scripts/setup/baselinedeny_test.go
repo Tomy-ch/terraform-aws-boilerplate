@@ -180,7 +180,7 @@ func denyNamesOf(t *testing.T) denyNames {
 
 // denyReads は、前提の読み取りの、望む状態（試す名前が無く、設定が宣言の値）の応答。
 func denyReads() map[string]awsResult {
-	return map[string]awsResult{
+	return withSandboxIDs(map[string]awsResult{
 		"sts get-caller-identity":                                      ok(stagingCaller),
 		"account get-account-information":                              ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
 		"iam get-role --role-name tabp-break-glass":                    ok(`{"Role":{"RoleName":"tabp-break-glass"}}`),
@@ -196,7 +196,7 @@ func denyReads() map[string]awsResult {
 		"ecr get-registry-scanning-configuration":                  ok(`{"registryId":"` + stagingAccount + `","scanningConfiguration":` + denyScanningJSON + `}`),
 		"ssm get-service-setting --setting-id " + sharingSettingID: ok(`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Disable"}}`),
 		"iam list-account-aliases":                                 ok(`{"AccountAliases":["tabp-sandbox-` + stagingAccount + `"]}`),
-	}
+	})
 }
 
 // denyWrites は、閉じた一覧の要求の引数列（--output・--region を除く）。宣言の値を送ることを、ここで固定する。
@@ -856,13 +856,17 @@ func Test_requireBaselineDenyCaller(t *testing.T) {
 			"別の role": {"sts get-caller-identity", ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`),
 				errPrecondition, []string{"sts get-caller-identity"}},
 			"ACTIVE でない": {"account get-account-information", ok(`{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`),
-				errPrecondition, []string{"sts get-caller-identity", "account get-account-information"}},
+				errPrecondition, []string{"sts get-caller-identity", "account get-account-information", "organizations describe-organization", "ssm get-parameter"}},
 			"別のアカウント": {"account get-account-information", ok(`{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`),
-				errPrecondition, []string{"sts get-caller-identity", "account get-account-information"}},
+				errPrecondition, []string{"sts get-caller-identity", "account get-account-information", "organizations describe-organization", "ssm get-parameter"}},
 			"資格情報を読めない": {"sts get-caller-identity", fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: x"),
 				errAWSFailed, []string{"sts get-caller-identity"}},
+			"parameter の sandbox が別のアカウント": {accountIDsParam, sandboxIDReads(auditLA)[accountIDsParam],
+				errPrecondition, []string{"sts get-caller-identity", "account get-account-information", "organizations describe-organization", "ssm get-parameter"}},
+			"parameter を読めない": {accountIDsParam, fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x"),
+				errAWSFailed, []string{"sts get-caller-identity", "account get-account-information", "organizations describe-organization", "ssm get-parameter"}},
 			"アカウントを読めない": {"account get-account-information", fail(t, "An error occurred (AccessDenied) when calling the GetAccountInformation operation: x"),
-				errAWSFailed, []string{"sts get-caller-identity", "account get-account-information"}},
+				errAWSFailed, []string{"sts get-caller-identity", "account get-account-information", "organizations describe-organization", "ssm get-parameter"}},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -893,6 +897,25 @@ func Test_requireBaselineDenyCaller(t *testing.T) {
 		assert.Contains(t, out.String(), "# 試す先: profile p、region "+testRegion+"、role tabp-break-glass、アカウント tabp-sandbox\n")
 	})
 
+	t.Run("-region が us-east-1 でも、共有の parameter は管理アカウントの identity root のリージョンで読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, denyReads())
+		c := denyClient(f)
+		c.region = "us-east-1"
+		require.NoError(t, requireBaselineDenyCaller(denyOptions(denyFiles(t, denyPoliciesTF(t))), c, "p", &bytes.Buffer{}))
+
+		var param []string
+		for _, call := range f.calls {
+			if call[0] == "ssm" {
+				param = call
+			}
+		}
+
+		require.NotNil(t, param)
+		assert.Equal(t, []string{"--region", "ap-northeast-1"}, param[len(param)-2:])
+	})
+
 	for name, c := range map[string]struct {
 		mutate func(o *options, m map[string]awsResult)
 		want   error
@@ -907,6 +930,12 @@ func Test_requireBaselineDenyCaller(t *testing.T) {
 		"sandbox のアカウントでない": {func(_ *options, m map[string]awsResult) {
 			m["account get-account-information"] = ok(`{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`)
 		}, errPrecondition},
+		"parameter の sandbox が別のアカウント": {func(_ *options, m map[string]awsResult) {
+			maps.Copy(m, sandboxIDReads(auditLA))
+		}, errPrecondition},
+		"組織を読めない": {func(_ *options, m map[string]awsResult) {
+			m[describeOrg] = fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: x")
+		}, errAWSFailed},
 		"アカウントを読めない": {func(_ *options, m map[string]awsResult) {
 			m["account get-account-information"] = fail(t, "An error occurred (AccessDenied) when calling the GetAccountInformation operation: x")
 		}, errAWSFailed},

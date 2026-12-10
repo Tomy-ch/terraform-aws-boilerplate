@@ -318,6 +318,12 @@
         "resource": "aws_config_configuration_aggregator.this",
         "after": "aws_iam_role_policy_attachments_exclusive.this",
         "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/archive-bucket",
+        "resource": "aws_s3_bucket_policy.this",
+        "after": "aws_s3_bucket_object_lock_configuration.this",
+        "adr": "usecases/audit-evidence/docs/adr/0101-object-lock-retention.md"
       }
     ]
   }

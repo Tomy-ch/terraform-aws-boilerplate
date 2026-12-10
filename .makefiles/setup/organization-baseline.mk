@@ -38,7 +38,7 @@ setup-organization-baseline-member-email-update:
 setup-organization-baseline-account-quota-check:
 	$(call SETUP_RUN,account-quota-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-member-accounts-check ## 3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在る（PROFILE=<profile>、取り込みの ID は IDS=1）
+.PHONY: setup-organization-baseline-member-accounts-check ## 3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在り、共有のアカウントの ID の parameter の env ごとの ID がそのアカウントを指す（PROFILE=<profile>、取り込みの ID は IDS=1）
 setup-organization-baseline-member-accounts-check:
 	$(call SETUP_RUN,member-accounts-check,-usecase "$(SETUP_USECASE)"$(if $(filter 1,$(IDS)), -ids))
 
