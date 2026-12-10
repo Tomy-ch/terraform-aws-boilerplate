@@ -615,9 +615,9 @@ guardduty_expiration_keeps_folders(rule) if {
 	filters := object.get(rule, "filter", [])
 	count(filters) == 1
 	object.get(filters[0], "object_size_greater_than", null) == null
-	ands := object.get(filters[0], "and", [])
-	count(ands) == 1
-	ands[0].object_size_greater_than == 0
+	and_terms := object.get(filters[0], "and", [])
+	count(and_terms) == 1
+	and_terms[0].object_size_greater_than == 0
 }
 
 guardduty_expiration_rules := [rule |
