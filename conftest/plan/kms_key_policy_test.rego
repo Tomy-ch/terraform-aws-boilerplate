@@ -1869,3 +1869,69 @@ test_pass_dlq_reader_differs_from_output_reader if {
 	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
 	count(dlq_messages_declaring(dlq_declared, [root, sqs_sender, r], object.union(dlq_declaration, {"dlq_reader_permission_set": "tabp-read-only"}))) == 0
 }
+
+# 別のアカウントの role の S3 を経た読み取り（repository-wide/ADR-0301 決定12 の但し書き）。鍵のアカウントは root の文から取る。
+key_account := split(root.Principal.AWS, ":")[4]
+
+reader_statement := {
+	"Sid": "CrossAccountRolesViaS3Read0",
+	"Effect": "Allow",
+	"Principal": {"AWS": ["arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"},
+		"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("arn:aws:s3:::tabp-x-%s-ap-northeast-1-an/AWSLogs/*", [key_account])]},
+	},
+}
+
+readers_decl := {"cross_account_readers": [declared]}
+
+test_pass_declared_cross_account_reader if {
+	count(cross_ids([root, reader_statement], readers_decl)) == 0
+}
+
+test_violation_cross_account_reader_not_declared if {
+	every decl in [{}, {"cross_account_readers": []}, {"cross_account_readers": ["module.other.aws_kms_key_policy.this"]}] {
+		"[PLAN-KMS-03]" in cross_ids([root, reader_statement], decl)
+	}
+}
+
+test_violation_cross_account_readers_not_array if {
+	"[PLAN-KMS-03]" in cross_ids([root], {"cross_account_readers": declared})
+}
+
+test_violation_declared_cross_account_reader_outside_its_shape if {
+	every s in [
+		object.union(reader_statement, {"Action": ["kms:Decrypt", "kms:GenerateDataKey"]}),
+		object.union(reader_statement, {"Action": "kms:*"}),
+		object.union(reader_statement, {"Principal": {"AWS": ["arn:aws:iam::222222222222:role/a", "arn:aws:iam::222222222222:role/b"]}}),
+		object.union(reader_statement, {"Principal": {"AWS": "arn:aws:iam::222222222222:role/*"}}),
+		object.union(reader_statement, {"Principal": {"AWS": "arn:aws:iam::222222222222:user/u"}}),
+		object.union(reader_statement, {"Resource": "arn:aws:kms:ap-northeast-1:222222222222:key/x"}),
+		object.union(object.remove(reader_statement, ["Condition"]), {"Condition": {"StringLike": reader_statement.Condition.StringLike}}),
+		object.union(object.remove(reader_statement, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "sns.ap-northeast-1.amazonaws.com"}, "StringLike": reader_statement.Condition.StringLike}}),
+		object.union(reader_statement, {"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com", "kms:CallerAccount": "222222222222"}}}),
+		object.union(reader_statement, {"NotAction": "kms:Encrypt"}),
+	] {
+		"[PLAN-KMS-03]" in cross_ids([root, s], readers_decl)
+	}
+	# 別のアカウントの root は委任として数えられ、02 が落とす。
+	"[PLAN-KMS-02]" in cross_ids([root, object.union(reader_statement, {"Principal": {"AWS": "arn:aws:iam::222222222222:root"}})], readers_decl)
+}
+
+# 例外は 03 だけで、object の値は 12 が見る。
+test_violation_declared_cross_account_reader_foreign_object if {
+	s := object.union(reader_statement, {"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-x-222222222222-ap-northeast-1-an/AWSLogs/*"]}}})
+	"[PLAN-KMS-12]" in cross_ids([root, s], readers_decl)
+}
+
+test_violation_declared_cross_account_reader_bucket_wide_prefix if {
+	s := object.union(reader_statement, {"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("arn:aws:s3:::tabp-x-%s-ap-northeast-1-an/*", [key_account])]}}})
+	"[PLAN-KMS-12]" in cross_ids([root, s], readers_decl)
+}
+
+# 区別のための対: 宣言の外の Key Policy では、同じ文の接頭辞も 12 で落ちる。
+test_violation_reader_prefix_outside_declaration if {
+	"[PLAN-KMS-12]" in cross_ids([root, reader_statement], {})
+}

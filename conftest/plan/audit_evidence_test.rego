@@ -442,7 +442,7 @@ test_violation_source_partly_wildcard if {
 
 test_violation_allow_with_not_principal if {
 	s := json.patch(trail_write, [{"op": "add", "path": "/NotPrincipal", "value": {"AWS": "arn:aws:iam::123456789012:root"}}])
-	said(replace(valid, vault_policy([s])), "サービス principal だけを名指していません")
+	said(replace(valid, vault_policy([s])), "サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません")
 }
 
 test_violation_each_deny_altered if {
@@ -1356,4 +1356,66 @@ test_violation_guardduty_allow_condition_shape if {
 test_violation_guardduty_expiration_size_in_and_and_outer if {
 	rule := {"id": "both", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": 0, "prefix": "AWSLogs/"}], "object_size_greater_than": 1, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]}
 	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]})), sprintf("%s の規則 both の失効が", [decl.guardduty_lifecycle_configuration]))
+}
+
+# 証跡を読む security の調査用の role（audit-evidence/ADR-0102 決定2・ADR-0201 決定6）。保管庫は 123456789012 の namespace なので、
+# 読み手は別のアカウントの 222222222222 に置く。
+reader := "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"
+
+reader_list := {"Sid": "AuditReaderListBucket", "Effect": "Allow", "Principal": {"AWS": reader}, "Action": ["s3:ListBucket", "s3:ListBucketVersions"], "Resource": bucket_arn}
+
+reader_get := {"Sid": "AuditReaderGetObjects", "Effect": "Allow", "Principal": {"AWS": reader}, "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": sprintf("%s/AWSLogs/*", [bucket_arn])}
+
+key_reader(arn) := {
+	"Sid": "CrossAccountRolesViaS3Read0",
+	"Effect": "Allow",
+	"Principal": {"AWS": [arn]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}, "StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn])]}},
+}
+
+with_reader(allows, key_arns) := replace(
+	replace(valid, vault_policy(array.concat([trail_write], allows))),
+	key_policy(array.concat([key_admin, key_trail, key_config, describe_key(["222222222222"])], [key_reader(a) | some a in key_arns])),
+)
+
+test_pass_reader if {
+	count(msgs(with_reader([reader_list, reader_get], [reader]))) == 0
+}
+
+test_violation_reader_statements_not_paired if {
+	said(with_reader([reader_list], [reader]), "一覧と読み取りの2文が揃っていません")
+	said(with_reader([reader_get], [reader]), "一覧と読み取りの2文が揃っていません")
+}
+
+test_violation_reader_statements_name_different_roles if {
+	other := "arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"
+	said(with_reader([reader_list, object.union(reader_get, {"Principal": {"AWS": other}})], [reader]), "別々の role")
+}
+
+test_violation_reader_differs_from_key_policy if {
+	said(with_reader([reader_list, reader_get], []), "が復号を許す別のアカウントの role")
+	said(with_reader([], [reader]), "が復号を許す別のアカウントの role")
+	said(with_reader([reader_list, reader_get], ["arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"]), "が復号を許す別のアカウントの role")
+}
+
+test_violation_reader_statement_outside_its_shape if {
+	every s in [
+		object.union(reader_get, {"Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]}),
+		object.union(reader_get, {"Action": ["s3:GetObject"]}),
+		object.union(reader_get, {"Action": "s3:*"}),
+		object.union(reader_get, {"Resource": sprintf("%s/*", [bucket_arn])}),
+		object.union(reader_get, {"Resource": [sprintf("%s/AWSLogs/*", [bucket_arn]), bucket_arn]}),
+		object.union(reader_list, {"Resource": sprintf("%s/*", [bucket_arn])}),
+		object.union(reader_get, {"Condition": {"StringEquals": {"aws:PrincipalAccount": "222222222222"}}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::222222222222:role/other"}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::123456789012:role/tabp-security-sec-audit-reader"}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::222222222222:root"}}),
+		object.union(reader_get, {"Principal": {"AWS": [reader, reader]}}),
+		object.union(reader_get, {"Principal": "*"}),
+		object.union(reader_get, {"Sid": "Other"}),
+	] {
+		said(with_reader([reader_list, s], [reader]), "サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません")
+	}
 }
