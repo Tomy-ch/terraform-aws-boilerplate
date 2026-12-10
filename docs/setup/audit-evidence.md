@@ -29,6 +29,12 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
      - Bucket Policy の文の Sid と Effect が `usecases/audit-evidence/internal/landing/policy.tf` の文と一致し、Config の配信元ごとの文（`AWSConfigBucketDelivery<アカウント ID>`）が `config_source_envs` の数だけ在ること
      - 複製のルールがただ1つの `config-to-vault` で、Enabled で、送り先が保管庫であること
      - 複製の失敗と滞りの alarm（`<project>-log-archive-audit-cfg-replication-failed`・`-delayed`）がそれぞれただ1つで、3つの通知先がどれも ops-notification の Topic だけであること。状態は見ない（複製が無い間は metrics が出ない）
+   - `env/log-archive/main.tf` の `audit_evidence_writers` が `guardduty` を持てば、GuardDuty の受けの Bucket（`<project>-log-archive-audit-gd-<アカウント ID>-<region>-an`）について、行の頭に `GuardDuty の` を付けて次も出す（持たなければ、確かめていないと1行出す）
+     - Object Lock が有効でないこと
+     - Bucket Policy の文の Sid と Effect が、`usecases/audit-evidence/internal/landing/policy.tf` の TLS・書き込み・削除の Deny、folder を書く role の Deny、GuardDuty の文とちょうど一致すること
+     - 複製のルールがただ1つの `guardduty-to-vault` で、Enabled で、送り先が保管庫であること
+     - 複製の失敗と滞りの alarm（`<project>-log-archive-audit-gd-replication-failed`・`-delayed`）が、Config の受けの Bucket と同じ形であること
+     - `guardduty` の `detectors` のリージョンごとに、folder（`AWSLogs/<委任管理者のアカウント>/GuardDuty/<リージョン>/`）が 0 byte で在ること。委任管理者のアカウントは、`account_id` が引く env を、管理アカウントが共有するアカウントの ID の一覧で引く（組織の読み取りと、その一覧の読み取りを使う）
 
    ```sh
    make setup-audit-evidence-vault-check PROFILE=<log-archive の read-only の profile>
@@ -89,7 +95,7 @@ job を作るには、log-archive のアカウントで `s3:CreateJob` と、Bat
    ```
 
    job は、複製の状態が `FAILED` の版を対象に S3 が生成した manifest で、複製のルールに従って版を運ぶ（`S3ReplicateObject`）。manifest と完了の report は保存しない。確認を待たずに始まる
-3. log-archive の read-only の profile で、この入口が作った90日以内の最新の job が `Complete` で、失敗した task が無いことを確かめる。`Complete` になるまでは時間を置いて実行し直す。task の全数・成功・失敗の件数も出す
+3. log-archive の read-only の profile で、この入口が作った90日以内の最新の job が `Complete` で、失敗した task が無く、task が1件以上在る（運んだ版が在る）ことを確かめる。`Complete` になるまでは時間を置いて実行し直す。task の全数・成功・失敗の件数も出す
 
    ```sh
    make setup-audit-evidence-config-replication-retry-check PROFILE=<log-archive の read-only の profile>
