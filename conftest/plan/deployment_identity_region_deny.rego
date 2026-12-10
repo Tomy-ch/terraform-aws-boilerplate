@@ -173,6 +173,14 @@ deny contains msg if {
 	msg := sprintf("[PLAN-REGION-04] %s: %s の role の aws:RequestedRegion の Deny %v が、使うリージョンに限る service（%v）の Action とほかの Action を混ぜています。集合ごとに Deny を分けてください（repository-wide/ADR-0209 決定4）", [d.path, d.role, sort(d.actions), sort(used_services)])
 }
 
+# service の部分に wildcard を持つ Action（"*" など）は、どちらの集合に属すかを決められない。
+deny contains msg if {
+	some d in region_denies
+	some a in d.actions
+	regex.match(`[*?]`, split(a, ":")[0])
+	msg := sprintf("[PLAN-REGION-07] %s: %s の role の aws:RequestedRegion の Deny の Action %s が、service の部分に wildcard を持ちます。使うリージョンに限る service とほかの service のどちらの集合で限るかを決められないので、service を名指してください（repository-wide/ADR-0209 決定4）", [d.path, d.role, a])
+}
+
 deny contains msg if {
 	well_formed_regions
 	not well_formed_used_regions

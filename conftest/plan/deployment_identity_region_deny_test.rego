@@ -188,6 +188,23 @@ test_violation_mixed_deny if {
 	count({m | some m in msgs; startswith(m, "[PLAN-REGION-02]")}) == 0
 }
 
+# --- PLAN-REGION-07 ---
+
+# 正しい2つの Deny に、service を wildcard にした Deny を足しても、01・02・04 は通る。07 が落とす。
+test_violation_wildcard_service_in_region_deny if {
+	every bad in [["*"], ["*:Get*"], ["con*:DescribeConfigurationRecorders"], ["Config?:Put*"]] {
+		w := two_set_world(regions, all_regions)
+		extra := fixture.doc("aws_iam_role_policy", apply_address, "policy", {"Statement": [
+			region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions),
+			region_deny(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"], all_regions),
+			region_deny(bad, all_regions),
+		]})
+		msgs := messages_for(array.concat([d | some d in w; d.address != apply_address], [extra]), two_set_di, regions)
+		fixture.has("[PLAN-REGION-07] p.json: apply の role の aws:RequestedRegion の Deny の Action", msgs)
+		count({m | some m in msgs; not startswith(m, "[PLAN-REGION-07]")}) == 0
+	}
+}
+
 # --- PLAN-REGION-05・06 ---
 
 test_violation_used_regions_malformed if {
