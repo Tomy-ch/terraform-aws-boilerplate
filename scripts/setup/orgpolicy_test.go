@@ -1,0 +1,367 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func Test_hasServiceRole(t *testing.T) {
+	t.Parallel()
+
+	has := func(t *testing.T, r awsResult) (bool, error) {
+		t.Helper()
+
+		return hasServiceRole(testClient(newFakeAWS(t, map[string]awsResult{inspectorGetRole: r})), inspectorRole)
+	}
+
+	t.Run("role が在れば true", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`))
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("error code が NoSuchEntity なら false", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: not found"))
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("拒否の詳細に NoSuchEntity が現れても、無いと読まずに errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, fail(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.False(t, got)
+	})
+
+	for name, stdout := range map[string]string{
+		"RoleName の無い応答は": `{"Role":{}}`,
+		"別の role の応答は":    `{"Role":{"RoleName":"AWSServiceRoleForConfig"}}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := has(t, ok(stdout))
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
+func Test_policyTypeStatus(t *testing.T) {
+	t.Parallel()
+
+	root := func(t *testing.T, types string) orgRoot {
+		t.Helper()
+
+		var r orgRoot
+		require.NoError(t, json.Unmarshal([]byte(`{"Id":"r-1","PolicyTypes":[`+types+`]}`), &r))
+
+		return r
+	}
+
+	for name, tc := range map[string]struct{ types, want string }{
+		"型が一覧に無ければ「無い」":   {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"}`, "無い"},
+		"一覧が空なら「無い」":      {``, "無い"},
+		"型が在れば、その Status": {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"PENDING_ENABLE"}`, "PENDING_ENABLE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := policyTypeStatus(root(t, tc.types), inspectorPolicyType)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	for name, types := range map[string]string{
+		"Status の無い型は": `{"Type":"INSPECTOR_POLICY"}`,
+		"同じ型が2つ在れば":    `{"Type":"INSPECTOR_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := policyTypeStatus(root(t, types), inspectorPolicyType)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
+func Test_orgMembers_ids(t *testing.T) {
+	t.Parallel()
+
+	t.Run("アカウントの並びの順に ID を返す", func(t *testing.T) {
+		t.Parallel()
+
+		w := orgMembers{accounts: []orgAccount{{ID: "2"}, {ID: "1"}}}
+		assert.Equal(t, []string{"2", "1"}, w.ids())
+	})
+}
+
+func Test_scopeWant(t *testing.T) {
+	t.Parallel()
+
+	org := organization{members: []memberAccount{{env: "dev", ouPath: []string{"Workloads", "NonProd"}}, {env: "prd", ouPath: []string{"Workloads", "Prod"}}, {env: "sandbox", ouPath: []string{"Sandbox"}}}}
+
+	t.Run("子の OU に置くメンバーも親の付け先の範囲に数える", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"dev", "prd"}, scopeWant([]string{"Workloads"}, org))
+	})
+
+	t.Run("付け先の下にメンバーが無ければ空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, scopeWant([]string{"Security"}, org))
+	})
+}
+
+func Test_targetOUPath(t *testing.T) {
+	t.Parallel()
+
+	org := organization{members: []memberAccount{{env: "dev", ouPath: []string{"Workloads", "NonProd"}}}}
+
+	t.Run("メンバーの置き場から子の OU の path を取る", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"Workloads", "NonProd"}, targetOUPath("NonProd", org))
+		assert.Equal(t, []string{"Workloads"}, targetOUPath("Workloads", org))
+	})
+
+	t.Run("メンバーの置き場に無ければ Root の直下と読む", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"Sandbox"}, targetOUPath("Sandbox", org))
+	})
+}
+
+func Test_scopeGot(t *testing.T) {
+	t.Parallel()
+
+	world := orgMembers{accounts: []orgAccount{{ID: "222222222222"}, {ID: "333333333333"}, {ID: "444444444444"}},
+		names: map[string]string{"222222222222": "security", "333333333333": "sandbox", "444444444444": "dev"}}
+
+	t.Run("祖先のどれかが付け先なら範囲に数える", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		got, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-wl"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"dev"}, got)
+	})
+
+	t.Run("親が2つ在れば errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-parents --child-id 222222222222"+icOrg] = ok(`{"Parents":[{"Id":"ou-sec"},{"Id":"ou-sbx"}]}`)
+		_, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-sbx"})
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_policyTargets(t *testing.T) {
+	t.Parallel()
+
+	org := func(f *fakeAWS) *client { return &client{aws: f.fn(), region: testRegion, profile: icOrgProfile} }
+
+	t.Run("policy の付け先の名前を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := policyTargets(org(icWorld(t)), inspectorPolicyType, "tabp-inspector-scans")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Sandbox", "PolicyStaging"}, got)
+	})
+
+	for name, resp := range map[string]string{
+		"policy が無い":   `{"Policies":[]}`,
+		"同じ名前が2つ":      `{"Policies":[{"Id":"p-1","Name":"tabp-inspector-scans"},{"Id":"p-2","Name":"tabp-inspector-scans"}]}`,
+		"Policies が無い": `{}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := icWorld(t)
+			f.responses["organizations list-policies --filter INSPECTOR_POLICY"+icOrg] = ok(resp)
+			_, err := policyTargets(org(f), inspectorPolicyType, "tabp-inspector-scans")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
+func Test_readFinalTargets(t *testing.T) {
+	t.Parallel()
+
+	read := func(t *testing.T, src string) ([]string, error) {
+		t.Helper()
+
+		body, err := parseFile(readFiles(map[string]string{"p.tf": src}), "p.tf")
+		require.NoError(t, err)
+
+		return readFinalTargets(body, "k")
+	}
+
+	t.Run("key の OU の名前を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, "locals {\n  final_targets = {\n    k = [\"Sandbox\", \"Prod\"]\n    j = []\n  }\n}\n")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Sandbox", "Prod"}, got)
+	})
+
+	for name, src := range map[string]string{
+		"final_targets が無い": "locals {\n  x = 1\n}\n",
+		"key が無い":           "locals {\n  final_targets = {\n    j = [\"Sandbox\"]\n  }\n}\n",
+		"key が空":            "locals {\n  final_targets = {\n    k = []\n  }\n}\n",
+		"literal でない":       "locals {\n  final_targets = var.targets\n}\n",
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, src)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_readEffectivePolicy(t *testing.T) {
+	t.Parallel()
+
+	call := "organizations describe-effective-policy --policy-type GUARDDUTY_POLICY --target-id 333333333333"
+
+	read := func(t *testing.T, r awsResult) (string, bool, error) {
+		t.Helper()
+
+		return readEffectivePolicy(testClient(newFakeAWS(t, map[string]awsResult{call: r})), "GUARDDUTY_POLICY", "333333333333", "sandbox")
+	}
+
+	t.Run("key の在る object なら、その PolicyContent を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := read(t, ok(`{"EffectivePolicy":{"PolicyContent":"{\"guardduty\":{}}"}}`))
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.JSONEq(t, `{"guardduty":{}}`, got)
+	})
+
+	for name, r := range map[string]awsResult{"NotFound": fail(t, icNotFound), "key の無い object": ok(icNoEffective)} {
+		t.Run(name+"なら無いと読む", func(t *testing.T) {
+			t.Parallel()
+
+			_, found, err := read(t, r)
+			require.NoError(t, err)
+			assert.False(t, found)
+		})
+	}
+
+	for name, content := range map[string]string{"空の文字列": `""`, "null": `"null"`, "配列": `"[]"`} {
+		t.Run(name+"なら errAWSResponse で、対象の名前を出す", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := read(t, ok(`{"EffectivePolicy":{"PolicyContent":`+content+`}}`))
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "describe-effective-policy（sandbox）")
+		})
+	}
+
+	t.Run("ほかの失敗は無いと読まずに errAWSFailed で、ID を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := read(t, fail(t, "An error occurred (TargetNotFoundException) when calling the DescribeEffectivePolicy operation: target 333333333333"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, err.Error(), "333333333333")
+	})
+}
+
+func Test_readOrgMembers(t *testing.T) {
+	t.Parallel()
+
+	org := organization{members: []memberAccount{{env: "security"}, {env: "sandbox"}}}
+
+	t.Run("管理アカウントと ACTIVE でないアカウントを除き、宣言に無い名前に印を付ける", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations list-accounts": ok(`{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"},{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"},` +
+				`{"Id":"333333333333","Name":"sandbox","State":"ACTIVE"},{"Id":"444444444444","Name":"tabp-dev","State":"SUSPENDED"}]}`),
+			"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
+		})
+		m, err := readOrgMembers(testClient(f), testProject, org)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"222222222222", "333333333333"}, m.ids())
+		assert.Equal(t, map[string]string{"222222222222": "security", "333333333333": "宣言に無いアカウント sandbox"}, m.names)
+		assert.Equal(t, "111111111111", m.management)
+	})
+
+	t.Run("管理アカウントのほかに ACTIVE のアカウントが無ければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations list-accounts":         ok(`{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"}]}`),
+			"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
+		})
+		_, err := readOrgMembers(testClient(f), testProject, org)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_withStaging(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Sandbox を含めば PolicyStaging を足し、元の並びを変えない", func(t *testing.T) {
+		t.Parallel()
+
+		in := []string{"Security", "Sandbox"}
+		assert.Equal(t, []string{"Security", "Sandbox", "PolicyStaging"}, withStaging(in))
+		assert.Equal(t, []string{"Security", "Sandbox"}, in)
+	})
+
+	t.Run("Sandbox を含まなければそのまま", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"Prod"}, withStaging([]string{"Prod"}))
+	})
+}
+
+func Test_memberAccountPartition(t *testing.T) {
+	t.Parallel()
+
+	o := testOptions()
+	o.env = "sandbox"
+
+	world := func(t *testing.T, arn, info string) *fakeAWS {
+		t.Helper()
+
+		return newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(`{"Arn":"` + arn + `"}`), imsAccountInfo: ok(info)})
+	}
+
+	t.Run("ACTIVE の <project>-<env> なら partition を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := memberAccountPartition(o, testClient(world(t, "arn:aws-cn:sts::333333333333:assumed-role/R/a", `{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`)))
+		require.NoError(t, err)
+		assert.Equal(t, "aws-cn", got)
+	})
+
+	for name, info := range map[string]string{
+		"名前が違う":      `{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`,
+		"ACTIVE でない": `{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`,
+	} {
+		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := memberAccountPartition(o, testClient(world(t, "arn:aws:sts::333333333333:assumed-role/R/a", info)))
+			require.ErrorIs(t, err, errPrecondition)
+		})
+	}
+
+	t.Run("ARN から partition を読めなければ errAWSResponse で、アカウントの情報を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, "x", `{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`)
+		_, err := memberAccountPartition(o, testClient(f))
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.NotContains(t, f.ops(), imsAccountInfo)
+	})
+}

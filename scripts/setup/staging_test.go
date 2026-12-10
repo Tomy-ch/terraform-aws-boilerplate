@@ -2037,7 +2037,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		assert.Equal(t, []string{"deny-detection-stop"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
-			"deny-state-write", "ec2-defaults", "inspector-scans", "protect-governance-roles",
+			"deny-state-write", "ec2-defaults", "guardduty-enablement", "inspector-scans", "protect-governance-roles",
 		}, d.mirrored)
 	})
 

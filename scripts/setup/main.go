@@ -34,6 +34,12 @@
 //	inspector-check        Inspector の有効化の policy を付けた後: policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの
 //	                       実効の policy と関連づけと scan type ごとの状態が宣言どおりで、範囲の外と管理アカウントに実効の policy が
 //	                       無いことを確かめる（-usecase、-org-profile）
+//	guardduty-check        GuardDuty の有効化の policy を付けた後: 組織の管理アカウントの資格情報で、Root で GUARDDUTY_POLICY が
+//	                       有効で、policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの実効の policy が宣言の
+//	                       リージョンと保護プランのとおりで、範囲の外と管理アカウントに実効の policy が無いことを確かめる（-usecase）
+//	guardduty-member-check -env のメンバーアカウントの資格情報で、宣言のリージョンのそれぞれに detector がちょうど1つ ENABLED で在り、
+//	                       宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、GuardDuty の service-linked role が
+//	                       在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
 //	ram-sharing-check      3.11 の確認
 //	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）
@@ -357,6 +363,18 @@ var entries = map[string]entry{
 		namedReads: []string{inspectorStatusRead}, usecase: true, needsOrgProfile: true,
 		run: func(o options, c *client, t *terminal, org organization) error {
 			return checkInspector(o, c, t.out, org)
+		},
+	},
+	"guardduty-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkGuardDuty(o, c, t.out, org)
+		},
+	},
+	"guardduty-member-check": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkGuardDutyMember(o, c, t.out)
 		},
 	},
 	"organization-check": {
@@ -807,7 +825,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check・inspector-member-status の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check・inspector-member-status・guardduty-member-check の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):

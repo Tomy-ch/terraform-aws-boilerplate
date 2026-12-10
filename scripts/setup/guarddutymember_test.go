@@ -1,0 +1,354 @@
+package main
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	gdmListDetectors = "guardduty list-detectors"
+	gdmGetDetector   = "guardduty get-detector --detector-id d-1"
+	gdmGetRole       = "iam get-role --role-name AWSServiceRoleForAmazonGuardDuty"
+)
+
+// gdmAPIFeatures は、宣言の保護プランの get-detector の名前（RUNTIME_MONITORING を除く）。
+var gdmAPIFeatures = []string{"CLOUD_TRAIL", "DNS_LOGS", "FLOW_LOGS", "S3_DATA_EVENTS", "EKS_AUDIT_LOGS", "EBS_MALWARE_PROTECTION", "RDS_LOGIN_EVENTS", "LAMBDA_NETWORK_LOGS", "AI_PROTECTION"}
+
+// gdmDetector は、get-detector の応答。features と agents は、名前から状態への上書きで、空の状態は除き、宣言の外の
+// 保護プランの名前は足す。
+func gdmDetector(status string, features, agents map[string]string) string {
+	var parts []string
+
+	for _, n := range gdmAPIFeatures {
+		st, ok := features[n]
+		if !ok {
+			st = "ENABLED"
+		}
+
+		if st != "" {
+			parts = append(parts, `{"Name":"`+n+`","Status":"`+st+`","ManagedBy":"ORGANIZATION_POLICY"}`)
+		}
+	}
+
+	var as []string
+
+	for _, n := range []string{"EKS_ADDON_MANAGEMENT", "ECS_FARGATE_AGENT_MANAGEMENT", "EC2_AGENT_MANAGEMENT"} {
+		st, ok := agents[n]
+		if !ok {
+			st = "ENABLED"
+		}
+
+		if st != "" {
+			as = append(as, `{"Name":"`+n+`","Status":"`+st+`"}`)
+		}
+	}
+
+	parts = append(parts, `{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[`+strings.Join(as, ",")+`]}`)
+
+	for n, st := range features {
+		if !slices.Contains(gdmAPIFeatures, n) && st != "" {
+			parts = append(parts, `{"Name":"`+n+`","Status":"`+st+`"}`)
+		}
+	}
+
+	return `{"Status":"` + status + `","ServiceRole":"x","Features":[` + strings.Join(parts, ",") + `]}`
+}
+
+// gdmWorld は、sandbox のアカウントの資格情報で、どのリージョンの detector も宣言どおりの世界。
+func gdmWorld(t *testing.T) *fakeAWS {
+	t.Helper()
+
+	return newFakeAWS(t, map[string]awsResult{
+		"sts get-caller-identity": ok(`{"Account":"333333333333","Arn":"arn:aws:sts::333333333333:assumed-role/ReadOnly/alice"}`),
+		imsAccountInfo:            ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
+		gdmListDetectors:          ok(`{"DetectorIds":["d-1"]}`),
+		gdmGetDetector:            ok(gdmDetector("ENABLED", nil, nil)),
+		gdmGetRole:                ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonGuardDuty"}}`),
+	})
+}
+
+func runGuardDutyMember(t *testing.T, f *fakeAWS, files map[string]string) (string, error) {
+	t.Helper()
+
+	o := testOptionsUC(files)
+	o.env = "sandbox"
+
+	var out bytes.Buffer
+
+	err := checkGuardDutyMember(o, testClient(f), &out)
+
+	return out.String(), err
+}
+
+func Test_guardDutyAPINames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("保護プランと runtime_monitoring と agent を get-detector の名前へ写す", func(t *testing.T) {
+		t.Parallel()
+
+		features, agents, err := guardDutyAPINames(guardDutyDecl{features: []string{"foundational", "ai_protection"}, agents: []string{"ec2_agent_management"}})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"CLOUD_TRAIL", "DNS_LOGS", "FLOW_LOGS", "AI_PROTECTION", "RUNTIME_MONITORING"}, features)
+		assert.Equal(t, []string{"EC2_AGENT_MANAGEMENT"}, agents)
+	})
+
+	for name, d := range map[string]guardDutyDecl{
+		"対応表に無い保護プラン":  {features: []string{"x_plan"}},
+		"対応表に無い agent": {features: []string{"foundational"}, agents: []string{"x_agent"}},
+	} {
+		t.Run(name+"は errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := guardDutyAPINames(d)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_readGuardDutyDetector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("detector の状態と保護プランを読む", func(t *testing.T) {
+		t.Parallel()
+
+		det, n, err := readGuardDutyDetector(testClient(gdmWorld(t)), "us-east-1")
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		assert.Equal(t, "ENABLED", det.status)
+		assert.Len(t, det.features, len(gdmAPIFeatures)+1)
+		assert.Equal(t, "ORGANIZATION_POLICY", det.features[0].ManagedBy)
+	})
+
+	for name, ids := range map[string]string{"0": `[]`, "2": `["d-1","d-2"]`} {
+		t.Run("detector が "+name+" 個なら、その数を返して get-detector を呼ばない", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdmWorld(t)
+			f.responses[gdmListDetectors] = ok(`{"DetectorIds":` + ids + `}`)
+			_, n, err := readGuardDutyDetector(testClient(f), "us-east-1")
+			require.NoError(t, err)
+			assert.Equal(t, name, map[int]string{0: "0", 2: "2"}[n])
+			assert.NotContains(t, f.ops(), "guardduty get-detector")
+		})
+	}
+
+	for name, tc := range map[string]struct{ call, resp string }{
+		"DetectorIds が無い":   {gdmListDetectors, `{}`},
+		"Status が無い":        {gdmGetDetector, `{"Features":[]}`},
+		"Features が無い":      {gdmGetDetector, `{"Status":"ENABLED"}`},
+		"保護プランの Status が無い": {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL"}]}`},
+		"同じ名前の保護プラン":        {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL","Status":"ENABLED"},{"Name":"CLOUD_TRAIL","Status":"ENABLED"}]}`},
+		"追加の設定の Status が無い": {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Name":"X"}]}]}`},
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdmWorld(t)
+			f.responses[tc.call] = ok(tc.resp)
+			_, _, err := readGuardDutyDetector(testClient(f), "us-east-1")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("読み取りの失敗は、リージョンを添えて errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetDetector] = fail(t, "An error occurred (AccessDeniedException) when calling the GetDetector operation: denied")
+		_, _, err := readGuardDutyDetector(testClient(f), "us-east-1")
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "guardduty get-detector（us-east-1）")
+	})
+}
+
+func Test_guardDutyDetector_off(t *testing.T) {
+	t.Parallel()
+
+	det := guardDutyDetector{features: []guardDutyFeature{{Name: "A", Status: "ENABLED"}, {Name: "B", Status: "DISABLED"}}}
+
+	t.Run("ENABLED でないものと無いものを、名前=状態で並べる", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"B=DISABLED", "C=無い"}, det.off([]string{"A", "B", "C"}))
+	})
+
+	t.Run("すべて ENABLED なら空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, det.off([]string{"A"}))
+	})
+}
+
+func Test_guardDutyDetector_agentsOff(t *testing.T) {
+	t.Parallel()
+
+	det := guardDutyDetector{features: []guardDutyFeature{{Name: "RUNTIME_MONITORING", Status: "ENABLED",
+		AdditionalConfiguration: []guardDutyAgentConfig{{Name: "A", Status: "ENABLED"}, {Name: "B", Status: "DISABLED"}}}}}
+
+	t.Run("RUNTIME_MONITORING の追加の設定のうち、ENABLED でないものと無いものを並べる", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"B=DISABLED", "C=無い"}, det.agentsOff([]string{"A", "B", "C"}))
+	})
+
+	t.Run("RUNTIME_MONITORING が無ければ、どれも無い", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"A=無い"}, guardDutyDetector{}.agentsOff([]string{"A"}))
+	})
+}
+
+func Test_guardDutyDetector_observed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("保護プランごとの状態と ManagedBy と、宣言の外の名前を出す", func(t *testing.T) {
+		t.Parallel()
+
+		det := guardDutyDetector{features: []guardDutyFeature{{Name: "A", Status: "ENABLED", ManagedBy: "ORGANIZATION_POLICY"}, {Name: "AI_ANALYST", Status: "DISABLED"}}}
+		all, extra := det.observed([]string{"A"})
+		assert.Equal(t, "A ENABLED ManagedBy=ORGANIZATION_POLICY・AI_ANALYST DISABLED ManagedBy=欄が無い", all)
+		assert.Equal(t, []string{"AI_ANALYST"}, extra)
+	})
+}
+
+func Test_checkGuardDutyMember(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言どおりなら通し、宣言のリージョンだけを読み、読み取りだけを起動する", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.NoError(t, err)
+		assert.NotContains(t, out, "❌")
+		assert.Contains(t, out, "# tabp-sandbox の GuardDuty のメンバーの側の確認")
+		assert.Contains(t, out, "# 読むリージョン: 2（ap-northeast-1・us-east-1）。ほかのリージョンは読まない")
+		assert.Contains(t, out, "✅ us-east-1 の detector が ENABLED（今: ENABLED）")
+		assert.Contains(t, out, "✅ us-east-1 の保護プラン CLOUD_TRAIL・DNS_LOGS・FLOW_LOGS・S3_DATA_EVENTS・EKS_AUDIT_LOGS・EBS_MALWARE_PROTECTION・RDS_LOGIN_EVENTS・"+
+			"LAMBDA_NETWORK_LOGS・AI_PROTECTION・RUNTIME_MONITORING が ENABLED")
+		assert.Contains(t, out, "✅ ap-northeast-1 の RUNTIME_MONITORING の EKS_ADDON_MANAGEMENT・EC2_AGENT_MANAGEMENT・ECS_FARGATE_AGENT_MANAGEMENT が ENABLED")
+		assert.Contains(t, out, "  判定しない: 保護プラン: CLOUD_TRAIL ENABLED ManagedBy=ORGANIZATION_POLICY・")
+		assert.Contains(t, out, "  判定しない: 宣言の外の保護プラン: なし")
+		assert.Contains(t, out, "✅ AWSServiceRoleForAmazonGuardDuty が在る")
+		assert.NotContains(t, out, "333333333333")
+		assert.Equal(t, gdRegions, calledRegions(f, "guardduty list-detectors"))
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("run から起動しても、不合格を errNG で返し、書き込みを起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmListDetectors] = ok(`{"DetectorIds":[]}`)
+		d := testDeps(f, "", nil)
+		d.readFile = readFiles(gdFiles())
+
+		var out bytes.Buffer
+
+		err := run([]string{"guardduty-member-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "sandbox"}, &out, d)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ ap-northeast-1 の detector がちょうど1つ在る（今: 0）")
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("宣言の key が対応表に無ければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		_, err := runGuardDutyMember(t, f, withFile(gdFiles(), policiesFile, strings.Replace(gdPoliciesTF, `"ai_protection"]`, `"ai_protection", "x_plan"]`, 1)))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("資格情報が ENV の ACTIVE のアカウントでなければ errPrecondition で、GuardDuty を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, info := range []string{`{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`, `{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`} {
+			f := gdmWorld(t)
+			f.responses[imsAccountInfo] = ok(info)
+			_, err := runGuardDutyMember(t, f, gdFiles())
+			require.ErrorIs(t, err, errPrecondition)
+			assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty")
+			assert.NotContains(t, f.ops(), "iam get-role")
+		}
+	})
+
+	t.Run("detector が2つなら、そのリージョンの行だけ errNG で、get-detector を呼ばない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmListDetectors] = ok(`{"DetectorIds":["d-1","d-2"]}`)
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ us-east-1 の detector がちょうど1つ在る（今: 2）")
+		assert.NotContains(t, f.ops(), "guardduty get-detector")
+		assert.Contains(t, out, "✅ AWSServiceRoleForAmazonGuardDuty が在る")
+	})
+
+	t.Run("detector が DISABLED なら errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetDetector] = ok(gdmDetector("DISABLED", nil, nil))
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ ap-northeast-1 の detector が ENABLED（今: DISABLED）")
+	})
+
+	t.Run("保護プランが欠けるか無効なら errNG で、観測した名前を出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetDetector] = ok(gdmDetector("ENABLED", map[string]string{"AI_PROTECTION": "", "RDS_LOGIN_EVENTS": "DISABLED", "AI_ANALYST": "ENABLED"}, nil))
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "LAMBDA_NETWORK_LOGS・AI_PROTECTION・RUNTIME_MONITORING が ENABLED（有効でない: RDS_LOGIN_EVENTS=DISABLED・AI_PROTECTION=無い）")
+		assert.Contains(t, out, "RDS_LOGIN_EVENTS DISABLED ManagedBy=ORGANIZATION_POLICY")
+		assert.Contains(t, out, "  判定しない: 宣言の外の保護プラン: AI_ANALYST")
+	})
+
+	t.Run("agent の管理が無効なら errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetDetector] = ok(gdmDetector("ENABLED", nil, map[string]string{"ECS_FARGATE_AGENT_MANAGEMENT": "DISABLED"}))
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "ECS_FARGATE_AGENT_MANAGEMENT が ENABLED（有効でない: ECS_FARGATE_AGENT_MANAGEMENT=DISABLED）")
+	})
+
+	t.Run("service-linked role が無ければ errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetRole] = fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: none")
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ AWSServiceRoleForAmazonGuardDuty が在る")
+	})
+
+	t.Run("AWS の読み取りが失敗すれば、判定せずにその失敗で止まる", func(t *testing.T) {
+		t.Parallel()
+
+		for call, msg := range map[string]string{
+			gdmListDetectors: "An error occurred (AccessDeniedException) when calling the ListDetectors operation: denied",
+			gdmGetRole:       "An error occurred (AccessDenied) when calling the GetRole operation: denied",
+		} {
+			f := gdmWorld(t)
+			f.responses[call] = fail(t, msg)
+			_, err := runGuardDutyMember(t, f, gdFiles())
+			require.ErrorIs(t, err, errAWSFailed, call)
+		}
+	})
+
+	t.Run("資格情報の partition に宣言の集合が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Arn":"arn:aws-cn:sts::333333333333:assumed-role/ReadOnly/alice"}`)
+		_, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errDeclShape)
+		assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty")
+	})
+}

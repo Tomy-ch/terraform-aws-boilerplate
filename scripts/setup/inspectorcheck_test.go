@@ -822,104 +822,6 @@ func Test_readInspectorWorld(t *testing.T) {
 	})
 }
 
-func Test_inspectorOrg_ids(t *testing.T) {
-	t.Parallel()
-
-	t.Run("アカウントの並びの順に ID を返す", func(t *testing.T) {
-		t.Parallel()
-
-		w := inspectorOrg{accounts: []orgAccount{{ID: "2"}, {ID: "1"}}}
-		assert.Equal(t, []string{"2", "1"}, w.ids())
-	})
-}
-
-func Test_inspectorScopeWant(t *testing.T) {
-	t.Parallel()
-
-	org := organization{members: []memberAccount{{env: "dev", ouPath: []string{"Workloads", "NonProd"}}, {env: "prd", ouPath: []string{"Workloads", "Prod"}}, {env: "sandbox", ouPath: []string{"Sandbox"}}}}
-
-	t.Run("子の OU に置くメンバーも親の付け先の範囲に数える", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{"dev", "prd"}, inspectorScopeWant(inspectorDecl{targets: []string{"Workloads"}}, org))
-	})
-
-	t.Run("付け先の下にメンバーが無ければ空", func(t *testing.T) {
-		t.Parallel()
-		assert.Empty(t, inspectorScopeWant(inspectorDecl{targets: []string{"Security"}}, org))
-	})
-}
-
-func Test_targetOUPath(t *testing.T) {
-	t.Parallel()
-
-	org := organization{members: []memberAccount{{env: "dev", ouPath: []string{"Workloads", "NonProd"}}}}
-
-	t.Run("メンバーの置き場から子の OU の path を取る", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{"Workloads", "NonProd"}, targetOUPath("NonProd", org))
-		assert.Equal(t, []string{"Workloads"}, targetOUPath("Workloads", org))
-	})
-
-	t.Run("メンバーの置き場に無ければ Root の直下と読む", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{"Sandbox"}, targetOUPath("Sandbox", org))
-	})
-}
-
-func Test_inspectorScopeGot(t *testing.T) {
-	t.Parallel()
-
-	world := inspectorOrg{accounts: []orgAccount{{ID: "222222222222"}, {ID: "333333333333"}, {ID: "444444444444"}},
-		names: map[string]string{"222222222222": "security", "333333333333": "sandbox", "444444444444": "dev"}}
-
-	t.Run("祖先のどれかが付け先なら範囲に数える", func(t *testing.T) {
-		t.Parallel()
-
-		f := icWorld(t)
-		got, err := inspectorScopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-wl"})
-		require.NoError(t, err)
-		assert.Equal(t, []string{"dev"}, got)
-	})
-
-	t.Run("親が2つ在れば errAWSResponse", func(t *testing.T) {
-		t.Parallel()
-
-		f := icWorld(t)
-		f.responses["organizations list-parents --child-id 222222222222"+icOrg] = ok(`{"Parents":[{"Id":"ou-sec"},{"Id":"ou-sbx"}]}`)
-		_, err := inspectorScopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-sbx"})
-		require.ErrorIs(t, err, errAWSResponse)
-	})
-}
-
-func Test_inspectorPolicyTargets(t *testing.T) {
-	t.Parallel()
-
-	org := func(f *fakeAWS) *client { return &client{aws: f.fn(), region: testRegion, profile: icOrgProfile} }
-
-	t.Run("policy の付け先の名前を読む", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := inspectorPolicyTargets(org(icWorld(t)), testProject)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"Sandbox", "PolicyStaging"}, got)
-	})
-
-	for name, resp := range map[string]string{
-		"policy が無い":   `{"Policies":[]}`,
-		"同じ名前が2つ":      `{"Policies":[{"Id":"p-1","Name":"tabp-inspector-scans"},{"Id":"p-2","Name":"tabp-inspector-scans"}]}`,
-		"Policies が無い": `{}`,
-	} {
-		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
-			t.Parallel()
-
-			f := icWorld(t)
-			f.responses["organizations list-policies --filter INSPECTOR_POLICY"+icOrg] = ok(resp)
-			_, err := inspectorPolicyTargets(org(f), testProject)
-			require.ErrorIs(t, err, errAWSResponse)
-		})
-	}
-}
-
 func Test_checkInspectorAssociation(t *testing.T) {
 	t.Parallel()
 
@@ -930,7 +832,7 @@ func Test_checkInspectorAssociation(t *testing.T) {
 		f.responses[inspectorListAdmins+icOrg] = ok(inspectorAdminJSON)
 		o, _ := icOptions(t, f, icFiles())
 		d := inspectorDecl{shape: inspectorShape{env: "security"}}
-		world := inspectorOrg{accounts: []orgAccount{{ID: "222222222222"}}, names: map[string]string{"222222222222": "security"}, regions: []string{"ap-northeast-1"}}
+		world := inspectorOrg{orgMembers: orgMembers{accounts: []orgAccount{{ID: "222222222222"}}, names: map[string]string{"222222222222": "security"}}, regions: []string{"ap-northeast-1"}}
 
 		var out bytes.Buffer
 
@@ -948,7 +850,7 @@ func Test_checkInspectorAssociation(t *testing.T) {
 		f.responses[inspectorListAdmins+icOrg] = ok(`{"delegatedAdminAccounts":[{"accountId":"333333333333","status":"ENABLED"}]}`)
 		o, _ := icOptions(t, f, icFiles())
 		d := inspectorDecl{shape: inspectorShape{env: "security"}}
-		world := inspectorOrg{accounts: []orgAccount{{ID: "222222222222"}}, names: map[string]string{"222222222222": "security"}, regions: []string{"ap-northeast-1"}}
+		world := inspectorOrg{orgMembers: orgMembers{accounts: []orgAccount{{ID: "222222222222"}}, names: map[string]string{"222222222222": "security"}}, regions: []string{"ap-northeast-1"}}
 
 		var out bytes.Buffer
 
@@ -970,8 +872,8 @@ func Test_checkInspectorStates(t *testing.T) {
 		d, err := readInspectorDecl(testOptionsUC(icFiles()))
 		require.NoError(t, err)
 
-		world := inspectorOrg{accounts: []orgAccount{{ID: "222222222222"}, {ID: "333333333333"}, {ID: "444444444444"}},
-			names: map[string]string{"222222222222": "security", "333333333333": "sandbox", "444444444444": "dev"}, regions: []string{"ap-northeast-1", "us-east-1"}}
+		world := inspectorOrg{orgMembers: orgMembers{accounts: []orgAccount{{ID: "222222222222"}, {ID: "333333333333"}, {ID: "444444444444"}},
+			names: map[string]string{"222222222222": "security", "333333333333": "sandbox", "444444444444": "dev"}}, regions: []string{"ap-northeast-1", "us-east-1"}}
 
 		var out bytes.Buffer
 
