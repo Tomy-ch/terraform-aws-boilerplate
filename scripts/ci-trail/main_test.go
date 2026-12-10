@@ -360,6 +360,23 @@ func Test_run(t *testing.T) {
 		assert.NotContains(t, out.String(), "-member-profile が無いので引いていません")
 	})
 
+	// CI がメンバーの role に OIDC で直接入る run では、AWS_PROFILE がメンバーの profile で、使うリージョンの外を SCP が拒む。
+	t.Run("session の key を使うリージョンの外で引けなければ、止まらずに名指し、使うリージョンの失敗を出す", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			calls []string
+			out   bytes.Buffer
+		)
+
+		responses := sessionFound(t, deniedEvent("us-east-1"))
+		responses["--region us-west-2 --lookup-attributes AttributeKey=AccessKeyId"] = nil
+
+		require.NoError(t, run(baseArgs(t), &out, testDeps(t, responses, &calls)))
+		assert.Contains(t, out.String(), "region=us-east-1")
+		assert.Contains(t, out.String(), "⚠️ session の key を、使うリージョンの外の 1 リージョン（us-west-2）で引けませんでした。")
+	})
+
 	// メンバーでは、使うリージョンの外の人の要求を SCP が拒むので、使うリージョン（root の region と us-east-1）だけを引く。
 	t.Run("メンバーの key は使うリージョンだけで引き、引かなかったリージョンを名指す", func(t *testing.T) {
 		t.Parallel()
@@ -769,7 +786,7 @@ func Test_keyEvents(t *testing.T) {
 		late["eventTime"] = "2026-11-27T05:00:00Z"
 		responses := map[string][]byte{"lookup-events": trailJSON(t, late, okEvent(), deniedEvent("us-east-1"))}
 
-		got, err := keyEvents(testDeps(t, responses, &calls), "", []string{"us-east-1"}, "s", []string{sessionKey})
+		got, err := keyEvents(testDeps(t, responses, &calls), "", []string{"us-east-1"}, []string{"us-east-1"}, "s", []string{sessionKey})
 		require.NoError(t, err)
 		require.Len(t, got.failed, 2)
 		assert.Equal(t, "2026-11-27T04:37:21Z", got.failed[0].EventTime)
@@ -786,10 +803,33 @@ func Test_keyEvents(t *testing.T) {
 		failed := map[string]any{"eventName": "AssumeRole", "errorCode": "AccessDenied", "responseElements": credentials("ASIACCCCCCCCCCCCCCCC")}
 		responses := map[string][]byte{"lookup-events": trailJSON(t, ok, ok, failed)}
 
-		got, err := keyEvents(testDeps(t, responses, &calls), "", []string{"us-east-1"}, "s", []string{sessionKey})
+		got, err := keyEvents(testDeps(t, responses, &calls), "", []string{"us-east-1"}, []string{"us-east-1"}, "s", []string{sessionKey})
 		require.NoError(t, err)
 		assert.Equal(t, []string{memberKey}, got.members)
 		assert.Len(t, got.failed, 1)
+	})
+
+	// メンバーの profile では、使うリージョンの外の LookupEvents を SCP が拒む。止まらずに、そのリージョンを名指す。
+	t.Run("使うリージョンの外で lookup が失敗すれば、止まらずにそのリージョンを unreadRegions に1回だけ名指す", func(t *testing.T) {
+		t.Parallel()
+
+		var calls []string
+
+		responses := map[string][]byte{"--region us-west-2 --lookup-attributes": nil}
+		got, err := keyEvents(testDeps(t, responses, &calls), "", []string{"ap-northeast-1", "us-east-1", "us-west-2"}, []string{"ap-northeast-1", "us-east-1"}, "s", []string{sessionKey, memberKey})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"us-west-2"}, got.unreadRegions)
+		assert.Len(t, calls, 6)
+	})
+
+	t.Run("使うリージョンの中で lookup が失敗すれば、errAWS で止まる", func(t *testing.T) {
+		t.Parallel()
+
+		var calls []string
+
+		responses := map[string][]byte{"--region us-east-1 --lookup-attributes": nil}
+		_, err := keyEvents(testDeps(t, responses, &calls), "", []string{"ap-northeast-1", "us-east-1", "us-west-2"}, []string{"ap-northeast-1", "us-east-1"}, "s", []string{sessionKey})
+		require.ErrorIs(t, err, errAWS)
 	})
 
 	t.Run("lookup が失敗すれば errAWS", func(t *testing.T) {
@@ -797,7 +837,7 @@ func Test_keyEvents(t *testing.T) {
 
 		var calls []string
 
-		_, err := keyEvents(testDeps(t, map[string][]byte{"lookup-events": nil}, &calls), "", []string{"us-east-1"}, "s", []string{sessionKey})
+		_, err := keyEvents(testDeps(t, map[string][]byte{"lookup-events": nil}, &calls), "", []string{"us-east-1"}, []string{"us-east-1"}, "s", []string{sessionKey})
 		require.ErrorIs(t, err, errAWS)
 	})
 }

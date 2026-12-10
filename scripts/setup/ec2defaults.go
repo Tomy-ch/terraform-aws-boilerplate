@@ -200,7 +200,7 @@ func checkEc2Defaults(o options, c *client, w io.Writer, org organization) error
 	r.check(true, fmt.Sprintf("使えるリージョンを読んだ（%d: %s）", len(regions), strings.Join(regions, "・")))
 
 	regions, skipped := splitEc2Regions(o.region, regions)
-	printEc2Skipped(w, skipped)
+	printEc2Skipped(w, skipped, ec2SkippedValues)
 
 	if len(regions) == 0 {
 		return xerrors.Wrap(errAWSResponse, "ec2 describe-regions: 使えるリージョンに、読む使うリージョン（"+o.region+" と us-east-1）が1つもありません")

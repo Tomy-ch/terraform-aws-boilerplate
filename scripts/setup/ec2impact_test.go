@@ -1503,7 +1503,7 @@ func Test_checkEc2Impact(t *testing.T) {
 		out, err := runEc2Impact(t, f, ec2PoliciesTF, true)
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ 使えるリージョンを読んだ（3: ap-northeast-1・eu-west-1・us-east-1）\n"+
-			"# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。")
+			"# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。"+ec2SkippedResources+"\n")
 
 		for _, c := range f.calls {
 			assert.NotContains(t, c, "eu-west-1", c)
@@ -1789,9 +1789,8 @@ func Test_printEc2Skipped(t *testing.T) {
 
 		var out bytes.Buffer
 
-		printEc2Skipped(&out, []string{"eu-west-1", "us-west-2"})
-		assert.Equal(t, "# 読まないリージョン（2: eu-west-1・us-west-2）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。"+
-			"declarative policy の値は、管理アカウントの ec2-report-check がリージョンごとの要約で見る\n", out.String())
+		printEc2Skipped(&out, []string{"eu-west-1", "us-west-2"}, "代わりに見るもの")
+		assert.Equal(t, "# 読まないリージョン（2: eu-west-1・us-west-2）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。代わりに見るもの\n", out.String())
 	})
 
 	t.Run("読まないリージョンが無ければ何も出さない", func(t *testing.T) {
@@ -1799,7 +1798,7 @@ func Test_printEc2Skipped(t *testing.T) {
 
 		var out bytes.Buffer
 
-		printEc2Skipped(&out, nil)
+		printEc2Skipped(&out, nil, "代わりに見るもの")
 		assert.Empty(t, out.String())
 	})
 }

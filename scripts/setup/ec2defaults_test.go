@@ -372,7 +372,7 @@ func Test_checkEc2Defaults(t *testing.T) {
 		f := ec2DefaultsWorld(t, testRegion, "eu-west-1", "us-east-1")
 		out, err := runEc2Defaults(t, f, ec2PoliciesTF)
 		require.NoError(t, err)
-		assert.Contains(t, out, "# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。")
+		assert.Contains(t, out, "# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。"+ec2SkippedValues+"\n")
 
 		for _, c := range f.calls {
 			assert.NotContains(t, c, "eu-west-1", c)

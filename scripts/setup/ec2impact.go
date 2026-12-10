@@ -177,7 +177,7 @@ func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 	r.check(true, fmt.Sprintf("使えるリージョンを読んだ（%d: %s）", len(regions), strings.Join(regions, "・")))
 
 	regions, skipped := splitEc2Regions(o.region, regions)
-	printEc2Skipped(w, skipped)
+	printEc2Skipped(w, skipped, ec2SkippedResources)
 
 	if len(regions) == 0 {
 		r.ng("使えるリージョンのうち、読む使うリージョン（" + o.region + " と us-east-1）が1つも無い")
@@ -284,14 +284,20 @@ func splitEc2Regions(region string, usable []string) (read, skipped []string) {
 	return read, skipped
 }
 
-// printEc2Skipped は、読まないリージョンを名指して出す。
-func printEc2Skipped(w io.Writer, skipped []string) {
+// ec2SkippedValues と ec2SkippedResources は、読まないリージョンについて、何が代わりに見るか。
+const (
+	ec2SkippedValues    = "declarative policy の値は、管理アカウントの ec2-report-check がリージョンごとの要約で見る"
+	ec2SkippedResources = "そのリージョンの、付けると変わって困る resource は未判定で、下の判定に入らない。付け先を広げるかは所有者が判断する"
+)
+
+// printEc2Skipped は、読まないリージョンを名指し、その代わりに何が見るか（covered）を添えて出す。
+func printEc2Skipped(w io.Writer, skipped []string, covered string) {
 	if len(skipped) == 0 {
 		return
 	}
 
-	fmt.Fprintf(w, "# 読まないリージョン（%d: %s）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。"+
-		"declarative policy の値は、管理アカウントの ec2-report-check がリージョンごとの要約で見る\n", len(skipped), strings.Join(skipped, "・"))
+	fmt.Fprintf(w, "# 読まないリージョン（%d: %s）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。%s\n",
+		len(skipped), strings.Join(skipped, "・"), covered)
 }
 
 // ec2UsableRegions は、アカウントで使えるリージョン（opt-in が要らないものと、opt-in したもの）の名前を整列して返す。

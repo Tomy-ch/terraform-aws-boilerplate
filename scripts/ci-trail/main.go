@@ -185,7 +185,9 @@ func run(args []string, out io.Writer, d deps) error {
 		return errSession
 	}
 
-	found, err := keyEvents(d, "", regions, start, keys)
+	used := regionList(o.rootRegion, nil)
+
+	found, err := keyEvents(d, "", regions, used, start, keys)
 	if err != nil {
 		return err
 	}
@@ -197,9 +199,9 @@ func run(args []string, out io.Writer, d deps) error {
 
 	if o.memberProfile != "" && len(found.members) > 0 {
 		// メンバーでは、使うリージョンの外の人の要求を SCP（deny-enable-region）が拒むので、使うリージョンだけを引く。
-		memberRegions := regionList(o.rootRegion, nil)
+		memberRegions := used
 
-		more, err := keyEvents(d, o.memberProfile, memberRegions, start, found.members)
+		more, err := keyEvents(d, o.memberProfile, memberRegions, used, start, found.members)
 		if err != nil {
 			return err
 		}
@@ -429,15 +431,26 @@ type keyFindings struct {
 	unread int
 	// memberSkipped は、メンバーの key を引かなかったリージョン（使うリージョンの外）。
 	memberSkipped []string
+	// unreadRegions は、使うリージョンの外で引けなかったリージョン。メンバーの profile では SCP が拒む。
+	unreadRegions []string
 }
 
-// keyEvents は、key ごと・リージョンごとに event を引きます。
-func keyEvents(d deps, profile string, regions []string, start string, keys []string) (keyFindings, error) {
+// keyEvents は、key ごと・リージョンごとに event を引きます。used の外のリージョンで引けなければ、止まらずにそのリージョンを
+// unreadRegions に名指します（メンバーの profile では、使うリージョンの外の人の要求を SCP が拒む）。used の中で引けなければ止まる。
+func keyEvents(d deps, profile string, regions, used []string, start string, keys []string) (keyFindings, error) {
 	var f keyFindings
 
 	for _, key := range keys {
 		for _, region := range regions {
 			events, unread, err := lookup(d, profile, region, "AccessKeyId", key, start)
+			if err != nil && !slices.Contains(used, region) && xerrors.Is(err, errAWS) {
+				if !slices.Contains(f.unreadRegions, region) {
+					f.unreadRegions = append(f.unreadRegions, region)
+				}
+
+				continue
+			}
+
 			if err != nil {
 				return keyFindings{}, err
 			}
@@ -494,7 +507,12 @@ func report(out io.Writer, f keyFindings, keys int, memberChecked, raw bool) err
 
 	if len(f.memberSkipped) > 0 {
 		fmt.Fprintf(out, "⚠️ メンバーの key は、使うリージョンの外の %d リージョン（%s）で引いていません。SCP が人の要求を拒むためです。"+
-			"例外の CI の role のそこでの失敗は、組織の trail（log-archive の Bucket）で読みます\n", len(f.memberSkipped), strings.Join(f.memberSkipped, "・"))
+			"例外の CI の role のそこでの失敗は、この手順では読めません\n", len(f.memberSkipped), strings.Join(f.memberSkipped, "・"))
+	}
+
+	if len(f.unreadRegions) > 0 {
+		fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
+			"そのリージョンの失敗は、この手順では読めません\n", len(f.unreadRegions), strings.Join(f.unreadRegions, "・"))
 	}
 
 	_, err := fmt.Fprintf(out, "CloudTrail: session の key %d 件、メンバーの key %d 件、読めた event %d 件、失敗した event %d 件\n",
