@@ -133,14 +133,18 @@ test_violation_deny_regions_differ if {
 analyzer := "arn:aws:access-analyzer:*:123456789012:analyzer/tabp-admin-external"
 
 two_set_world(config_regions, other_regions) := array.concat(
-	world(
-		[region_deny(["config:DescribeConfigurationRecorders"], config_regions), region_deny(["access-analyzer:GetAnalyzer"], other_regions)],
-		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], config_regions), region_deny(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"], other_regions)],
-	),
+	[d |
+		some d in world(
+			[region_deny(["config:DescribeConfigurationRecorders"], config_regions), region_deny(["access-analyzer:GetAnalyzer"], other_regions)],
+			[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], config_regions), region_deny(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"], other_regions)],
+		)
+		d.address != manage_3_address
+	],
 	[fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload_3", "policy", {"Statement": [{"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": analyzer}]})],
 )
 
-two_set_di := json.patch(di, [{"op": "replace", "path": "/workload/policy_3", "value": "module.x.aws_iam_policy.workload_3"}])
+# workload_3 の文書を、Access Analyzer の Allow の1つに置き換える（1つの address に1つの文書）。
+two_set_di := di
 
 test_pass_two_sets if {
 	count(messages_for(two_set_world(regions, all_regions), two_set_di, regions)) == 0

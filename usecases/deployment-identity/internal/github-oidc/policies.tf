@@ -268,8 +268,12 @@ locals {
   # 集合を持たない partition では account-baseline を plan できないので、リージョンごとの文と Deny を置かない（account-baseline/ADR-0101 決定2）。
   baseline_regions   = sort(tolist(lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([]))))
   baseline_supported = length(local.baseline_regions) > 0
-  # 費用の掛かる記録（Config）と委任管理者の指定は、使うリージョン（repository-wide/ADR-0209 決定8）にだけ在る。
-  used_regions   = sort(tolist(lookup(module.default_regions.used_by_partition, data.aws_partition.current.partition, toset([]))))
+  # 費用の掛かる記録（Config）と委任管理者の指定は、使うリージョン（repository-wide/ADR-0209 決定8）にだけ在る。opt-in の
+  # リージョン（同 意図的に捨てるもの）は、provider の region でも許さない。
+  used_regions = sort(tolist(setintersection(
+    lookup(module.default_regions.used_by_partition, data.aws_partition.current.partition, toset([])),
+    lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([])),
+  )))
   account_arn    = "arn:${data.aws_partition.current.partition}:account::${data.aws_caller_identity.current.account_id}:account"
   config_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
   # CreateAnalyzer は、Access Analyzer の SLR が無ければ呼び手の権限で作る（Service Authorization Reference の依存の Action）。

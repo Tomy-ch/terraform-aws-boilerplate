@@ -391,6 +391,12 @@ run "config_policy_length" {
     error_message = "境界の入力の policy に、リージョンごとの文か集合の外の Deny が入っていません。測る対象が欠けています。"
   }
 
+  # opt-in のリージョン（repository-wide/ADR-0209 の意図的に捨てるもの）は、provider の region でも使うリージョンに入れない。
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Condition if s.Sid == "DenyConfigOutsideRegions"]) == jsonencode([{ StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }])
+    error_message = "opt-in の provider の region（ap-southeast-5）が、Config の Deny の使うリージョンに入っています。"
+  }
+
   assert {
     condition     = length(aws_iam_role.this["integration_config"].name) <= 64
     error_message = "境界の入力（33文字の project）で、Config の検証の role の名前が IAM の上限の 64 文字を超えています。"

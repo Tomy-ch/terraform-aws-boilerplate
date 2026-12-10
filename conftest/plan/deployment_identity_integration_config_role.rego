@@ -368,9 +368,10 @@ declared_regions := {r | some r in region_list} if {
 	}
 }
 
-# Config の Action を限る使うリージョン（repository-wide/ADR-0209 決定8）: instance の region と us-east-1。集合を持つ partition
-# は aws だけで、us-east-1 はその partition の region である。
-used_regions := {region, "us-east-1"} if is_string(region)
+# Config の Action を限る使うリージョン（repository-wide/ADR-0209 決定8）: instance の region と us-east-1 のうち、宣言の集合の
+# 内のもの。集合を持つ partition は aws だけで、us-east-1 はその partition の region である。opt-in のリージョン（同 意図的に
+# 捨てるもの）は、instance の region でも許さない。
+used_regions := {region, "us-east-1"} & declared_regions if is_string(region)
 
 used_region_list := sort([r | some r in used_regions])
 
