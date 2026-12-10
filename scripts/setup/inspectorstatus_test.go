@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -174,7 +175,8 @@ func imsWorld(t *testing.T) *fakeAWS {
 		"sts get-caller-identity": ok(`{"Account":"333333333333","Arn":"arn:aws:sts::333333333333:assumed-role/ReadOnly/alice"}`),
 		imsAccountInfo:            ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
 		inspectorGetRole:          ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`),
-		imsScanConfig:             ok(`{"registryId":"333333333333","scanningConfiguration":{"scanType":"ENHANCED","rules":[{},{}]}}`),
+		imsScanConfig: ok(`{"registryId":"333333333333","scanningConfiguration":{"scanType":"ENHANCED","rules":[` +
+			`{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}}`),
 	})
 }
 
@@ -201,8 +203,8 @@ func Test_showInspectorMemberStatus(t *testing.T) {
 		out, err := runMemberStatus(t, f)
 		require.NoError(t, err)
 		assert.Contains(t, out, "AWSServiceRoleForAmazonInspector2: 在る")
-		assert.Contains(t, out, "registry のスキャンの設定: ap-northeast-1: ENHANCED、規則 2")
-		assert.Contains(t, out, "registry のスキャンの設定: us-east-1: ENHANCED、規則 2")
+		assert.Contains(t, out, "registry のスキャンの設定: ap-northeast-1: ENHANCED、規則 1\n  規則 1: 頻度 CONTINUOUS_SCAN、filter * (WILDCARD)\n")
+		assert.Contains(t, out, "registry のスキャンの設定: us-east-1: ENHANCED、規則 1\n  規則 1: 頻度 CONTINUOUS_SCAN、filter * (WILDCARD)\n")
 		assert.NotContains(t, out, "333333333333")
 		assert.NotContains(t, out, "✅")
 	})
@@ -230,6 +232,46 @@ func Test_showInspectorMemberStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("規則ごとに、頻度と filter を応答の順に出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := imsWorld(t)
+		f.responses[imsScanConfig] = ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[` +
+			`{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"tabp-sandbox/*","filterType":"WILDCARD"},{"filter":"app","filterType":"WILDCARD"}]},` +
+			`{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[]}]}}`)
+		out, err := runMemberStatus(t, f)
+		require.NoError(t, err)
+		assert.Contains(t, out, "ap-northeast-1: ENHANCED、規則 2\n"+
+			"  規則 1: 頻度 SCAN_ON_PUSH、filter tabp-sandbox/* (WILDCARD)、app (WILDCARD)\n"+
+			"  規則 2: 頻度 CONTINUOUS_SCAN、filter なし\n")
+	})
+
+	t.Run("規則が0件なら、規則の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := imsWorld(t)
+		f.responses[imsScanConfig] = ok(`{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`)
+		out, err := runMemberStatus(t, f)
+		require.NoError(t, err)
+		assert.Contains(t, out, "registry のスキャンの設定: ap-northeast-1: BASIC、規則 0\n")
+		assert.NotContains(t, out, "  規則 1")
+	})
+
+	t.Run("規則の頻度か、filter の値か種類が欠けた応答は errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for _, rules := range []string{
+			`[{"repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]`,
+			`[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filterType":"WILDCARD"}]}]`,
+			`[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*"}]}]`,
+		} {
+			f := imsWorld(t)
+			f.responses[imsScanConfig] = ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":` + rules + `}}`)
+			_, err := runMemberStatus(t, f)
+			require.ErrorIs(t, err, errAWSResponse, rules)
+		}
+	})
+
 	t.Run("scanType の無い応答は errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -246,5 +288,49 @@ func Test_showInspectorMemberStatus(t *testing.T) {
 		f.responses["sts get-caller-identity"] = ok(`{"Arn":"arn:aws-cn:sts::333333333333:assumed-role/ReadOnly/alice"}`)
 		_, err := runMemberStatus(t, f)
 		require.ErrorIs(t, err, errDeclShape)
+	})
+}
+
+func Test_scanningRule_describe(t *testing.T) {
+	t.Parallel()
+
+	rule := func(t *testing.T, body string) scanningRule {
+		t.Helper()
+
+		var r scanningRule
+		require.NoError(t, json.Unmarshal([]byte(body), &r))
+
+		return r
+	}
+
+	t.Run("頻度と、filter を応答の順に値と種類で出す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := rule(t, `{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"},{"filter":"app","filterType":"WILDCARD"}]}`).describe()
+		require.NoError(t, err)
+		assert.Equal(t, "頻度 CONTINUOUS_SCAN、filter * (WILDCARD)、app (WILDCARD)", got)
+	})
+
+	t.Run("filter が空か欄が無ければ「filter なし」", func(t *testing.T) {
+		t.Parallel()
+
+		for _, body := range []string{`{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[]}`, `{"scanFrequency":"SCAN_ON_PUSH"}`} {
+			got, err := rule(t, body).describe()
+			require.NoError(t, err, body)
+			assert.Equal(t, "頻度 SCAN_ON_PUSH、filter なし", got, body)
+		}
+	})
+
+	t.Run("頻度か、filter の値か種類が空なら errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for _, body := range []string{
+			`{"repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}`,
+			`{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"","filterType":"WILDCARD"}]}`,
+			`{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":""}]}`,
+		} {
+			_, err := rule(t, body).describe()
+			require.ErrorIs(t, err, errAWSResponse, body)
+		}
 	})
 }
