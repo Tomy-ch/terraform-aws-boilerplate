@@ -27,6 +27,7 @@ const (
 	orgBaselineFromAccountBaseline = "../organization-baseline"
 	regionalControlsFile           = "internal/regional-controls/main.tf"
 	accountControlsFile            = "internal/account-controls/main.tf"
+	registryScanningFile           = "internal/registry-scanning/main.tf"
 	// sharingSettingID は、SSM document の公開共有の service setting。
 	sharingSettingID = "/ssm/documents/console/public-sharing-permission"
 	// orgRootEnv は、organization-baseline を呼び、SCP に使うリージョンを渡す root（env/admin/identity）。
@@ -53,14 +54,32 @@ type emrConfig struct {
 	PermittedPublicSecurityGroupRuleRanges []portRange `json:"PermittedPublicSecurityGroupRuleRanges"`
 }
 
+// registryScanFilter・registryScanRule・registryScanning は、ECR の registry のスキャンの設定（GetRegistryScanningConfiguration
+// の scanningConfiguration と、PutRegistryScanningConfiguration の引数の形）。
+type registryScanFilter struct {
+	Filter     string `json:"filter"`
+	FilterType string `json:"filterType"`
+}
+
+type registryScanRule struct {
+	ScanFrequency     string               `json:"scanFrequency"`
+	RepositoryFilters []registryScanFilter `json:"repositoryFilters"`
+}
+
+type registryScanning struct {
+	ScanType string             `json:"scanType"`
+	Rules    []registryScanRule `json:"rules"`
+}
+
 // baselineDenyDecl は、確かめが前提にする宣言: organization-baseline の SCP の文と break-glass の role の名前、account-baseline
 // の設定の値、組織の使うリージョン。
 type baselineDenyDecl struct {
-	org     stagingDecl
-	pab     pabConfig
-	emr     emrConfig
-	sharing string
-	used    []string
+	org      stagingDecl
+	pab      pabConfig
+	emr      emrConfig
+	sharing  string
+	scanning registryScanning
+	used     []string
 }
 
 // denyNames は、確かめの要求が名指す値。
@@ -146,6 +165,16 @@ var baselineDenyPlan = denyPlan{
 				return []string{"emr", "put-block-public-access-configuration", "--block-public-access-configuration", string(b)}
 			},
 			pre: emrSame,
+		},
+		{
+			sid: "DenyBaselineStop", action: "ecr:PutRegistryScanningConfiguration", operation: "PutRegistryScanningConfiguration",
+			resource: func(denyNames) string { return "*" },
+			args: func(n denyNames) []string {
+				b, _ := json.Marshal(n.decl.scanning.Rules) //nolint:errchkjson // 固定の型の値で、失敗しない。
+
+				return []string{"ecr", "put-registry-scanning-configuration", "--scan-type", n.decl.scanning.ScanType, "--rules", string(b)}
+			},
+			pre: registryScanningSame,
 		},
 		{
 			sid: "DenyBaselineStop", action: "ssm:UpdateServiceSetting", operation: "UpdateServiceSetting",
@@ -287,6 +316,23 @@ func emrSame(c *client, n denyNames) (string, error) {
 	return "", nil
 }
 
+// registryScanningSame は、要求のリージョンの ECR の registry のスキャンの設定が、宣言の値と欄の集合も値もちょうど同じこと。
+func registryScanningSame(c *client, n denyNames) (string, error) {
+	var resp struct {
+		Config *map[string]json.RawMessage `json:"scanningConfiguration"`
+	}
+
+	if err := c.read(&resp, "ecr", "get-registry-scanning-configuration"); err != nil {
+		return "", err
+	}
+
+	if resp.Config == nil || !sameObject(*resp.Config, n.decl.scanning) {
+		return "ECR の registry のスキャンの設定が宣言の値と違う", nil
+	}
+
+	return "", nil
+}
+
 // sharingSame は、SSM document の公開共有の service setting が宣言の値であること。
 func sharingSame(c *client, n denyNames) (string, error) {
 	var resp struct {
@@ -352,6 +398,11 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 		return baselineDenyDecl{}, err
 	}
 
+	scanning, err := parseFile(o.readFile, path.Join(o.usecase, registryScanningFile))
+	if err != nil {
+		return baselineDenyDecl{}, err
+	}
+
 	d := baselineDenyDecl{org: org}
 
 	if d.pab, err = readPAB(account); err != nil {
@@ -363,6 +414,10 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 	}
 
 	if d.sharing, err = readSharing(regional); err != nil {
+		return baselineDenyDecl{}, err
+	}
+
+	if d.scanning, err = readRegistryScanning(scanning); err != nil {
 		return baselineDenyDecl{}, err
 	}
 
@@ -527,6 +582,86 @@ func readSharing(body *hclsyntax.Body) (string, error) {
 	}
 
 	return values[0], nil
+}
+
+// readRegistryScanning は、aws_ecr_registry_scanning_configuration がちょうど1つ在り、scan_type と、1つ以上の rule の
+// scan_frequency と、rule ごとに1つ以上の repository_filter の filter・filter_type が literal であることを求めて、その値を読む。
+func readRegistryScanning(body *hclsyntax.Body) (registryScanning, error) {
+	const typ = "aws_ecr_registry_scanning_configuration"
+
+	b, err := singleResource(body, typ)
+	if err != nil {
+		return registryScanning{}, err
+	}
+
+	if err := onlyArguments(b, append([]string{"scan_type"}, regionalArguments...), "rule"); err != nil {
+		return registryScanning{}, err
+	}
+
+	var s registryScanning
+
+	if s.ScanType, err = literalString(b.Body.Attributes["scan_type"]); err != nil {
+		return registryScanning{}, xerrors.Wrap(err, typ)
+	}
+
+	for _, r := range b.Body.Blocks {
+		if err := nestedOnly(r, typ, []string{"scan_frequency"}, "repository_filter"); err != nil {
+			return registryScanning{}, err
+		}
+
+		var rule registryScanRule
+
+		if rule.ScanFrequency, err = literalString(r.Body.Attributes["scan_frequency"]); err != nil {
+			return registryScanning{}, xerrors.Wrap(err, typ+" の rule")
+		}
+
+		for _, f := range r.Body.Blocks {
+			if err := nestedOnly(f, typ+" の rule", []string{"filter", "filter_type"}); err != nil {
+				return registryScanning{}, err
+			}
+
+			var filter registryScanFilter
+
+			if filter.Filter, err = literalString(f.Body.Attributes["filter"]); err != nil {
+				return registryScanning{}, xerrors.Wrap(err, typ+" の repository_filter")
+			}
+
+			if filter.FilterType, err = literalString(f.Body.Attributes["filter_type"]); err != nil {
+				return registryScanning{}, xerrors.Wrap(err, typ+" の repository_filter")
+			}
+
+			rule.RepositoryFilters = append(rule.RepositoryFilters, filter)
+		}
+
+		if len(rule.RepositoryFilters) == 0 {
+			return registryScanning{}, xerrors.Wrap(errDeclShape, typ+" の rule が repository_filter を持ちません")
+		}
+
+		s.Rules = append(s.Rules, rule)
+	}
+
+	if len(s.Rules) == 0 {
+		return registryScanning{}, xerrors.Wrap(errDeclShape, typ+" が rule を持ちません")
+	}
+
+	return s, nil
+}
+
+// nestedOnly は、ラベルを持たない nested の block b が、allowed のほかの argument と、型 blocks のほかの block を持たないこと。
+func nestedOnly(b *hclsyntax.Block, where string, allowed []string, blocks ...string) error {
+	for name := range b.Body.Attributes {
+		if !slices.Contains(allowed, name) {
+			return xerrors.Wrap(errDeclShape, where+" の "+b.Type+" が読まない argument "+name+" を持ちます")
+		}
+	}
+
+	for _, nested := range b.Body.Blocks {
+		if !slices.Contains(blocks, nested.Type) {
+			return xerrors.Wrap(errDeclShape, where+" の "+b.Type+" が読まない block "+nested.Type+" を持ちます")
+		}
+	}
+
+	return nil
 }
 
 // checkBaselineDenyCoverage は、一覧が宣言と合うかを確かめる。deny-baseline-stop の Action のそれぞれが試す要求と試さない理由の
