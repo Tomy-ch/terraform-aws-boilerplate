@@ -284,3 +284,9 @@ test_alarm_prefix_of_unknown_attachment_needs_topic_in_same_module if {
 	other_module_topic := object.union(json.patch(topic, [{"op": "replace", "path": "/address", "value": "module.z.module.sns.aws_sns_topic.this"}]), {"change": {"after": {"name": "tabp-sandbox-ops-notification"}}})
 	not gate.alarm_prefix_of(arn) with input as fixture.plan([other_module_topic, unknown])
 }
+
+test_alarm_prefix_of_unknown_attachment_needs_topic_name_match if {
+	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
+	renamed_topic := object.union(topic, {"change": {"after": {"name": "tabp-sandbox-other"}}})
+	not gate.alarm_prefix_of(arn) with input as fixture.plan([renamed_topic, unknown])
+}
