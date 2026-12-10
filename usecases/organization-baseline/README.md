@@ -191,6 +191,7 @@ unsupported:
 - `aws-ia/control_tower_account_factory`: AWS Control Tower を前提とする。この usecase は Control Tower を使わない
 - 使うリージョンの外への要求を拒む SCP の例の、条件の形そのまま: `sts:AssumeRoot` の特権のセッションの回復の Action を、使うリージョンの外で拒む（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定8）。`Null aws:AssumedRoot = true` を足し、下の逸脱に書く
 - 同じ例の、特権の role 1つの例外: メンバーの workload の CI の plan と apply の role を例外にする。既定で有効な全リージョンの統制を読み書きする（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）。break-glass の role は例外にしない（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定9・11）
+  - v1.0.0 までは、メンバーの env の break-glass の role も例外にする（同 決定9 の但し書き）。所有者の手元の plan・apply と VPC Block Public Access の取り込み直しのため <!-- v1.0.0 で削除: #141 -->
 - Registry module を依存として使うこと: [ADR-0205](../../docs/adr/0205-module-dependency-policy.md)
 - `aws-ia/iam-identity-center` の、user と group を `aws_identitystore_*` で持つ形と、managed policy を付与ごとの `aws_ssoadmin_managed_policy_attachment` で割当の後に付ける形: [organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) の案A・案E と決定9
 - 管理アカウント専用の permission set（IAM Identity Center User Guide）: 下の逸脱
