@@ -28,6 +28,9 @@ const (
 	// 集約の ID。
 	stagingDetectorID   = "00000000000000000000000000000000"
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
+	// stagingFindingsFilterID は、試しの要求が名指す Macie の findings filter の ID。ID は Macie が作成のときに決めるので、
+	// この値の filter は在りえない。
+	stagingFindingsFilterID = "00000000000000000000000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
 	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
@@ -734,10 +737,10 @@ var stagingProbes = []stagingProbe{
 	{
 		policy: "deny-detection-stop", sid: "DenyMacieChange", action: "macie2:UpdateFindingsFilter", operation: "UpdateFindingsFilter",
 		resource: func(n stagingNames) string {
-			return n.arn("macie2", n.region, "findings-filter/"+stagingAggregatorID)
+			return n.arn("macie2", n.region, "findings-filter/"+stagingFindingsFilterID)
 		},
 		args: func(stagingNames) []string {
-			return []string{"macie2", "update-findings-filter", "--id", stagingAggregatorID}
+			return []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}
 		},
 		noPre: "findings filter の ID は Macie が作成のときに決め、呼び手は選べないので、全桁 0 の ID の filter は在りえない",
 	},

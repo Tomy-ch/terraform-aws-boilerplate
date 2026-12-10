@@ -1586,6 +1586,15 @@ func Test_stagingProbes(t *testing.T) {
 	n := stagingNamesOf(t)
 	pres := stagingPres(t)
 
+	// 前提を読まない理由と前提の読み取りの両方が無い要求は、runStagingProbe で nil の関数を呼ぶ。
+	t.Run("試しの要求のすべてが、前提の読み取りと前提を読まない理由のちょうど一方を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		for _, p := range stagingProbes {
+			assert.NotEqual(t, p.pre == nil, p.noPre == "", p.sid)
+		}
+	})
+
 	t.Run("前提の表が、前提を読む書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
@@ -1823,7 +1832,7 @@ func Test_stagingProbes(t *testing.T) {
 		want := []string{
 			"guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe",
 			"inspector2 update-filter --filter-arn " + stagingFilterARN,
-			"macie2 update-findings-filter --id " + stagingAggregatorID,
+			"macie2 update-findings-filter --id " + stagingFindingsFilterID,
 			"securityhub delete-finding-aggregator --finding-aggregator-arn " + stagingAggregator,
 			"configservice delete-configuration-aggregator --configuration-aggregator-name tabp-staging-probe",
 			"cloudtrail stop-logging --name " + stagingTrailARN,
