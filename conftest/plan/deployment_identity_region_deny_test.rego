@@ -20,7 +20,7 @@ apply_identity_address := "module.x.aws_iam_role_policy.apply_identity"
 governance_address := "module.x.aws_iam_policy.governance_2[0]"
 
 di := {
-	"used_region_services": ["config", "guardduty", "inspector2", "securityhub"],
+	"used_region_services": ["config", "ecr", "guardduty", "inspector2", "securityhub"],
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
 	"apply_identity_role": {"policy": apply_identity_address, "managed_policies": [governance_address]},
@@ -241,9 +241,19 @@ test_violation_used_services_malformed if {
 	}
 }
 
-# 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。
+# 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。ecr を数えるのは、registry の
+# ENHANCED のスキャンが Inspector の検知だから。
 test_declared_used_region_services if {
-	data.policy_plan.deployment_identity.used_region_services == ["config", "guardduty", "inspector2", "securityhub"]
+	data.policy_plan.deployment_identity.used_region_services == ["config", "ecr", "guardduty", "inspector2", "securityhub"]
+}
+
+# Config と registry のスキャンの設定の Action を1つの Deny にまとめても、使うリージョンに限る service どうしなので混ぜたことにならない。
+test_pass_config_and_registry_scanning_in_one_used_region_deny if {
+	w := world(
+		[region_deny(["config:DescribeConfigurationRecorders", "ecr:GetRegistryScanningConfiguration"], regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "ecr:GetRegistryScanningConfiguration", "ecr:PutRegistryScanningConfiguration"], regions)],
+	)
+	count(messages_for(w, di, regions)) == 0
 }
 
 # --- customer managed policy の Deny（repository-wide/ADR-0209 決定4）---
@@ -507,10 +517,13 @@ image_di := json.patch(di, [
 
 repositories := "arn:aws:ecr:*:*:repository/tabp-dev/*"
 
-image_world(apply_actions) := array.concat(
+image_world(apply_actions) := image_world_in(apply_actions, regions)
+
+# ecr は使うリージョンに限る service なので、ECR の Action の Deny は使うリージョン（rs）に置く。
+image_world_in(apply_actions, rs) := array.concat(
 	world(
-		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(["ecr:DescribeRepositories"], all_regions)],
-		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions), region_deny(array.concat(["ecr:DescribeRepositories"], apply_actions), all_regions)],
+		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(["ecr:DescribeRepositories"], rs)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions), region_deny(array.concat(["ecr:DescribeRepositories"], apply_actions), rs)],
 	),
 	[
 		fixture.doc("aws_iam_policy", image_registry_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ecr:CreateRepository", "Resource": repositories}]}),
@@ -531,6 +544,14 @@ test_violation_image_registry_policy_not_covered if {
 	every env in image_registry_envs {
 		msgs := messages_for(image_world([]), image_di, regions) with data.plan.lib.instance_env as env
 		fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして ecr:createrepository を許していますが、apply の role", [image_registry_address]), msgs)
+	}
+}
+
+# ECR の Action の Deny を既定で有効な集合に置くと、使うリージョンと食い違う。
+test_violation_image_registry_deny_on_default_regions if {
+	every env in image_registry_envs {
+		msgs := messages_for(image_world_in(["ecr:CreateRepository"], all_regions), image_di, regions) with data.plan.lib.instance_env as env
+		fixture.has("[PLAN-REGION-02]", msgs)
 	}
 }
 
