@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -19,7 +20,9 @@ var ErrSteps = xerrors.New("❌ 検証の中身の段の登録を読めません
 
 // StepSpec は、1つの段の登録のうち、段を起動する入口が引数を組むのに要るもの。Flags は Step.Flags、Fixture は Step.Fixture。
 type StepSpec struct {
-	Name    string   `json:"name"`
+	Name string `json:"name"`
+	// When は、Step.When。apply と destroy の間の段（WhenProbe）は欄を書かない。
+	When    string   `json:"when,omitempty"`
 	Flags   []string `json:"flags"`
 	Fixture string   `json:"fixture,omitempty"`
 }
@@ -39,6 +42,8 @@ func (s StepSpec) invalid() string {
 	switch {
 	case !probePattern.MatchString(s.Name) || reservedStep(s.Name):
 		return "段の名前が形の外か、予約した名前"
+	case !slices.Contains([]string{WhenPre, WhenProbe, WhenPost}, s.When):
+		return s.Name + " の when が、pre・post・空の外"
 	case duplicated(s.Flags) || slices.ContainsFunc(s.Flags, func(f string) bool { return !slices.Contains(stepFlags, f) }):
 		return s.Name + " の flags が、region・resident・fixture の外か重なる"
 	case slices.Contains(s.Flags, "fixture") != (s.Fixture != ""):
@@ -56,7 +61,7 @@ func specs(steps map[string]Step) []StepSpec {
 
 	for _, name := range slices.Sorted(maps.Keys(steps)) {
 		s := steps[name]
-		out = append(out, StepSpec{Name: name, Flags: slices.Clone(s.Flags), Fixture: s.Fixture})
+		out = append(out, StepSpec{Name: name, When: s.When, Flags: slices.Clone(s.Flags), Fixture: s.Fixture})
 	}
 
 	return out
@@ -83,6 +88,28 @@ func listSteps(tool string, steps map[string]Step, rest []string, w io.Writer) i
 	return 0
 }
 
+// explicitProbeWhen は、段の登録の JSON raw のどれかの段が、when の欄を、pre と post のほかの値（null と空文字を含む）で
+// 書くかを返します。構造体への読み取りは、欄の省略と null と空文字を同じに読む。読めなければ false（ParseSteps が拒む）。
+func explicitProbeWhen(raw []byte) bool {
+	var l struct {
+		Steps []map[string]json.RawMessage `json:"steps"`
+	}
+	if json.Unmarshal(raw, &l) != nil {
+		return false
+	}
+
+	for _, s := range l.Steps {
+		for k, v := range s {
+			var when *string
+			if strings.EqualFold(k, "when") && (json.Unmarshal(v, &when) != nil || when == nil || (*when != WhenPre && *when != WhenPost)) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // ParseSteps は、ListCommand の出力 raw を読み、段の登録を出力の順で返します。知らない欄、JSON の後ろの続き、同じ object の
 // 同じ鍵、段の0件、名前の重なり、形に当たらない段（StepSpec.invalid）は ErrSteps にする。
 func ParseSteps(raw []byte) ([]StepSpec, error) {
@@ -105,6 +132,10 @@ func ParseSteps(raw []byte) ([]StepSpec, error) {
 
 	if len(l.Steps) == 0 {
 		return nil, xerrors.Wrap(ErrSteps, "段が1つも無い")
+	}
+
+	if explicitProbeWhen(raw) {
+		return nil, xerrors.Wrap(ErrSteps, "when は pre か post だけを書く（apply と destroy の間の段は欄を書かない）")
 	}
 
 	names := make([]string, 0, len(l.Steps))

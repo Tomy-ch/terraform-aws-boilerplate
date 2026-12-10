@@ -203,9 +203,15 @@ func Test_execute(t *testing.T) {
 		role []string
 		want string
 	}{
-		"形に当たらない値": {[]string{"-role-arn", "x"}, "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"},
-		"空の値":      {[]string{"-role-arn", ""}, "apply の -role-arn（空の値は渡せません。要らなければ flag ごと省きます）"},
-		"省略":       {nil, "apply の -role-arn（宣言の fixture_vars の値を、検証の role の ARN から組みます）"},
+		"形に当たらない値": {[]string{"-role-arn", "x"}, "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません"},
+		"検証の入口が割り当てない role": {
+			[]string{"-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-cleanup"}, "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません",
+		},
+		"ほかの usecase の検証の role": {
+			[]string{"-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"}, "-role-arn が、宣言の usecase の検証の role の ARN でない",
+		},
+		"空の値": {[]string{"-role-arn", ""}, "apply の -role-arn（空の値は渡せません。要らなければ flag ごと省きます）"},
+		"省略":  {nil, "apply の -role-arn（宣言の fixture_vars の値を、検証の role の ARN から組みます）"},
 	} {
 		t.Run("-role-arn の使い方の誤り（"+name+"）の文は、伏せずに書いて2", func(t *testing.T) {
 			t.Parallel()
@@ -957,6 +963,32 @@ func Test_run(t *testing.T) {
 
 		require.ErrorIs(t, runErr(residueArgs(), &out, h.d), replica.ErrResponse)
 		assert.Empty(t, out.String())
+	})
+}
+
+func Test_roleMismatch(t *testing.T) {
+	t.Parallel()
+
+	const configRole = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"
+
+	t.Run("宣言の usecase に割り当てた検証の role なら false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, roleMismatch(testDecl(t), options{roleARN: roleARN}))
+		assert.False(t, roleMismatch(configDecl(t), options{roleARN: configRole}))
+	})
+
+	t.Run("ほかの usecase に割り当てた検証の role なら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, roleMismatch(testDecl(t), options{roleARN: configRole}))
+		assert.True(t, roleMismatch(configDecl(t), options{roleARN: roleARN}))
+	})
+
+	t.Run("-role-arn を渡さなければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, roleMismatch(configDecl(t), options{}))
 	})
 }
 

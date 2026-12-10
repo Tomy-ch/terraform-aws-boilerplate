@@ -275,7 +275,7 @@ func Test_validRegion(t *testing.T) {
 			assert.False(t, validRegion(k, tokyo), k.Name)
 		}
 
-		assert.Equal(t, []string{"kms-key", "kms-alias", "sns-topic", "scheduler-schedule-group", "scheduler-schedule"}, writable)
+		assert.Equal(t, []string{"kms-key", "kms-alias", "sns-topic", "scheduler-schedule-group", "scheduler-schedule", "config-recorder", "config-delivery-channel"}, writable)
 	})
 
 	t.Run("置き場の決まった種類は、region ごとに置く印が在っても書けない", func(t *testing.T) {
@@ -757,7 +757,7 @@ func TestKinds_nameGrammar(t *testing.T) {
 		"s3-bucket": true, "kms-alias": true, "iam-role": true, "log-group": true, "log-delivery-source": true, "log-delivery-destination": true,
 		"metric-alarm": true, "cloudtrail-trail": true,
 		"sns-topic": false, "iam-policy": false, "scheduler-schedule-group": false, "scheduler-schedule": false, "chatbot-slack-channel": false,
-		"ecr-repository": true,
+		"ecr-repository": true, "config-recorder": false, "config-delivery-channel": false,
 	}
 	required := map[string]bool{"ecr-repository": true}
 

@@ -466,6 +466,8 @@ expected := {
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s-config", [partition, region, account, name]), key_arn], {}),
 	statement(["iam:CreateServiceLinkedRole"], [slr], {"StringEquals": {"iam:AWSServiceName": "config.amazonaws.com"}}),
 	statement(["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], [slr], {}),
+	# service-linked role が無いとき名前で引く GetRole は、path を持たない ARN で評価される。
+	statement(["iam:GetRole"], [sprintf("arn:%s:iam::%s:role/AWSServiceRoleForConfig", [partition, account])], {}),
 	statement(["iam:TagRole"], [slr], {
 		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): usecase},
