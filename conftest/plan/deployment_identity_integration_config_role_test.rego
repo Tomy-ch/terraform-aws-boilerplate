@@ -38,7 +38,10 @@ recorder := "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/
 
 config_actions := ["config:DeleteConfigurationRecorder", "config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration", "config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "config:ListConfigurationRecorders", "config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"]
 
-region_denial := {"Sid": "DenyConfigOutsideRegions", "Effect": "Deny", "Action": config_actions, "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": regions}}}
+# 使うリージョン（instance の region と us-east-1）。Config の Action はこれの外で拒む。
+used_regions := ["ap-northeast-1", "us-east-1"]
+
+region_denial := {"Sid": "DenyConfigOutsideRegions", "Effect": "Deny", "Action": config_actions, "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": used_regions}}}
 
 s3_denial := {"Sid": "DenyResidentBuckets", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:s3:::tabp-*", "arn:aws:s3:::tabp-*/*"]}
 
@@ -453,6 +456,34 @@ test_violation_prefix_and_region_follow_inputs if {
 	not fixture.has(outside_message("ManageConfigRecorders"), other_region)
 }
 
+# valid の region に依る部分（Bucket・鍵・鍵の作成の Deny）を、ほかの region の instance の形にする。Config の Deny は deny_regions。
+in_region(r, deny_regions) := array.concat(
+	[s | some s in json.unmarshal(replace(json.marshal(valid), "ap-northeast-1", r)); s.Sid != "DenyConfigOutsideRegions"],
+	[object.union(region_denial, {"Condition": {"StringNotEquals": {"aws:RequestedRegion": deny_regions}}})],
+)
+
+region_plan(r) := plan_policy_with([sprintf("arn:aws:kms:%s:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab", [r])])
+
+region_input(r, deny_regions) := fixture.plan([role, policy(in_region(r, deny_regions)), exclusive(role_name, []), inline_exclusive, region_plan(r)])
+
+config_deny_12 := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid DenyConfigOutsideRegions）が、決定25 の文の一覧にありません", [policy_address])
+
+# Config の Deny の使うリージョンは、instance の region と us-east-1 から組む。
+test_region_deny_follows_instance_region if {
+	count(messages_for(region_input("us-west-2", ["us-east-1", "us-west-2"]))) == 0
+	tokyo := messages_for(region_input("us-west-2", ["ap-northeast-1", "us-east-1"]))
+	fixture.has(region_message("config:PutDeliveryChannel"), tokyo)
+	fixture.has(config_deny_12, tokyo)
+}
+
+# opt-in のリージョンの instance では、使うリージョンは us-east-1 だけになる。
+test_region_deny_excludes_opt_in_instance_region if {
+	count(messages_for(region_input("ap-southeast-5", ["us-east-1"]))) == 0
+	wide := messages_for(region_input("ap-southeast-5", ["ap-southeast-5", "us-east-1"]))
+	fixture.has(region_message("config:PutDeliveryChannel"), wide)
+	fixture.has(config_deny_12, wide)
+}
+
 in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:", sprintf("arn:%s:", [partition])))
 
 regional_sids := {"ReadConfigRecorders", "ManageConfigRecorders", "DenyConfigOutsideRegions"} | object.keys(wildcard_actions)
@@ -493,11 +524,13 @@ test_violation_region_deny_weakened if {
 		{"Action": [a | some a in config_actions; a != "config:PutDeliveryChannel"]},
 		{"Resource": "arn:aws:config:*:111111111111:configuration-recorder/*"},
 		{"Resource": ["*", "arn:aws:config:*:111111111111:configuration-recorder/*"]},
-		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": array.concat(regions, ["ap-east-1"])}}},
-		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": array.slice(regions, 1, count(regions))}}},
-		{"Condition": {"StringNotEqualsIfExists": {"aws:RequestedRegion": regions}}},
-		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": regions}, "Bool": {"aws:ViaAWSService": "false"}}},
-		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": regions, "aws:PrincipalTag/x": "y"}}},
+		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": array.concat(used_regions, ["ap-east-1"])}}},
+		# 既定で有効な集合のすべては、使うリージョンより広い。
+		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": regions}}},
+		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": array.slice(used_regions, 1, count(used_regions))}}},
+		{"Condition": {"StringNotEqualsIfExists": {"aws:RequestedRegion": used_regions}}},
+		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": used_regions}, "Bool": {"aws:ViaAWSService": "false"}}},
+		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": used_regions, "aws:PrincipalTag/x": "y"}}},
 		{"Effect": "Allow"},
 	] {
 		msgs := messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", swapped(region_denial, c))))

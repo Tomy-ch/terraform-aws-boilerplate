@@ -16,12 +16,17 @@ read_2_address := "module.x.aws_iam_policy.workload_read_2"
 manage_3_address := "module.x.aws_iam_policy.workload_3"
 
 di := {
+	"used_region_services": ["config", "guardduty", "inspector2", "securityhub"],
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
 	"workload": {"policy": "module.x.aws_iam_policy.workload", "read_policy": read_address, "read_policy_2": read_2_address, "policy_2": manage_address, "policy_3": manage_3_address},
 }
 
+# 使うリージョン。config の Action はこれに限る。
 regions := ["ap-northeast-1", "us-east-1"]
+
+# 既定で有効な集合。使うリージョンに限る service の外の Action はこれに限る。
+all_regions := ["ap-northeast-1", "ap-northeast-2", "us-east-1"]
 
 recorder := "arn:aws:config:*:123456789012:configuration-recorder/tabp-admin/*"
 
@@ -46,8 +51,9 @@ valid_world := world(
 	[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
 )
 
+# rs は使うリージョンの宣言。既定で有効な集合は all_regions。
 messages_for(rcs, d, rs) := msgs if {
-	msgs := p.deny with input as fixture.plan(rcs) with data.policy_plan.deployment_identity as d with data.policy_plan.default_regions as {"aws": rs}
+	msgs := p.deny with input as fixture.plan(rcs) with data.policy_plan.deployment_identity as d with data.policy_plan.default_regions as {"aws": all_regions} with data.policy_plan.organization_baseline as {"unused_regions": {"used_regions": rs}}
 }
 
 # --- PLAN-REGION-00 ---
@@ -120,7 +126,117 @@ test_pass_deny_regions_match_in_any_order if {
 
 test_violation_deny_regions_differ if {
 	msgs := messages_for(world([region_deny(["config:DescribeConfigurationRecorders"], ["us-east-1", "eu-west-1"])], [region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)]), di, regions)
-	fixture.has(sprintf("[PLAN-REGION-02] p.json: plan の role の aws:RequestedRegion の Deny のリージョンが、宣言の集合と違います（足りない %v、余る %v）", [["ap-northeast-1"], ["eu-west-1"]]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: plan の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["config:describeconfigurationrecorders"], ["ap-northeast-1"], ["eu-west-1"]]), msgs)
+}
+
+# 費用の掛かる検知と記録の service の Action は使うリージョンに、ほかの Action は既定で有効な集合に限る。
+analyzer := "arn:aws:access-analyzer:*:123456789012:analyzer/tabp-admin-external"
+
+two_set_world(config_regions, other_regions) := array.concat(
+	[d |
+		some d in world(
+			[region_deny(["config:DescribeConfigurationRecorders"], config_regions), region_deny(["access-analyzer:GetAnalyzer"], other_regions)],
+			[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], config_regions), region_deny(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"], other_regions)],
+		)
+		d.address != manage_3_address
+	],
+	[fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload_3", "policy", {"Statement": [{"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": analyzer}]})],
+)
+
+# workload_3 の文書を、Access Analyzer の Allow の1つに置き換える（1つの address に1つの文書）。
+two_set_di := di
+
+test_pass_two_sets if {
+	count(messages_for(two_set_world(regions, all_regions), two_set_di, regions)) == 0
+}
+
+test_violation_used_service_deny_on_default_regions if {
+	msgs := messages_for(two_set_world(all_regions, all_regions), two_set_di, regions)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: apply の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["config:describeconfigurationrecorders", "config:putconfigurationrecorder"], [], ["ap-northeast-2"]]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして config:putconfigurationrecorder", [manage_address]), msgs)
+}
+
+test_violation_other_deny_on_used_regions if {
+	msgs := messages_for(two_set_world(regions, regions), two_set_di, regions)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: apply の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["access-analyzer:createanalyzer", "access-analyzer:getanalyzer"], ["ap-northeast-2"], []]), msgs)
+	fixture.has("[PLAN-REGION-01] p.json: module.x.aws_iam_policy.workload_3 の Allow が、ARN の region を * にして access-analyzer:createanalyzer", msgs)
+}
+
+# 委任管理者の service（guardduty・inspector2・securityhub）も使うリージョンに限る。
+test_delegated_admin_services_follow_used_regions if {
+	hub := "arn:aws:securityhub:*:123456789012:hub/default"
+	actions := ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
+	ok := world(
+		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(actions, regions), {"Effect": "Allow", "Action": "securityhub:ListOrganizationAdminAccounts", "Resource": hub}],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
+	)
+	count(messages_for(ok, di, regions)) == 0
+	wide := world(
+		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(actions, all_regions), {"Effect": "Allow", "Action": "securityhub:ListOrganizationAdminAccounts", "Resource": hub}],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
+	)
+	msgs := messages_for(wide, di, regions)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: plan の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["guardduty:listorganizationadminaccounts", "inspector2:listdelegatedadminaccounts", "securityhub:listorganizationadminaccounts"], [], ["ap-northeast-2"]]), msgs)
+	fixture.has("[PLAN-REGION-01] p.json: module.x.aws_iam_role_policy.this[\"plan\"] の Allow が、ARN の region を * にして securityhub:listorganizationadminaccounts", msgs)
+}
+
+# --- PLAN-REGION-04 ---
+
+test_violation_mixed_deny if {
+	mixed := world(
+		[region_deny(["access-analyzer:GetAnalyzer", "config:DescribeConfigurationRecorders"], regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
+	)
+	msgs := messages_for(mixed, di, regions)
+	fixture.has(sprintf("[PLAN-REGION-04] p.json: plan の role の aws:RequestedRegion の Deny %v が、使うリージョンに限る service", [["access-analyzer:getanalyzer", "config:describeconfigurationrecorders"]]), msgs)
+	count({m | some m in msgs; startswith(m, "[PLAN-REGION-02]")}) == 0
+}
+
+# --- PLAN-REGION-07 ---
+
+# 正しい2つの Deny に、service を wildcard にした Deny を足しても、01・02・04 は通る。07 が落とす。
+test_violation_wildcard_service_in_region_deny if {
+	every bad in [["*"], ["*:Get*"], ["con*:DescribeConfigurationRecorders"], ["Config?:Put*"]] {
+		w := two_set_world(regions, all_regions)
+		extra := fixture.doc("aws_iam_role_policy", apply_address, "policy", {"Statement": [
+			region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions),
+			region_deny(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"], all_regions),
+			region_deny(bad, all_regions),
+		]})
+		msgs := messages_for(array.concat([d | some d in w; d.address != apply_address], [extra]), two_set_di, regions)
+		fixture.has("[PLAN-REGION-07] p.json: apply の role の aws:RequestedRegion の Deny の Action", msgs)
+		count({m | some m in msgs; not startswith(m, "[PLAN-REGION-07]")}) == 0
+	}
+}
+
+# --- PLAN-REGION-05・06 ---
+
+test_violation_used_regions_malformed if {
+	every bad in [null, [], "us-east-1", [1], ["eu-west-3"], ["us-east-1", "us-east-1"]] {
+		msgs := messages_for(valid_world, di, bad)
+		fixture.has("[PLAN-REGION-05]", msgs)
+		count({m | some m in msgs; startswith(m, "[PLAN-REGION-02]")}) == 0
+	}
+}
+
+test_violation_used_regions_object_missing if {
+	every ob in [null, [], {"unused_regions": null}, {"unused_regions": []}] {
+		msgs := p.deny with input as fixture.plan(valid_world) with data.policy_plan.deployment_identity as di with data.policy_plan.default_regions as {"aws": all_regions} with data.policy_plan.organization_baseline as ob
+		fixture.has("[PLAN-REGION-05]", msgs)
+	}
+}
+
+test_violation_used_services_malformed if {
+	every bad in [null, [], "config", [1], ["Config"], ["config", "config"], ["config:*"]] {
+		msgs := messages_for(valid_world, json.patch(di, [{"op": "replace", "path": "/used_region_services", "value": bad}]), regions)
+		fixture.has("[PLAN-REGION-06]", msgs)
+		count({m | some m in msgs; startswith(m, "[PLAN-REGION-02]")}) == 0
+	}
+}
+
+# 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。
+test_declared_used_region_services if {
+	data.policy_plan.deployment_identity.used_region_services == ["config", "guardduty", "inspector2", "securityhub"]
 }
 
 # --- PLAN-REGION-03 ---
@@ -220,8 +336,8 @@ trail := "arn:aws:cloudtrail:*:*:trail/tabp-organization"
 
 security_world(apply_actions) := array.concat(
 	world(
-		[region_deny(["config:DescribeConfigurationRecorders", "cloudtrail:GetTrailStatus"], regions)],
-		[region_deny(array.concat(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "cloudtrail:GetTrailStatus"], apply_actions), regions)],
+		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(["cloudtrail:GetTrailStatus"], all_regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions), region_deny(array.concat(["cloudtrail:GetTrailStatus"], apply_actions), all_regions)],
 	),
 	[
 		fixture.doc("aws_iam_policy", security_tooling_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "cloudtrail:UpdateTrail", "Resource": trail}]}),
@@ -256,7 +372,7 @@ audit_di := json.patch(di, [
 audit_world(apply_actions) := array.concat(
 	world(
 		[region_deny(["config:DescribeConfigurationRecorders"], regions)],
-		[region_deny(array.concat(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], apply_actions), regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions), region_deny(apply_actions, all_regions)],
 	),
 	[fixture.doc("aws_iam_policy", audit_evidence_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "logs:CreateLogGroup", "Resource": "arn:aws:logs:*:*:log-group:tabp-log-archive-audit*"}]})],
 )
@@ -294,8 +410,8 @@ repositories := "arn:aws:ecr:*:*:repository/tabp-dev/*"
 
 image_world(apply_actions) := array.concat(
 	world(
-		[region_deny(["config:DescribeConfigurationRecorders", "ecr:DescribeRepositories"], regions)],
-		[region_deny(array.concat(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "ecr:DescribeRepositories"], apply_actions), regions)],
+		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(["ecr:DescribeRepositories"], all_regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions), region_deny(array.concat(["ecr:DescribeRepositories"], apply_actions), all_regions)],
 	),
 	[
 		fixture.doc("aws_iam_policy", image_registry_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ecr:CreateRepository", "Resource": repositories}]}),
