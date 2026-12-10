@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // planLine は `terraform test -json -verbose` の出力の1つの値のうち、読む欄だけです。test_plan は

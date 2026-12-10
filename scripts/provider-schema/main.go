@@ -35,7 +35,7 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const outPerm = 0o644

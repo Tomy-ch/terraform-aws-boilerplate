@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitenv"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
+	"terraform-aws-boilerplate/scripts/lib/gitenv"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 管理アカウントと security・log-archive の root と dev・stg・prd の identity root を、所有者（人）が手元から、そのアカウントの

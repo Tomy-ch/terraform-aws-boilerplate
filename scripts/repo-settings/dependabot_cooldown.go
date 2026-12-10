@@ -7,8 +7,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cooldown"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/cooldown"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errDependabotCooldown = xerrors.New("Dependabot の cooldown が、更新を取り込むときの窓を下回っています")

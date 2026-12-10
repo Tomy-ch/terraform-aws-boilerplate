@@ -14,13 +14,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tflock"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/misetoml"
+	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const lockPerm fs.FileMode = 0o644

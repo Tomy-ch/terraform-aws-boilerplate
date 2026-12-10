@@ -4,7 +4,7 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
 )
 
 type toolFunc = toolrun.Func

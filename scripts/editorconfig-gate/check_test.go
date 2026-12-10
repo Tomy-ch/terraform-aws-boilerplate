@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
+	"terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 )
 
 // stepsOf は、偽の道具の起動の記録から「作業ディレクトリの末尾 段」を並べます。

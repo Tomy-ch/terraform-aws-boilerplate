@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // interruptGrace は、Codex を止めるときに SIGINT を送ってから、強制終了するまでの猶予。

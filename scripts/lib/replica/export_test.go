@@ -3,7 +3,7 @@ package replica
 import (
 	"sync/atomic"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
 )
 
 // 外の package のテスト（replica_test）から、非公開の関数を呼ぶための口。

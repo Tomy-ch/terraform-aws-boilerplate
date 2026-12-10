@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // semgrepFile は semgrep-rules を固定する commit を宣言するファイル。版ではなく commit で

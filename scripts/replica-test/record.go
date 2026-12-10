@@ -3,7 +3,7 @@ package main
 import (
 	"strconv"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // projectName は、宣言の接頭辞に run の ID の36進と試行の1桁を続けた複製の project を返します。試行が10以上なら

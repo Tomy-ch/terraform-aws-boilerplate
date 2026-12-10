@@ -11,7 +11,7 @@
 起動してよく、そのとき起動の引数は段ごとに固定します。ゲートとして CI の必須検査に入れることも妨げません（決定5）。
 
 Go モジュールはこのディレクトリに根を持ちます（`scripts/go.mod`、module path は
-`github.com/Tomy-ch/terraform-aws-boilerplate/scripts`）。言語に Go を採ったのは、E2E の検証の driver
+`terraform-aws-boilerplate/scripts`）。言語に Go を採ったのは、E2E の検証の driver
 （ADR-0501 決定4・10）も Go で書き、**検査と実環境の検証が1つの言語ランタイムを共有するから**です（ADR-0702 決定6-7）。
 
 *Script Categories* は現時点の一覧であって、定義ではありません。増えるものとして読んでください。

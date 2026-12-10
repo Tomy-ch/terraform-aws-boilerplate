@@ -19,7 +19,7 @@ package main
 import (
 	"os"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 const tool = "replica-probe-private-aws-access"
