@@ -411,7 +411,7 @@ func Test_execute(t *testing.T) {
 		var stdout bytes.Buffer
 
 		assert.Equal(t, 0, execute(accountArgs, &stdout, accountDeps(newFake(t, nil))))
-		assert.Contains(t, stdout.String(), "# 結果: 15 件のうち NG 0 件\n")
+		assert.Contains(t, stdout.String(), "# 結果: 16 件のうち NG 0 件\n")
 	})
 
 	t.Run("account に NG があれば 1 を返し、理由の12桁の数字は伏せる", func(t *testing.T) {
