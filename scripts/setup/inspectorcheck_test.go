@@ -251,6 +251,10 @@ func Test_checkInspector(t *testing.T) {
 		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 なし）")
 		assert.Contains(t, out, "❌ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る（sandbox（宣言の OU Sandbox の直下に無い））")
 		assert.Contains(t, out, "✅ sandbox の実効の Inspector の policy が宣言と一致する")
+		assert.Contains(t, out, "✅ sandbox が、宣言のリージョン 2 のすべてで委任管理者に関連づく")
+		for _, control := range []string{"✅ Inspector.1（EC2）", "✅ Inspector.2（ECR）", "✅ Inspector.4（Lambda standard）", "✅ Inspector.3（Lambda code）"} {
+			assert.Contains(t, out, control)
+		}
 		assert.Equal(t, 1, strings.Count(out, "❌"))
 	})
 

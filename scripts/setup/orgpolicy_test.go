@@ -492,7 +492,7 @@ func Test_validateAccounts(t *testing.T) {
 		t.Parallel()
 
 		require.NoError(t, validateAccounts([]orgAccount{{ID: "111111111111", State: "ACTIVE"}, {ID: "222222222222", State: "SUSPENDED"},
-			{ID: "333333333333", State: "PENDING_CLOSURE"}, {ID: "444444444444", State: "CLOSED"}}))
+			{ID: "333333333333", State: "PENDING_CLOSURE"}, {ID: "444444444444", State: "CLOSED"}, {ID: "555555555555", State: "PENDING_ACTIVATION"}}))
 	})
 
 	for name, tc := range map[string]struct {

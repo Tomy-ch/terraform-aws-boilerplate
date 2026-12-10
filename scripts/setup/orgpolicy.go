@@ -131,7 +131,7 @@ func readEffectivePolicy(c *client, policyType, target, name string) (string, bo
 }
 
 // orgAccountStates は、Organizations のアカウントの State が取りうる値（Account の State）。
-var orgAccountStates = []string{"ACTIVE", "SUSPENDED", "PENDING_CLOSURE", "CLOSED"}
+var orgAccountStates = []string{"PENDING_ACTIVATION", "ACTIVE", "SUSPENDED", "PENDING_CLOSURE", "CLOSED"}
 
 var (
 	ouIDPattern   = regexp.MustCompile(`^ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}$`)
