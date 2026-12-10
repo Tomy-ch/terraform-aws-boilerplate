@@ -106,7 +106,7 @@ variables {
   ]
 
   deny_all_replication = {
-    Sid       = "DenyReplicationOutsideConfig"
+    Sid       = "DenyReplicationOutsideLandings"
     Effect    = "Deny"
     Principal = "*"
     Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
@@ -202,7 +202,7 @@ run "with_config" {
     condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
       Version = "2012-10-17"
       Statement = concat(var.deny_statements, [{
-        Sid       = "DenyReplicationOutsideConfig"
+        Sid       = "DenyReplicationOutsideLandings"
         Effect    = "Deny"
         Principal = "*"
         Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
@@ -252,56 +252,47 @@ run "with_guardduty" {
     }
   }
 
+  # GuardDuty の書き出しは受けの Bucket が受け、保管庫は複製でだけ受ける（audit-evidence/ADR-0106）。
   assert {
     condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
       Version = "2012-10-17"
-      Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements, [
-        {
-          Sid       = "DenyGuardDutyUnencryptedObjectUploads"
-          Effect    = "Deny"
-          Principal = { Service = "guardduty.amazonaws.com" }
-          Action    = "s3:PutObject"
-          Resource  = "${var.bucket}/*"
-          Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
-        },
-        {
-          Sid       = "DenyGuardDutyIncorrectEncryptionHeader"
-          Effect    = "Deny"
-          Principal = { Service = "guardduty.amazonaws.com" }
-          Action    = "s3:PutObject"
-          Resource  = "${var.bucket}/*"
-          Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } }
-        },
-        {
-          Sid       = "AWSGuardDutyGetBucketLocation"
-          Effect    = "Allow"
-          Principal = { Service = "guardduty.amazonaws.com" }
-          Action    = "s3:GetBucketLocation"
-          Resource  = var.bucket
-          Condition = { StringEquals = {
-            "aws:SourceAccount" = "444444444444"
-            "aws:SourceArn" = [
-              "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa",
-              "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb",
-            ]
-          } }
-        },
-        {
-          Sid       = "AWSGuardDutyWrite"
-          Effect    = "Allow"
-          Principal = { Service = "guardduty.amazonaws.com" }
-          Action    = "s3:PutObject"
-          Resource  = "${var.bucket}/AWSLogs/444444444444/GuardDuty/*"
-          Condition = { StringEquals = {
-            "aws:SourceAccount" = "444444444444"
-            "aws:SourceArn" = [
-              "arn:aws:guardduty:ap-northeast-1:444444444444:detector/aaaa",
-              "arn:aws:guardduty:us-east-1:444444444444:detector/bbbb",
-            ]
-          } }
-        },
-      ])
+      Statement = concat(var.deny_statements, [{
+        Sid         = "DenyReplicationOutsideLandings"
+        Effect      = "Deny"
+        Principal   = "*"
+        Action      = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
+        NotResource = ["${var.bucket}/AWSLogs/444444444444/GuardDuty/*"]
+      }], var.cloudtrail_statements)
     }
-    error_message = "detector を渡したときの Bucket Policy が、trail の3文の後に GuardDuty の4文（保管庫の鍵の SSE-KMS でない書き込みを拒む2文、Bucket の位置の読み取り、detector のアカウントの GuardDuty の prefix への書き込み）を持つ形になっていません。"
+    error_message = "detector を渡したときの Bucket Policy が、GuardDuty の prefix の外の複製を拒む Deny を持ち、GuardDuty の Allow と Deny を持たない形になっていません。"
+  }
+}
+
+run "with_config_and_guardduty" {
+  command = apply
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name       = "tabp-org"
+        owner_account_id = "111111111111"
+        organization_id  = "o-abcdefghij"
+        region           = "ap-northeast-1"
+      }
+      config_source_accounts = ["333333333333", "111111111111"]
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.NotResource if s.Sid == "DenyReplicationOutsideLandings"] == [[
+      "${var.bucket}/AWSLogs/111111111111/Config/*",
+      "${var.bucket}/AWSLogs/333333333333/Config/*",
+      "${var.bucket}/AWSLogs/444444444444/GuardDuty/*",
+    ]]
+    error_message = "Config と GuardDuty を渡したときの複製の Deny が、両方の書き手の prefix の外を拒んでいません。"
   }
 }

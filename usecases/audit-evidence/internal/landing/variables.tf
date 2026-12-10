@@ -36,13 +36,40 @@ variable "vault_bucket_name" {
 }
 
 variable "config_source_accounts" {
-  description = "AWS Config が配信するアカウントの ID。1件以上。"
+  description = "AWS Config が配信するアカウントの ID。Config の受けの Bucket のときに1件以上を渡し、GuardDuty の受けの Bucket のときは渡さない（guardduty とちょうど一方）。"
   type        = set(string)
+  default     = []
   nullable    = false
 
   validation {
-    condition     = length(var.config_source_accounts) > 0 && alltrue([for a in var.config_source_accounts : can(regex("^[0-9]{12}$", a))])
-    error_message = "config_source_accounts は12桁のアカウントの ID を1件以上にしてください。"
+    condition     = alltrue([for a in var.config_source_accounts : can(regex("^[0-9]{12}$", a))])
+    error_message = "config_source_accounts は12桁のアカウントの ID にしてください。"
+  }
+}
+
+variable "guardduty" {
+  description = "GuardDuty の受けの Bucket のときに渡す、finding を書き出す委任管理者のアカウントの ID、リージョンの名前から detector の ID への map、folder を書く role（log-archive の CI の apply の role）の ARN。config_source_accounts とちょうど一方。"
+  type = object({
+    account_id             = string
+    detectors              = map(string)
+    folder_writer_role_arn = string
+  })
+  default = null
+
+  validation {
+    condition     = var.guardduty == null || can(regex("^[0-9]{12}$", var.guardduty.account_id))
+    error_message = "guardduty.account_id は12桁のアカウントの ID にしてください。"
+  }
+
+  # detector の ID の長さは GuardDuty API Reference「GetDetector」の DetectorId の制約。
+  validation {
+    condition     = var.guardduty == null || (try(length(var.guardduty.detectors), 0) > 0 && alltrue([for r, id in try(var.guardduty.detectors, {}) : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r)) && can(regex("^[A-Za-z0-9]{1,300}$", id))]))
+    error_message = "guardduty.detectors は、リージョンの名前（例: ap-northeast-1）から detector の ID（英数字の 1-300 文字）への1件以上の map にしてください。"
+  }
+
+  validation {
+    condition     = var.guardduty == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$", var.guardduty.folder_writer_role_arn))
+    error_message = "guardduty.folder_writer_role_arn は IAM の role の ARN（path を持たない arn:<partition>:iam::<account>:role/<name>）にしてください。"
   }
 }
 
