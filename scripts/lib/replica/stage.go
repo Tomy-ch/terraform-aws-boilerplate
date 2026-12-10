@@ -90,6 +90,9 @@ func (t Tool) only(env Env, breached *atomic.Bool) Env {
 //
 // Run が返す error の文と、Report に渡す文は、公開の面へ出す固定の文だけにし、外から来た応答や識別子を入れない（ADR-0602 決定13）。
 type Step struct {
+	// When は、段が宣言のどの一覧に在るか（WhenPre・WhenProbe・WhenPost）。段を起動する入口と段の枠は、名前だけでなく区分も
+	// 宣言と照らす（作る前の確かめの段を、apply の後の一覧へ移した宣言を受けない）。
+	When  string
 	Flags []string
 	// Fixture は、段が -fixture に受ける構成の directory の名前（usecases/<usecase>/tests/integration/ の下）。Flags が fixture を
 	// 持つ段だけが書く。段を起動する入口は、この名前から -fixture の値を組む。
@@ -350,7 +353,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 		return args, err
 	}
 
-	if registered := slices.Sorted(maps.Keys(steps)); !slices.Equal(registered, slices.Sorted(slices.Values(decl.ProbeSteps()))) {
+	if !decl.MatchesSteps(specs(steps)) {
 		return args, xerrors.Wrap(ErrDeclaration, "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 	}
 
@@ -437,7 +440,7 @@ func registered(steps map[string]Step) bool {
 			return false
 		}
 
-		if (StepSpec{Name: name, Flags: s.Flags, Fixture: s.Fixture}).invalid() != "" {
+		if (StepSpec{Name: name, When: s.When, Flags: s.Flags, Fixture: s.Fixture}).invalid() != "" {
 			return false
 		}
 	}

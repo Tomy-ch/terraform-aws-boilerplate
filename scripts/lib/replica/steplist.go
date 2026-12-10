@@ -19,7 +19,9 @@ var ErrSteps = xerrors.New("❌ 検証の中身の段の登録を読めません
 
 // StepSpec は、1つの段の登録のうち、段を起動する入口が引数を組むのに要るもの。Flags は Step.Flags、Fixture は Step.Fixture。
 type StepSpec struct {
-	Name    string   `json:"name"`
+	Name string `json:"name"`
+	// When は、Step.When。apply と destroy の間の段（WhenProbe）は欄を書かない。
+	When    string   `json:"when,omitempty"`
 	Flags   []string `json:"flags"`
 	Fixture string   `json:"fixture,omitempty"`
 }
@@ -39,6 +41,8 @@ func (s StepSpec) invalid() string {
 	switch {
 	case !probePattern.MatchString(s.Name) || reservedStep(s.Name):
 		return "段の名前が形の外か、予約した名前"
+	case !slices.Contains([]string{WhenPre, WhenProbe, WhenPost}, s.When):
+		return s.Name + " の when が、pre・post・空の外"
 	case duplicated(s.Flags) || slices.ContainsFunc(s.Flags, func(f string) bool { return !slices.Contains(stepFlags, f) }):
 		return s.Name + " の flags が、region・resident・fixture の外か重なる"
 	case slices.Contains(s.Flags, "fixture") != (s.Fixture != ""):
@@ -56,7 +60,7 @@ func specs(steps map[string]Step) []StepSpec {
 
 	for _, name := range slices.Sorted(maps.Keys(steps)) {
 		s := steps[name]
-		out = append(out, StepSpec{Name: name, Flags: slices.Clone(s.Flags), Fixture: s.Fixture})
+		out = append(out, StepSpec{Name: name, When: s.When, Flags: slices.Clone(s.Flags), Fixture: s.Fixture})
 	}
 
 	return out

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -105,22 +106,31 @@ func readList(raw []byte, what, list string) ([]json.RawMessage, error) {
 }
 
 // customerRecorder は、recorder の一覧の要素が、利用者の recorder（servicePrincipal が無いか空）かを返します。要素が object で
-// ないか、servicePrincipal が文字列でなければ error。
+// ないか、servicePrincipal が文字列でないか、大文字小文字だけが違う servicePrincipal の欄を持てば error（構造体への読み取りは
+// それらを1つの欄に畳み、どちらを採ったかで判定が変わる）。
 func customerRecorder(item json.RawMessage) (bool, error) {
-	var r struct {
-		ServicePrincipal *string `json:"servicePrincipal"`
-	}
-
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(item, &fields); err != nil || fields == nil {
 		return false, xerrors.Wrap(replica.ErrResponse, "recorder の要素")
 	}
 
-	if err := json.Unmarshal(item, &r); err != nil {
+	for k := range fields {
+		if k != "servicePrincipal" && strings.EqualFold(k, "servicePrincipal") {
+			return false, xerrors.Wrap(replica.ErrResponse, "recorder の servicePrincipal")
+		}
+	}
+
+	raw, ok := fields["servicePrincipal"]
+	if !ok {
+		return true, nil
+	}
+
+	var principal *string
+	if err := json.Unmarshal(raw, &principal); err != nil {
 		return false, xerrors.Wrap(replica.ErrResponse, "recorder の servicePrincipal")
 	}
 
-	return r.ServicePrincipal == nil || *r.ServicePrincipal == "", nil
+	return principal == nil || *principal == "", nil
 }
 
 // slrAbsent は、Config の service-linked role の get-role が NoSuchEntity で拒まれれば true、読めれば false を返します。ほかの

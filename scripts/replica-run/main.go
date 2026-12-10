@@ -329,7 +329,7 @@ func (p plan) integration(name string) string {
 	return filepath.Join(p.root, "usecases", p.decl.Usecase, "tests", "integration", name)
 }
 
-// loadSpecs は、検証の中身の段の登録を読み、宣言の pre_probes・probes・post_probes とちょうど同じ集合かを確かめます。
+// loadSpecs は、検証の中身の段の登録を読み、宣言の pre_probes・probes・post_probes と、名前と区分がちょうど同じかを確かめます。
 func (p *plan) loadSpecs(d deps) error {
 	name := probePrefix + p.decl.Usecase
 
@@ -348,8 +348,8 @@ func (p *plan) loadSpecs(d deps) error {
 		p.specs[s.Name] = s
 	}
 
-	if !slices.Equal(slices.Sorted(maps.Keys(p.specs)), slices.Sorted(slices.Values(p.decl.ProbeSteps()))) {
-		return xerrors.Wrap(errPrecond, name+" の段の登録が、宣言の pre_probes・probes・post_probes と違う")
+	if !p.decl.MatchesSteps(specs) {
+		return xerrors.Wrap(errPrecond, name+" の段の登録が、宣言の pre_probes・probes・post_probes と、名前か区分で違う")
 	}
 
 	return nil

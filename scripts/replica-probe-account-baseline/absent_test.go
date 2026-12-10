@@ -163,7 +163,13 @@ func Test_customerRecorder(t *testing.T) {
 		})
 	}
 
-	for name, item := range map[string]string{"object でない": `"x"`, "null": `null`, "servicePrincipal が文字列でない": `{"servicePrincipal":1}`} {
+	for name, item := range map[string]string{
+		"object でない":               `"x"`,
+		"null":                     `null`,
+		"servicePrincipal が文字列でない": `{"servicePrincipal":1}`,
+		"大文字小文字だけが違う欄が、空の欄と同居する": `{"name":"default","servicePrincipal":"","ServicePrincipal":"x.amazonaws.com"}`,
+		"大文字小文字だけが違う欄だけを持つ":      `{"name":"default","ServicePrincipal":"x.amazonaws.com"}`,
+	} {
 		t.Run(name+"なら error", func(t *testing.T) {
 			t.Parallel()
 

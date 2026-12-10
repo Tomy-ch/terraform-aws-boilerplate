@@ -32,10 +32,10 @@ type clock struct {
 // 和と同じ集合にする（違えば、どの段の起動も 2 で終える）。
 func steps(c clock) map[string]replica.Step {
 	return map[string]replica.Step{
-		"preflight": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: preflight},
+		"preflight": {When: replica.WhenPre, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: preflight},
 		"recording": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: recording},
 		"delivery":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: delivery(c)},
-		"removed":   {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: removed(c)},
+		"removed":   {When: replica.WhenPost, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: removed(c)},
 	}
 }
 

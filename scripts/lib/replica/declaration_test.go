@@ -2,6 +2,7 @@ package replica
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -697,6 +698,37 @@ func TestDeclaration_Steps(t *testing.T) {
 
 		assert.Equal(t, []string{"backend-write", "e2e", "deny"}, d.Probes)
 	})
+}
+
+func TestDeclaration_MatchesSteps(t *testing.T) {
+	t.Parallel()
+
+	d := valid(t)
+	d.PreProbes = []string{"before"}
+	d.PostProbes = []string{"after"}
+
+	spec := func(name, when string) StepSpec { return StepSpec{Name: name, When: when} }
+	all := []StepSpec{spec("before", WhenPre), spec("backend-write", WhenProbe), spec("e2e", WhenProbe), spec("deny", WhenProbe), spec("after", WhenPost)}
+
+	t.Run("名前と区分がちょうど同じなら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, d.MatchesSteps(all))
+	})
+
+	for name, specs := range map[string][]StepSpec{
+		"作る前の段を apply の後の区分で持つ":  append([]StepSpec{spec("before", WhenProbe)}, all[1:]...),
+		"destroy の後の段を作る前の区分で持つ": append(slices.Clone(all[:4]), spec("after", WhenPre)),
+		"段が欠ける":       all[1:],
+		"宣言に無い段を持つ":   append(slices.Clone(all), spec("extra", WhenProbe)),
+		"同じ名前の段を2つ持つ": append(slices.Clone(all), spec("e2e", WhenProbe)),
+	} {
+		t.Run(name+"なら false", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, d.MatchesSteps(specs))
+		})
+	}
 }
 
 func TestDeclaration_ProbeSteps(t *testing.T) {

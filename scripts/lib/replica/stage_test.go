@@ -952,6 +952,10 @@ func Test_Main(t *testing.T) {
 		steps := probes("e2e", nil, ok)
 		steps["after"] = replica.Step{Tool: replica.ToolAWS, Run: ok}
 
+		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("after"), s.env), "後の段を、apply と destroy の間の区分で登録した binary")
+
+		steps["after"] = replica.Step{When: replica.WhenPost, Tool: replica.ToolAWS, Run: ok}
+
 		for _, step := range []string{"e2e", "after"} {
 			assert.Equal(t, 0, replica.Main(tool, steps, commonArgs(step), s.env), step)
 			assert.Equal(t, "0\n", string(s.fs.Files[resultPath(step)]), step)

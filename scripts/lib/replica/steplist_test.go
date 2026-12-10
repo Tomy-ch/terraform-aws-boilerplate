@@ -145,6 +145,8 @@ func TestStepSpec_invalid(t *testing.T) {
 		"flag の無い段":              {Name: "e2e"},
 		"region と resident を持つ段": {Name: "deny", Flags: []string{"region", "resident"}},
 		"fixture を持つ段":           {Name: "oob-plan", Flags: []string{"fixture"}, Fixture: "replica"},
+		"作る前の段":                  {Name: "preflight", When: replica.WhenPre},
+		"destroy の後の段":           {Name: "removed", When: replica.WhenPost},
 	} {
 		t.Run(name+"は空文字", func(t *testing.T) {
 			t.Parallel()
@@ -165,6 +167,7 @@ func TestStepSpec_invalid(t *testing.T) {
 		"fixture の flag だけ":    {replica.StepSpec{Name: "oob", Flags: []string{"fixture"}}, "oob の fixture は"},
 		"directory だけ":         {replica.StepSpec{Name: "oob", Fixture: "replica"}, "oob の fixture は"},
 		"directory が path を含む": {replica.StepSpec{Name: "oob", Flags: []string{"fixture"}, Fixture: "a/b"}, "directory の名前の形の外"},
+		"区分が形の外":               {replica.StepSpec{Name: "e2e", When: "before"}, "e2e の when"},
 	} {
 		t.Run(name+"は理由を返す", func(t *testing.T) {
 			t.Parallel()

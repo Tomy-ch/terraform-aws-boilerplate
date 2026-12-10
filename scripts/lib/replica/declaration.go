@@ -773,6 +773,32 @@ func (d Declaration) Steps() []string {
 	return append(append(steps, d.PostProbes...), StepResidue)
 }
 
+// 段の区分（Step.When・StepSpec.When）。宣言の pre_probes・probes・post_probes のどれに在るか。
+const (
+	WhenPre   = "pre"
+	WhenProbe = ""
+	WhenPost  = "post"
+)
+
+// MatchesSteps は、段の登録 specs が、宣言の pre_probes・probes・post_probes の段を、名前と区分のどちらもちょうど同じに
+// 持つかを返します。
+func (d Declaration) MatchesSteps(specs []StepSpec) bool {
+	want := map[string]string{}
+
+	for when, names := range map[string][]string{WhenPre: d.PreProbes, WhenProbe: d.Probes, WhenPost: d.PostProbes} {
+		for _, n := range names {
+			want[n] = when
+		}
+	}
+
+	got := map[string]string{}
+	for _, s := range specs {
+		got[s.Name] = s.When
+	}
+
+	return len(specs) == len(got) && maps.Equal(want, got)
+}
+
 // ProbeSteps は、宣言の検証の段を、pre_probes、probes、post_probes の順に返します。
 func (d Declaration) ProbeSteps() []string {
 	return slices.Concat(d.PreProbes, d.Probes, d.PostProbes)

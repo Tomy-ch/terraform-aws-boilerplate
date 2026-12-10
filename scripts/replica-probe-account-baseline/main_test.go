@@ -19,10 +19,17 @@ func Test_steps(t *testing.T) {
 
 	registered := steps((&fakeClock{}).clock())
 
-	t.Run("段の集合は、テストの宣言の probes と post_probes の和と同じ", func(t *testing.T) {
+	t.Run("段は、テストの宣言の pre_probes・probes・post_probes と、名前と区分がちょうど同じ", func(t *testing.T) {
 		t.Parallel()
 
-		assert.ElementsMatch(t, testDecl(t).ProbeSteps(), slices.Collect(maps.Keys(registered)))
+		var specs []replica.StepSpec
+		for name, s := range registered {
+			specs = append(specs, replica.StepSpec{Name: name, When: s.When})
+		}
+
+		assert.True(t, testDecl(t).MatchesSteps(specs))
+		assert.Equal(t, replica.WhenPre, registered["preflight"].When)
+		assert.Equal(t, replica.WhenPost, registered["removed"].When)
 	})
 
 	t.Run("どの段も -region を取り、aws だけを起動する段として登録する", func(t *testing.T) {

@@ -51,7 +51,7 @@ const postDecl = `{"usecase":"state-backend","name_prefix":"itsb","project_max_l
 const versionsSteps = `{"steps":[{"name":"backend-write","flags":["fixture"],"fixture":"backend-write"},` +
 	`{"name":"deny","flags":["region","resident"]},{"name":"e2e","flags":["region"]}]}`
 
-const postSteps = `{"steps":[{"name":"after","flags":["fixture"],"fixture":"replica"},{"name":"e2e","flags":["region"]}]}`
+const postSteps = `{"steps":[{"name":"after","when":"post","flags":["fixture"],"fixture":"replica"},{"name":"e2e","flags":["region"]}]}`
 
 // extraStep は、宣言に無い段を、JSON として読める形で1つ足した段の登録。
 var extraStep = strings.Replace(versionsSteps, `]}]}`, `]},{"name":"x","flags":[]}]}`, 1)
@@ -230,7 +230,7 @@ func Test_run(t *testing.T) {
 
 	// 作る前の段（pre_probes）は apply の前に起動し、0 で終わらなければ、何も作らずに verdict へ進む。
 	preDecl := strings.Replace(postDecl, `"probes":["e2e"],`, `"pre_probes":["before"],"probes":["e2e"],`, 1)
-	preSteps := strings.Replace(postSteps, `{"steps":[`, `{"steps":[{"name":"before","flags":["region"]},`, 1)
+	preSteps := strings.Replace(postSteps, `{"steps":[`, `{"steps":[{"name":"before","when":"pre","flags":["region"]},`, 1)
 	beforeCall := call{probeB, slices.Concat([]string{"before"}, common, []string{"-region", region})}
 
 	t.Run("作る前の段が 0 で終われば、apply の前に起動し、残りの段を順に起動する", func(t *testing.T) {
@@ -245,6 +245,23 @@ func Test_run(t *testing.T) {
 			residueCall, verdictCall,
 		}, h.launched())
 	})
+
+	// 作る前の段を apply の後の区分で登録した binary は、宣言と区分が違うので、段を1つも起動しない。
+	for name, steps := range map[string]string{
+		"作る前の段を区分なしで登録":        strings.Replace(preSteps, `"when":"pre",`, "", 1),
+		"作る前の段を destroy の後で登録": strings.Replace(preSteps, `"when":"pre"`, `"when":"post"`, 1),
+		"destroy の後の段を区分なしで登録": strings.Replace(preSteps, `"when":"post",`, "", 1),
+	} {
+		t.Run(name+"した binary なら、段を1つも起動せずに 2", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, steps)
+
+			require.Equal(t, 2, h.run(validArgs))
+			assert.Equal(t, []call{listCall}, h.launched())
+			assert.Contains(t, h.out.String(), "名前か区分で違う")
+		})
+	}
 
 	for name, setup := range map[string]func(h *harness){
 		"1 で終わる": func(h *harness) { h.stepCode["before"] = 1 },
