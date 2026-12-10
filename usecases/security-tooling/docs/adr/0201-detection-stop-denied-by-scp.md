@@ -131,6 +131,7 @@ Service Authorization Reference（2026-12-06 に取得。`sqs:` は 2026-12-08�
 - Security Hub を local configuration で使うと、メンバーの env の CI が自分のコントロールを無効にする要求（`UpdateStandardsControl`・`BatchUpdateStandardsControlAssociations`・`BatchDisableStandards`）を、`DenySecurityHubChange` が Workloads・Sandbox で拒む。この SCP は central configuration か declarative policy を前提にし、local configuration を採る変更は同じ変更で `DenySecurityHubChange` の例外か付け先を改める
 - GuardDuty の組織の設定（auto-enable）がメンバーの detector をメンバーの主体で作るなら、`guardduty:CreateDetector` がそれを拒む。service-linked role で作るなら SCP は効かない。GuardDuty を置く変更は、作る主体を公式の文書で確かめ、メンバーの主体なら同じ変更でこの文を改める
 - sandbox の掃除の CI の role は例外にしないので、掃除の対象から検知の設定を外す必要がある
+- `DenyMacieChange` は、抑止（`ARCHIVE`）と保存した検索（`NOOP`）が共用する `macie2:CreateFindingsFilter` と `macie2:UpdateFindingsFilter` を区別しないため、Security・Workloads・Sandbox では、決定2 の例外を除き、保存した検索の作成と変更も拒む
 - security の CI の apply の role の名前を変える変更は、この SCP の例外も改める
 - 決定1 の名前を変える変更（このユースケースの固定の名前、GuardDuty の通知の名前）は、この SCP の Resource も改める
 - dead-letter queue に溜まった event を消す操作と、別の queue へ移す操作は、決定2 の例外のほかの主体について、この SCP が拒む（実環境で拒むことは、保証範囲と未確認のとおり、確かめていない）。この SCP は `sqs:ReceiveMessage` を拒まない。人が読むには、別に権限が要る。読んだ event は queue に残り、queue の保持期間が過ぎたときに消える。溜まったことの知らせは、queue の深さではなく、queue へ送られたことで出す（GuardDuty の通知を置く決定が持つ）
