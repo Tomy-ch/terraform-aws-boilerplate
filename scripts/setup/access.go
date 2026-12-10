@@ -319,11 +319,23 @@ func checkAccountQuota(o options, c *client, w io.Writer, org organization) erro
 	return r.result()
 }
 
-// checkMemberAccounts は、3.8 手順4.1 の確認。対応表の env ごとに、そのアカウントが期待する OU の直下に ACTIVE で在る。
-// showIDs なら、取り込みの import block の id に使うアカウントの ID を出す。作成の途中で落ちたアカウントは
-// OU へ移る前の Root の直下に残りうるので、ID は OU を問わず組織の中から名前で引く。
+// checkMemberAccounts は、3.8 手順4.1 の確認。対応表の env ごとに、そのアカウントが期待する OU の直下に ACTIVE で在り、
+// 管理アカウントが共有するメンバーアカウントの ID の parameter のその env が、そのアカウントを指す。parameter が対応表に無い
+// env を持つか、読めなければ NG。showIDs なら、取り込みの import block の id に使うアカウントの ID を出す。作成の途中で落ちた
+// アカウントは OU へ移る前の Root の直下に残りうるので、ID は OU を問わず組織の中から名前で引く。そのアカウントは state に無く、
+// parameter にも無いので、parameter の行は ❌ になる。
 func checkMemberAccounts(o options, c *client, w io.Writer, org organization) error {
 	r := newReport(w, "メンバーアカウント")
+
+	home, err := envProviderRegion(o, orgRootEnv)
+	if err != nil {
+		return err
+	}
+
+	ids, idsErr := readSharedMemberIDs(c, home, o.project)
+	if idsErr != nil {
+		r.ng(unreadable("共有の parameter のメンバーアカウントの ID を読める", idsErr))
+	}
 
 	all, err := listAccounts(c)
 	if err != nil {
@@ -349,6 +361,7 @@ func checkMemberAccounts(o options, c *client, w io.Writer, org organization) er
 		}
 
 		where := strings.Join(m.ouPath, "/")
+		found := true
 
 		switch {
 		case inOU:
@@ -367,17 +380,73 @@ func checkMemberAccounts(o options, c *client, w io.Writer, org organization) er
 
 			r.ng(fmt.Sprintf("%s が %s の直下に ACTIVE で在る（%s）", name, where, state))
 
-			if !inOrg {
-				continue
-			}
+			found = inOrg
 		}
 
-		if o.showIDs {
+		if idsErr == nil {
+			checkSharedMemberID(r, ids, m.env, name, a.ID, found)
+		}
+
+		if found && o.showIDs {
 			fmt.Fprintf(w, "   %s の ID: %s\n", m.env, a.ID)
 		}
 	}
 
+	// parameter の key は人の書いた値でありうるので、対応表に無い env の名前は出さず、数だけを出す。
+	if extra := extraEnvs(ids, org.members); idsErr == nil {
+		r.check(len(extra) == 0, fmt.Sprintf("共有の parameter が、対応表に無い env を持たない（%d 個在る）", len(extra)))
+	}
+
 	return r.result()
+}
+
+// readSharedMemberIDs は、資格情報の partition と組織の管理アカウントとリージョン home（管理アカウントの identity root の
+// リージョン）から ARN を組み、共有の parameter の対応表を、管理アカウントの env を足さずに読む。
+func readSharedMemberIDs(c *client, home, project string) (map[string]string, error) {
+	caller, err := readCaller(c)
+	if err != nil {
+		return nil, quietAWS("sts get-caller-identity", err)
+	}
+
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return nil, err
+	}
+
+	return readAccountIDsParameter(c, home, caller.partition, project, org.management)
+}
+
+// checkSharedMemberID は、共有の parameter の env が、名前 name で組織に見つけたアカウント id を指すかの行。found が false
+// なら、照らすアカウントが無いので ❌。ID は行に出さない。
+func checkSharedMemberID(r *report, ids map[string]string, env, name, id string, found bool) {
+	line := "共有の parameter の " + env + " が " + name + " を指す"
+	got, inParam := ids[env]
+
+	switch {
+	case !inParam:
+		r.ng(line + "（parameter に無い）")
+	case !found:
+		r.ng(line + "（組織に " + name + " が無い）")
+	case got != id:
+		r.ng(line + "（別のアカウントを指す）")
+	default:
+		r.check(true, line)
+	}
+}
+
+// extraEnvs は、共有の parameter の env のうち、対応表に無いもの（昇順）。
+func extraEnvs(ids map[string]string, members []memberAccount) []string {
+	var extra []string
+
+	for env := range ids {
+		if !slices.ContainsFunc(members, func(m memberAccount) bool { return m.env == env }) {
+			extra = append(extra, env)
+		}
+	}
+
+	slices.Sort(extra)
+
+	return extra
 }
 
 // checkStackInstances は、3.5 の昇格の後の確認。break-glass の StackSet が ACTIVE で在り、project の名前で始まる
