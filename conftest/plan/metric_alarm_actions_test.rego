@@ -84,3 +84,38 @@ test_violation_created_with_topic_arn_attribute if {
 	count(found) == 3
 	every m in found { startswith(m, "[PLAN-ALARM-01] p.json: module.x.aws_cloudwatch_metric_alarm.this の ") }
 }
+
+topic_policy_with_alarm_deny := {
+	"address": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
+	"type": "aws_sns_topic_policy",
+	"change": {"actions": ["create"], "after": {"arn": topic, "policy": json.marshal({"Version": "2012-10-17", "Statement": [
+		{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": topic, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+		{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}}},
+		{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}},
+	]})}, "after_unknown": {}},
+}
+
+named(name) := object.union(actions([topic], [topic], [topic]), {"alarm_name": name})
+
+alarm02 := "[PLAN-ALARM-02] p.json: module.x.aws_cloudwatch_metric_alarm.this の名前"
+
+test_pass_alarm_name_with_topic_prefix if {
+	count(p.deny) == 0 with input as fixture.plan([topic_policy_with_alarm_deny, alarm(named("tabp-log-archive-audit-delivery"), {})])
+}
+
+test_pass_alarm_without_topic_policy_in_plan if {
+	count(p.deny) == 0 with input as fixture.plan([alarm(named("itae1-sandbox-audit"), {})])
+}
+
+test_violation_alarm_name_outside_topic_prefix if {
+	msgs := p.deny with input as fixture.plan([topic_policy_with_alarm_deny, alarm(named("itae1-log-archive-audit"), {})])
+	fixture.has(sprintf("%s itae1-log-archive-audit が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、alarm_actions の通知が拒まれます", [alarm02, topic]), msgs)
+	count([m | some m in msgs; startswith(m, alarm02)]) == 3
+}
+
+test_violation_alarm_name_prefix_is_not_substring if {
+	every name in ["xtabp-log-archive", "tabp", ""] {
+		msgs := p.deny with input as fixture.plan([topic_policy_with_alarm_deny, alarm(named(name), {})])
+		fixture.has(alarm02, msgs)
+	}
+}

@@ -219,33 +219,29 @@ test_violation_alarm_deny_wrong_shape if {
 	}
 }
 
-alarm(name, target) := {
-	"address": "module.y.aws_cloudwatch_metric_alarm.this",
-	"type": "aws_cloudwatch_metric_alarm",
-	"change": {"actions": ["create"], "after": {"alarm_name": name, "alarm_actions": [target], "ok_actions": [target], "insufficient_data_actions": [target]}, "after_unknown": {}},
+test_violation_alarm_deny_other_project_prefix if {
+	c := {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:itpaab-*"}}
+	fixture.has(sns06, with_statements([tls_statement, object.union(alarm_deny, {"Condition": c}), allow("cloudwatch")]))
 }
 
-sns07 := "[PLAN-SNS-07] p.json: module.y.aws_cloudwatch_metric_alarm.this の名前"
-
-test_pass_alarm_name_with_topic_prefix if {
-	count(messages([topic, policy(policy_address, good), alarm("tabp-sandbox-audit-delivery", arn)])) == 0
+test_violation_extra_cloudwatch_deny_beside_correct_one if {
+	extra := object.union(alarm_deny, {"Sid": "Extra", "Condition": {"ArnNotLike": {"aws:SourceArn": ["arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:other-*"]}}})
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（Extra）", with_statements(array.concat(good, [extra])))
 }
 
-test_pass_alarm_to_other_topic if {
-	count(messages([topic, policy(policy_address, good), alarm("other-x", "arn:aws:sns:ap-northeast-1:123456789012:other")])) == 0
+test_violation_extra_cloudwatch_deny_in_service_list if {
+	extra := object.union(alarm_deny, {"Sid": "Extra", "Principal": {"Service": ["events.amazonaws.com", "cloudwatch.amazonaws.com"]}})
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（Extra）", with_statements(array.concat(good, [extra])))
 }
 
-test_pass_alarm_to_topic_without_alarm_deny if {
-	count(messages([topic, policy(policy_address, [tls_statement, allow("events")]), alarm("other-x", arn)])) == 0
+test_violation_two_alarm_denies if {
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体の名前の接頭辞の Deny を2つ以上持ちます", with_statements(array.concat(good, [object.union(alarm_deny, {"Sid": "Twice"})])))
 }
 
-test_violation_alarm_name_outside_topic_prefix if {
-	msgs := messages([topic, policy(policy_address, good), alarm("itae1-sandbox-audit-delivery", arn)])
-	fixture.has(sprintf("%s itae1-sandbox-audit-delivery が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、alarm_actions の通知が拒まれます", [sns07, arn]), msgs)
-	count([m | some m in msgs; startswith(m, sns07)]) == 3
+test_alarm_prefix_of_reads_topic_project if {
+	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
 }
 
-test_violation_alarm_name_prefix_is_not_substring if {
-	fixture.has(sns07, messages([topic, policy(policy_address, good), alarm("xtabp-sandbox", arn)]))
-	fixture.has(sns07, messages([topic, policy(policy_address, good), alarm("tabp", arn)]))
+test_alarm_prefix_of_undefined_without_alarm_deny if {
+	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, policy(policy_address, [tls_statement, allow("events")])])
 }

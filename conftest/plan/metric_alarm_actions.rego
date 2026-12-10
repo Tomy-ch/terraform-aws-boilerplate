@@ -3,6 +3,7 @@
 package plan.metric_alarm_actions
 
 import data.plan.lib
+import data.plan.sns_topic_policy
 
 action_attrs := ["alarm_actions", "ok_actions", "insufficient_data_actions"]
 
@@ -47,4 +48,16 @@ deny contains msg if {
 	some t in targets(c)
 	not regex.match(`^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$`, t)
 	msg := sprintf("[PLAN-ALARM-01] %s: %s の action %v が SNS の Topic の ARN ではありません", [c.path, c.rc.address, t])
+}
+
+# 同じ plan の Topic へ通知する alarm は、その Topic の CloudWatch の Deny の接頭辞で始まる名前を持つ。外れる alarm の通知は、
+# Deny に黙って拒まれる（modules/sns、#956）。workload root の実 plan に掛かる名前空間なので、ここに置く。
+deny contains msg if {
+	some c in alarms
+	some attr in action_attrs
+	some t in lib.as_array(object.get(c.rc.change.after, attr, []))
+	p := sns_topic_policy.alarm_prefix_of(t)
+	name := object.get(c.rc.change.after, "alarm_name", "")
+	not startswith(name, p)
+	msg := sprintf("[PLAN-ALARM-02] %s: %s の名前 %v が、%s の Topic Policy の Deny の接頭辞 %s で始まらないので、%s の通知が拒まれます", [c.path, c.rc.address, name, t, p, attr])
 }
