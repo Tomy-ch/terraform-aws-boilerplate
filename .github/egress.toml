@@ -186,13 +186,14 @@ hosts = [
 ]
 
 # workload root のアカウントとリージョンの安全側の設定（account-baseline）の型の宛先。リージョンごとの設定は
-# repository-wide/ADR-0209 の集合の各リージョンに、Config の記録は使うリージョンの各リージョンに置き、代替の連絡先は
-# us-east-1 の Account の endpoint を呼ぶ。
+# repository-wide/ADR-0209 の集合の各リージョンに、Config の記録と ECR の registry のスキャンの設定は使うリージョンの各リージョンに
+# 置き、代替の連絡先は us-east-1 の Account の endpoint を呼ぶ。
 # identity root の job には持たせない。
 [class.aws-baseline]
 includes = ["aws"]
 hosts = [
   "access-analyzer.{default-regions}.amazonaws.com",
+  "api.ecr.{used-regions}.amazonaws.com",
   "config.{used-regions}.amazonaws.com",
   "ec2.{default-regions}.amazonaws.com",
   "elasticmapreduce.{default-regions}.amazonaws.com",
@@ -314,6 +315,10 @@ hosts = ["guardduty.{used-regions}.amazonaws.com"]
 
 [type.aws_ecr_]
 hosts = ["api.ecr.ap-northeast-1.amazonaws.com"]
+
+# aws_ecr_ より長い名前なので、こちらが当たる。account-baseline が使うリージョンのそれぞれに置く。
+[type.aws_ecr_registry_scanning_configuration]
+hosts = ["api.ecr.{used-regions}.amazonaws.com"]
 
 [type.aws_iam_]
 hosts = ["iam.amazonaws.com"]
