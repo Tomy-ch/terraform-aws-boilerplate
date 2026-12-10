@@ -39,6 +39,7 @@ decl := {
 		"data-perimeter-prod-principals": ["Prod"],
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
+		"protect-identity-center-roles": ["PolicyStaging"],
 		"inspector-scans": ["Sandbox", "PolicyStaging"],
 	},
 	"inspector": {"scan_types": ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"], "lambda_code_unavailable_regions": ["us-west-1"]},
@@ -51,7 +52,7 @@ policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
-	"deny-detection-stop", "inspector-scans",
+	"deny-detection-stop", "inspector-scans", "protect-identity-center-roles",
 ]
 
 # Lambda code の除外を見るため、テストのリージョンの集合に提供の無い us-west-1 を混ぜる。
@@ -210,6 +211,7 @@ valid_docs := {
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
 	"data-perimeter-org-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*", "sts:AssumeRole"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 	"deny-detection-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": detection_statements},
+	"protect-identity-center-roles": {"Type": "SERVICE_CONTROL_POLICY", "Statement": identity_center_statements},
 	"data-perimeter-prod-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"ForAllValues:StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 }
 
@@ -438,6 +440,64 @@ test_violation_governance_roles_wider_exception if {
 test_violation_governance_roles_extra_condition if {
 	extra := object.union(bg_with_exception, {"Condition": {"ArnNotLike": {"aws:PrincipalArn": exec_pattern}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}})
 	fixture.has("[PLAN-ORG-06]", governance_roles_messages([extra, exec_protection]))
+}
+
+identity_center_role_statement := {
+	"Sid": "DenyIdentityCenterRoleChange", "Effect": "Deny",
+	"Action": ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"],
+	"Resource": "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*",
+}
+
+identity_center_saml_statement := object.union(identity_center_role_statement, {"Sid": "DenyIdentityCenterSamlProviderChange", "Resource": "arn:aws:iam::*:saml-provider/AWSSSO_*"})
+
+identity_center_statements := [identity_center_role_statement, identity_center_saml_statement]
+
+identity_center_messages(docs) := msgs if {
+	msgs := p.deny with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+}
+
+test_pass_identity_center_in_trial_policy if {
+	not fixture.has("[PLAN-ORG-16]", identity_center_messages(valid_docs))
+}
+
+# 広げた後は、文が protect-governance-roles へ移り、試しの policy は無くなる。
+test_pass_identity_center_in_governance_roles if {
+	docs := object.union(json.remove(valid_docs, ["protect-identity-center-roles"]), {"protect-governance-roles": {
+		"Type": "SERVICE_CONTROL_POLICY",
+		"Statement": array.concat(valid_docs["protect-governance-roles"].Statement, identity_center_statements),
+	}})
+	not fixture.has("[PLAN-ORG-16]", identity_center_messages(docs))
+}
+
+test_violation_identity_center_statements_missing if {
+	msgs := identity_center_messages(with_statements("protect-identity-center-roles", [{"Effect": "Deny", "Action": ["iam:Put*"], "Resource": "arn:aws:iam::*:role/other"}]))
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+}
+
+test_violation_identity_center_narrower_actions if {
+	narrow := object.union(identity_center_role_statement, {"Action": ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*"]})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [narrow, identity_center_saml_statement])))
+}
+
+test_violation_identity_center_wildcard_action if {
+	wild := object.union(identity_center_saml_statement, {"Action": "*"})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", identity_center_messages(with_statements("protect-identity-center-roles", [identity_center_role_statement, wild])))
+}
+
+test_violation_identity_center_condition if {
+	conditioned := object.union(identity_center_role_statement, {"Condition": {"ArnNotLike": {"aws:PrincipalArn": bg_pattern}}})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [conditioned, identity_center_saml_statement])))
+}
+
+test_violation_identity_center_allow if {
+	allowed := object.union(identity_center_saml_statement, {"Effect": "Allow"})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", identity_center_messages(with_statements("protect-identity-center-roles", [identity_center_role_statement, allowed])))
+}
+
+test_violation_identity_center_not_action if {
+	not_action := object.union(json.remove(identity_center_role_statement, ["Action"]), {"NotAction": ["sts:AssumeRoleWithSAML"]})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [not_action, identity_center_saml_statement])))
 }
 
 test_violation_prod_resources_wrong_path if {
