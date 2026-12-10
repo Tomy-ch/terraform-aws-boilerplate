@@ -15,23 +15,23 @@ import (
 
 const (
 	cleanMain = `module "organization_baseline" {
-  source = "../../usecases/organization-baseline"
+	source = "../../usecases/organization-baseline"
 
-  bootstrapping = []
+	bootstrapping = []
 }
 `
 	cleanProviders = `provider "aws" {
-  region = "ap-northeast-1"
+	region = "ap-northeast-1"
 }
 `
 	// memberProvider は、立ち上げの間の providers.tf の形（member-bootstrap.md の 1）。
 	memberProvider = `provider "aws" {
-  alias  = "security"
-  region = "ap-northeast-1"
+	alias  = "security"
+	region = "ap-northeast-1"
 
-  assume_role {
-    role_arn = "arn:aws:iam::${module.organization_baseline.bootstrapping_account_ids["security"]}:role/OrganizationAccountAccessRole"
-  }
+	assume_role {
+		role_arn = "arn:aws:iam::${module.organization_baseline.bootstrapping_account_ids["security"]}:role/OrganizationAccountAccessRole"
+	}
 }
 `
 )
