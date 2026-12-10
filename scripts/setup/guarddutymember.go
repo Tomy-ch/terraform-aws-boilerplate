@@ -264,8 +264,13 @@ func requireGuardDutyMember(o options, c *client, org organization) (string, err
 		return "", xerrors.Wrap(errPrecondition, "組織が共有するアカウントの ID の対応表に env "+o.env+" がありません")
 	}
 
-	if envOf[caller.account] != o.env {
-		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織が共有する対応表の "+want+" の ID ではありません。そのアカウントの read-only の profile を渡してください")
+	if got := envOf[caller.account]; got != o.env {
+		now := "対応表に無いアカウント"
+		if got != "" {
+			now = "対応表の " + accountName(o.project, got)
+		}
+
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織が共有する対応表の "+want+" の ID ではありません（今: "+now+"）。そのアカウントの read-only の profile を渡してください")
 	}
 
 	var account struct {

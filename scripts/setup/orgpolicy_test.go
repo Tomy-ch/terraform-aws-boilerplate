@@ -345,6 +345,24 @@ func Test_readOrgMembers(t *testing.T) {
 		_, err := readOrgMembers(testClient(f), testProject, org)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
+
+	for name, tc := range map[string]struct{ row, msg string }{
+		"知らない State の行":        {`{"Id":"444444444444","Name":"tabp-dev","State":"FROZEN"}`, "知らない State"},
+		"在る ID と重なる CLOSED の行": {`{"Id":"222222222222","Name":"old","State":"CLOSED"}`, "同じ ID のアカウントが2回在ります"},
+	} {
+		t.Run(name+"なら、理由を名指して errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{
+				"organizations list-accounts": ok(`{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"},` +
+					`{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"},` + tc.row + `]}`),
+				"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
+			})
+			_, err := readOrgMembers(testClient(f), testProject, org)
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), tc.msg)
+		})
+	}
 }
 
 func Test_withStaging(t *testing.T) {
@@ -445,6 +463,12 @@ func Test_checkPolicyTargets(t *testing.T) {
 			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-staging0","Type":"ACCOUNT","Name":"PolicyStaging"}]}`,
 			"今: Sandbox・PolicyStaging（宣言の OU でない ACCOUNT）",
 		},
+		"宣言の2つと重なる Sandbox": {
+			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},` +
+				`{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
+			"今: Sandbox・PolicyStaging・Sandbox",
+		},
+		"付け先が空": {`{"Targets":[]}`, "今: なし"},
 		"同じ OU への重複": {
 			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
 			"今: Sandbox・Sandbox",

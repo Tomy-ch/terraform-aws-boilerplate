@@ -17,7 +17,9 @@ const (
 	// guardDutyRuntime は、保護プランの一覧（guardduty_features）の外で、どのリージョンの block にも書く Runtime Monitoring の key。
 	guardDutyRuntime    = "runtime_monitoring"
 	guardDutyAdditional = "additional_configuration"
-	guardDutyEnabled    = "enabled"
+	// guardDutyFoundational は、detector の基本の検知（CloudTrail・DNS・Flow Logs）の key。どのリージョンの block にも要る。
+	guardDutyFoundational = "foundational"
+	guardDutyEnabled      = "enabled"
 )
 
 // guardDutyDecl は、organization-baseline の Terraform から literal として読む、GuardDuty の有効化の policy の宣言。
@@ -31,7 +33,8 @@ type guardDutyDecl struct {
 
 // readGuardDutyDecl は、policies.tf の guardduty_features・guardduty_runtime_agents・final_targets の guardduty-enablement と、
 // 委任管理者の指定のリージョンの集合（policy の enablement の key と同じ var.delegated_admin_regions）を読む。Terraform を
-// 起動せず、読めない宣言の形は errDeclShape。
+// 起動せず、読めない宣言の形（空の文字列・重複を含む一覧、foundational の無い保護プラン、保護プランの中の
+// runtime_monitoring を含む）は errDeclShape。
 func readGuardDutyDecl(o options) (guardDutyDecl, error) {
 	shape, err := readInspectorShape(o)
 	if err != nil {
@@ -54,6 +57,10 @@ func readGuardDutyDecl(o options) (guardDutyDecl, error) {
 		if lists[i], err = literalStrings(attr); err != nil {
 			return guardDutyDecl{}, err
 		}
+	}
+
+	if !slices.Contains(lists[0], guardDutyFoundational) {
+		return guardDutyDecl{}, xerrors.Wrap(errDeclShape, "locals の guardduty_features に "+guardDutyFoundational+" がありません")
 	}
 
 	if slices.Contains(lists[0], guardDutyRuntime) {

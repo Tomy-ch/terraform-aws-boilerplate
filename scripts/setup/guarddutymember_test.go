@@ -164,6 +164,24 @@ func Test_readGuardDutyDetector(t *testing.T) {
 		})
 	}
 
+	for name, tc := range map[string]struct{ resp, msg string }{
+		"Name の無い保護プラン": {`{"Status":"ENABLED","Features":[{"Status":"ENABLED"}]}`, "guardduty get-detector（us-east-1）: Name か Status の無い保護プラン"},
+		"RUNTIME_MONITORING の下の Name の無い追加の設定": {
+			`{"Status":"ENABLED","Features":[{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Status":"ENABLED"}]}]}`,
+			"guardduty get-detector（us-east-1）: RUNTIME_MONITORING の追加の設定に、Name か Status の無いもの",
+		},
+	} {
+		t.Run(name+"なら、リージョンと場所を名指して errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdmWorld(t)
+			f.responses[gdmGetDetector] = ok(tc.resp)
+			_, _, err := readGuardDutyDetector(testClient(f), "us-east-1")
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), tc.msg)
+		})
+	}
+
 	t.Run("読み取りの失敗は、リージョンを添えて errAWSFailed", func(t *testing.T) {
 		t.Parallel()
 
@@ -289,6 +307,67 @@ func Test_checkGuardDutyMember(t *testing.T) {
 			assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty", name)
 			assert.NotContains(t, f.ops(), "iam get-role", name)
 		}
+	})
+
+	t.Run("-env sandbox に dev のアカウントの資格情報なら、取り違えを名指して errPrecondition で、アカウントも GuardDuty も読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"444444444444","Arn":"arn:aws:sts::444444444444:assumed-role/ReadOnly/alice"}`)
+		_, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "対応表の tabp-sandbox の ID ではありません（今: 対応表の tabp-dev）")
+		assert.NotContains(t, f.ops(), imsAccountInfo)
+		assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty")
+	})
+
+	t.Run("リージョンごとに違う detector を、そのリージョンの ID で読み、DISABLED のリージョンの行だけ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.seq = map[string][]awsResult{gdmListDetectors: {ok(`{"DetectorIds":["d-ap"]}`), ok(`{"DetectorIds":["d-us"]}`)}}
+		f.responses["guardduty get-detector --detector-id d-ap"] = ok(gdmDetector("ENABLED", nil, nil))
+		f.responses["guardduty get-detector --detector-id d-us"] = ok(gdmDetector("DISABLED", nil, nil))
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "✅ ap-northeast-1 の detector が ENABLED（今: ENABLED）")
+		assert.Contains(t, out, "❌ us-east-1 の detector が ENABLED（今: DISABLED）")
+		assert.Equal(t, 1, strings.Count(out, "❌"))
+
+		var pairs []string
+
+		for _, c := range f.calls {
+			if op(c) == "guardduty get-detector" {
+				pairs = append(pairs, c[len(c)-1]+" "+c[3])
+			}
+		}
+
+		assert.Equal(t, []string{"ap-northeast-1 d-ap", "us-east-1 d-us"}, pairs)
+	})
+
+	t.Run("detector の Features が空なら、保護プランと agent をそれぞれ「無い」と名指して errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdmGetDetector] = ok(`{"Status":"ENABLED","Features":[]}`)
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "（有効でない: CLOUD_TRAIL=無い・DNS_LOGS=無い・FLOW_LOGS=無い・S3_DATA_EVENTS=無い・EKS_AUDIT_LOGS=無い・"+
+			"EBS_MALWARE_PROTECTION=無い・RDS_LOGIN_EVENTS=無い・LAMBDA_NETWORK_LOGS=無い・AI_PROTECTION=無い・RUNTIME_MONITORING=無い）")
+		assert.Contains(t, out, "（有効でない: EKS_ADDON_MANAGEMENT=無い・EC2_AGENT_MANAGEMENT=無い・ECS_FARGATE_AGENT_MANAGEMENT=無い。観測: なし）")
+		assert.Contains(t, out, "✅ AWSServiceRoleForAmazonGuardDuty が在る")
+	})
+
+	t.Run("agent は RUNTIME_MONITORING の下だけで探し、ほかの保護プランの同じ名前で埋めない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		det := strings.Replace(gdmDetector("ENABLED", nil, map[string]string{"EC2_AGENT_MANAGEMENT": ""}), `"Features":[`,
+			`"Features":[{"Name":"EKS_RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Name":"EC2_AGENT_MANAGEMENT","Status":"ENABLED"}]},`, 1)
+		f.responses[gdmGetDetector] = ok(det)
+		out, err := runGuardDutyMember(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "ECS_FARGATE_AGENT_MANAGEMENT が ENABLED（有効でない: EC2_AGENT_MANAGEMENT=無い。")
 	})
 
 	t.Run("資格情報のアカウントの名前が違っても、ID が対応表の ENV なら読む", func(t *testing.T) {

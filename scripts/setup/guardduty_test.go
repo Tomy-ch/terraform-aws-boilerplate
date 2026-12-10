@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"path"
 	"strings"
 	"testing"
 
@@ -157,6 +158,35 @@ func Test_readGuardDutyDecl(t *testing.T) {
 
 			_, err := readGuardDutyDecl(testOptionsUC(withFile(gdFiles(), policiesFile, src)))
 			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	// PLAN-ORG-00 と同じく、foundational の欠け・保護プランの中の runtime_monitoring・重複・空の文字列を、ほかが正しくても拒む。
+	for name, tc := range map[string]struct{ src, msg string }{
+		"foundational だけが無い": {
+			strings.Replace(gdPoliciesTF, `["foundational", "s3_data_events"`, `["s3_data_events"`, 1),
+			"guardduty_features に foundational がありません",
+		},
+		"保護プランに runtime_monitoring": {
+			strings.Replace(gdPoliciesTF, `"ai_protection"]`, `"ai_protection", "runtime_monitoring"]`, 1),
+			"guardduty_features に runtime_monitoring が在ります",
+		},
+		"保護プランの重複":    {strings.Replace(gdPoliciesTF, `"ai_protection"]`, `"ai_protection", "foundational"]`, 1), "guardduty_features"},
+		"保護プランの空の文字列": {strings.Replace(gdPoliciesTF, `"ai_protection"]`, `"ai_protection", ""]`, 1), "guardduty_features"},
+		"agent の重複":   {strings.Replace(gdPoliciesTF, `"ecs_fargate_agent_management"]`, `"ecs_fargate_agent_management", "ec2_agent_management"]`, 1), "guardduty_runtime_agents"},
+	} {
+		t.Run(name+"なら、名指して errDeclShape で、checkGuardDuty も AWS を呼ばない", func(t *testing.T) {
+			t.Parallel()
+
+			files := withFile(gdFiles(), policiesFile, tc.src)
+			_, err := readGuardDutyDecl(testOptionsUC(files))
+			require.ErrorIs(t, err, errDeclShape)
+			assert.Contains(t, err.Error(), tc.msg)
+
+			f := gdWorld(t)
+			_, err = runCheckGuardDuty(t, f, files)
+			require.ErrorIs(t, err, errDeclShape)
+			assert.Empty(t, f.joined())
 		})
 	}
 }
@@ -454,6 +484,69 @@ func Test_checkGuardDuty(t *testing.T) {
 		}
 	})
 
+	t.Run("policies.tf が無いか HCL として読めなければ、AWS を呼ばずに errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		missing := gdFiles()
+		delete(missing, path.Join(testUsecase, policiesFile))
+
+		for name, files := range map[string]map[string]string{
+			"policies.tf が無い": missing,
+			"HCL が壊れている":      withFile(gdFiles(), policiesFile, "locals {\n  guardduty_features = [\n"),
+		} {
+			f := gdWorld(t)
+			_, err := runCheckGuardDuty(t, f, files)
+			require.ErrorIs(t, err, errHCL, name)
+			assert.Empty(t, f.joined(), name)
+		}
+	})
+
+	t.Run("付け先が正しい OU でも下にメンバーが無ければ、AWS を呼ばずに「確かめる対象が 0 件」の errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		_, err := runCheckGuardDuty(t, f, withFile(gdFiles(), policiesFile, strings.Replace(gdPoliciesTF, `guardduty-enablement = ["Sandbox"]`, `guardduty-enablement = ["Prod"]`, 1)))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "宣言の付け先 Prod の下に置くメンバーが無く、確かめる対象が 0 件です")
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("Root の GUARDDUTY_POLICY が PENDING_ENABLE なら、状態を名指して errNG で、policy の一覧を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[{"Type":"GUARDDUTY_POLICY","Status":"PENDING_ENABLE"}]}]}`)
+		out, err := runCheckGuardDuty(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ Root で GUARDDUTY_POLICY が ENABLED（今: PENDING_ENABLE）")
+		assert.NotContains(t, f.joined(), gdListPolicies)
+	})
+
+	t.Run("sandbox が SUSPENDED なら、範囲の不足と直下の行に出し、sandbox の実効の policy を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		f.responses["organizations list-accounts"] = ok(strings.Replace(icAccountsJSON, `"Name":"tabp-sandbox","State":"ACTIVE"`, `"Name":"tabp-sandbox","State":"SUSPENDED"`, 1))
+		out, err := runCheckGuardDuty(t, f, gdFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 sandbox、余分 なし）")
+		assert.Contains(t, out, "❌ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る（sandbox（ACTIVE のアカウントが無い））")
+		assert.NotContains(t, f.joined(), gdEffective("333333333333"))
+	})
+
+	t.Run("直下の行の list-parents の読み直しが拒まれれば errAWSFailed で、実効の policy を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		f.seq = map[string][]awsResult{"organizations list-parents --child-id 333333333333": {
+			ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`),
+			fail(t, "An error occurred (AccessDeniedException) when calling the ListParents operation: denied"),
+		}}
+		_, err := runCheckGuardDuty(t, f, gdFiles())
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, strings.Join(f.ops(), "\n"), "describe-effective-policy")
+	})
+
 	t.Run("資格情報が組織の管理アカウントでなければ errPrecondition で、policy を読まない", func(t *testing.T) {
 		t.Parallel()
 
@@ -476,18 +569,18 @@ func Test_checkGuardDuty(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
 	})
 
-	for name, resp := range map[string]string{
-		"policy が無い": `{"Policies":[]}`,
-		"同じ名前が2つ":    `{"Policies":[{"Id":"p-g","Name":"tabp-guardduty-enablement"},{"Id":"p-h","Name":"tabp-guardduty-enablement"}]}`,
+	for name, tc := range map[string]struct{ resp, count string }{
+		"policy が無い": {`{"Policies":[]}`, "0 件"},
+		"同じ名前が2つ":    {`{"Policies":[{"Id":"p-g","Name":"tabp-guardduty-enablement"},{"Id":"p-h","Name":"tabp-guardduty-enablement"}]}`, "2 件"},
 	} {
 		t.Run(name+"なら、件数を添えて errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
 			f := gdWorld(t)
-			f.responses[gdListPolicies] = ok(resp)
+			f.responses[gdListPolicies] = ok(tc.resp)
 			_, err := runCheckGuardDuty(t, f, gdFiles())
 			require.ErrorIs(t, err, errAWSResponse)
-			assert.Contains(t, err.Error(), "GUARDDUTY_POLICY の tabp-guardduty-enablement が")
+			assert.Contains(t, err.Error(), "GUARDDUTY_POLICY の tabp-guardduty-enablement が "+tc.count)
 		})
 	}
 
