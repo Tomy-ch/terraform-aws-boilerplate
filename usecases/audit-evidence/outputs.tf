@@ -32,3 +32,13 @@ output "config_batch_replication_role_arn" {
   description = "複製に失敗した Config の版を保管庫へ運ぶ S3 Batch Replication の job に渡す role の ARN。writers.config_source_accounts が空のときは null。"
   value       = one(module.config_landing[*].batch_replication_role_arn)
 }
+
+output "guardduty_bucket_name" {
+  description = "GuardDuty の finding の書き出しを受ける Bucket の名前（<project>-<env>-audit-gd-<account_id>-<region>-an）。GuardDuty の書き出し先の宛先に渡す。writers.guardduty を渡さないときは null。Bucket Policy・複製のルール・folder の後に決まる。"
+  value       = one(module.guardduty_landing[*].bucket_name)
+}
+
+output "guardduty_batch_replication_role_arn" {
+  description = "複製に失敗した GuardDuty の finding の版を保管庫へ運ぶ S3 Batch Replication の job に渡す role の ARN。writers.guardduty を渡さないときは null。"
+  value       = one(module.guardduty_landing[*].batch_replication_role_arn)
+}

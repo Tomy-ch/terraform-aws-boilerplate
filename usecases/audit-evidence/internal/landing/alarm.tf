@@ -6,14 +6,14 @@
 locals {
   replication_alarms = {
     failed = {
-      description = "Config の受けの Bucket から保管庫への複製に失敗した版があります。"
+      description = "${local.writer_label} の受けの Bucket から保管庫への複製に失敗した版があります。"
       metric      = "OperationsFailedReplication"
       statistic   = "Sum"
       threshold   = 1
       comparison  = "GreaterThanOrEqualToThreshold"
     }
     delayed = {
-      description = "Config の受けの Bucket から保管庫への複製が1時間を超えて滞っています。"
+      description = "${local.writer_label} の受けの Bucket から保管庫への複製が1時間を超えて滞っています。"
       metric      = "ReplicationLatency"
       statistic   = "Maximum"
       threshold   = 3600

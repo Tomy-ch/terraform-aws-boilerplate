@@ -13,9 +13,9 @@ Security Hub の S3.9 と CloudTrail.7（CIS v3.0.0 3.4）は、S3 宛てのサ�
 
 ## Decision
 
-1. 保管の Bucket と Config の受けの Bucket（audit-evidence/ADR-0106）のサーバーアクセスログを、`modules/vended-log-group` の同じ Log Group へ配送する。delivery source と delivery は、それぞれの Bucket と同じ internal module（`internal/archive-bucket`・`internal/config-landing`）に置く。
+1. 保管の Bucket と受けの Bucket（Config と GuardDuty。audit-evidence/ADR-0106）のサーバーアクセスログを、`modules/vended-log-group` の同じ Log Group へ配送する。delivery source と delivery は、それぞれの Bucket と同じ internal module（`internal/archive-bucket`・`internal/landing`）に置く。
 2. Log Group の保持日数は入力 `access_log_retention_days` で受け、Log Group は専用の鍵で暗号化する（audit-evidence/ADR-0201）。log-archive では Log Group に削除の保護を掛ける。
-3. S3 宛てのログを持たないことを公式推奨からの逸脱として記録する（repository-wide/ADR-0207 (default-value-policy) 決定11）。Checkov の CKV_AWS_18 と KICS の f861041c を `internal/archive-bucket/main.tf` と `internal/config-landing/main.tf` に限って、SonarCloud の S6258 を `sonar-project.properties` で `internal/archive-bucket/**` と `internal/config-landing/**` に限って抑止する。
+3. S3 宛てのログを持たないことを公式推奨からの逸脱として記録する（repository-wide/ADR-0207 (default-value-policy) 決定11）。Checkov の CKV_AWS_18 と KICS の f861041c を `internal/archive-bucket/main.tf` と `internal/landing/main.tf` に限って、SonarCloud の S6258 を `sonar-project.properties` で `internal/archive-bucket/**` と `internal/landing/**` に限って抑止する。
 
 ## 検討した代替案
 
@@ -45,7 +45,7 @@ Security Hub の S3.9 と CloudTrail.7 の判定を PASSED にすること。
 
 ## 保証範囲
 
-- 保証すること: 2つの delivery source がそれぞれ保管の Bucket と Config の受けの Bucket を指し、log type が `S3_SERVER_ACCESS_LOGS` であり、delivery が入力の宛先へ配送すること
+- 保証すること: delivery source がそれぞれ保管の Bucket と受けの Bucket（Config と GuardDuty）を指し、log type が `S3_SERVER_ACCESS_LOGS` であり、delivery が入力の宛先へ配送すること
 - 保証しないこと: ログが Log Group に届くこと（配送は best-effort で、届くまで数時間かかることがある）。log-archive の Log Group の削除の保護を、usecase のテストが確かめること（入れ子の module の属性をテストから参照できない）
 
 ## 検証方法

@@ -157,7 +157,7 @@ mock では検出できない故障モード:
 - 原因の候補（どれかは確定していない）
   - [security-tooling/ADR-0104](docs/adr/0104-guardduty-finding-export.md) の公式推奨からの逸脱2つ（書き出しの前に folder を作らないこと、設定する主体に `s3:GetBucketLocation`・`s3:PutObject` を与えないこと）
   - Object Lock の既定の保持を持つ保管庫への書き込み（Amazon S3 User Guide は、保持の掛かる upload に `Content-MD5` か checksum の header を求める。同じ保管庫への Config の確かめの書き込みは受け付けられない。audit-evidence/ADR-0106）
-- 呼ばない間も残すもの: 内部 module `internal/finding-export` とその Unit Test、人の入口 `make setup-security-tooling-export-check`（呼び出しが無い間は、アカウントと組織と共有の ID の一覧を読んだ後、宣言の読みで誤りとして止まり、GuardDuty は呼ばない）、security の CI の role の書き出し先の権限（`deployment-identity`）、保管庫の Bucket Policy と鍵の Key Policy の GuardDuty の文（log-archive の `writers.guardduty`）
+- 呼ばない間も残すもの: 内部 module `internal/finding-export` とその Unit Test、人の入口 `make setup-security-tooling-export-check`（呼び出しが無い間は、アカウントと組織と共有の ID の一覧を読んだ後、宣言の読みで誤りとして止まり、GuardDuty は呼ばない）、security の CI の role の書き出し先の権限（`deployment-identity`）、log-archive の GuardDuty の受けの Bucket と、その Bucket Policy と証跡の鍵の Key Policy の GuardDuty の文（`writers.guardduty`）
 - 戻す条件: 原因を確かめ、保管庫の Bucket Policy を弱めずに書ける宛先（Config と同じ受けの Bucket と複製の形。audit-evidence/ADR-0106）を log-archive へ当てた後に、宛先をそこへ向けて呼び出しを戻す。宛先を変えるので、ADR-0104 の改定を伴う
 
 ## 保証しないもの
