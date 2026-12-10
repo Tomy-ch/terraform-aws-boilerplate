@@ -1356,6 +1356,7 @@
           {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
           {"target": "module.audit_evidence.module.archive.aws_s3_bucket.this", "policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this"},
           {"target": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this", "policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this"},
+          {"target": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket.this", "policy": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket_policy.this"},
           {"target": "module.audit_evidence.module.archive_key.aws_kms_key.this", "policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this"},
           {"target": "module.audit_evidence.module.access_log_key.aws_kms_key.this", "policy": "module.audit_evidence.module.access_log_key.aws_kms_key_policy.this"}
         ]
@@ -1405,7 +1406,11 @@
       "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled",
       "landing_bucket": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this",
       "landing_bucket_policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this",
-      "replication_configuration": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_replication_configuration.this"
+      "replication_configuration": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_replication_configuration.this",
+      "guardduty_landing_bucket": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket.this",
+      "guardduty_landing_bucket_policy": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket_policy.this",
+      "guardduty_replication_configuration": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket_replication_configuration.this",
+      "guardduty_lifecycle_configuration": "module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket_lifecycle_configuration.this"
     },
     "security_tooling": {
       "trail": "module.security_tooling.module.organization_trail.aws_cloudtrail.this",

@@ -16,6 +16,13 @@ locals {
   bucket_arn      = "arn:${local.partition}:s3:::${local.bucket_name}"
   vault_arn       = "arn:${local.partition}:s3:::${var.vault_bucket_name}"
   config_accounts = sort(var.config_source_accounts)
+
+  # 書き手の種類（audit-evidence/ADR-0106 決定1）。Config のときに組む値は、種類を足す前と同じにする。
+  guardduty     = var.guardduty
+  writer_label  = local.guardduty == null ? "Config" : "GuardDuty"
+  detector_arns = local.guardduty == null ? [] : sort([for r, id in local.guardduty.detectors : "arn:${local.partition}:guardduty:${r}:${local.guardduty.account_id}:detector/${id}"])
+  # GuardDuty は書き出しの前に folder が在ることを求める（GuardDuty User Guide「Exporting generated findings to Amazon S3」）。
+  folder_keys = local.guardduty == null ? {} : { for r, _ in local.guardduty.detectors : r => "AWSLogs/${local.guardduty.account_id}/GuardDuty/${r}/" }
 }
 
 # 版管理は aws_s3_bucket_versioning.this が有効にする。このルールは非推奨の inline の versioning しか認めない。撤回: ルールが分離した resource を認めたとき。
@@ -39,6 +46,12 @@ resource "aws_s3_bucket" "this" {
     precondition {
       condition     = endswith(var.vault_bucket_name, "-${local.account}-${local.region}-an")
       error_message = "vault_bucket_name が、この module と同じアカウントとリージョンの account regional namespace の Bucket ではありません。"
+    }
+
+    # 2つの入力にまたがる検査は、variable の validation では下限の 1.7.0 で書けない。
+    precondition {
+      condition     = (length(var.config_source_accounts) > 0) != (var.guardduty != null)
+      error_message = "config_source_accounts（1件以上）と guardduty の、ちょうど一方を渡してください。"
     }
   }
 }
@@ -99,7 +112,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
     id     = "expire-after-replication"
     status = "Enabled"
 
-    filter {}
+    # folder は 0 byte なので、GuardDuty の受けの Bucket では失効させない（audit-evidence/ADR-0106 決定5）。
+    filter {
+      object_size_greater_than = local.guardduty == null ? null : 0
+    }
 
     expiration {
       days = 1
@@ -138,4 +154,15 @@ resource "aws_cloudwatch_log_delivery_source" "access_log" {
 resource "aws_cloudwatch_log_delivery" "access_log" {
   delivery_source_name     = aws_cloudwatch_log_delivery_source.access_log.name
   delivery_destination_arn = var.access_log_destination_arn
+}
+
+# 書くのは log-archive の CI の apply の role で、Bucket Policy と Key Policy がこの key に限って許す（audit-evidence/ADR-0106 決定9）。
+resource "aws_s3_object" "folder" {
+  for_each = local.folder_keys
+
+  bucket = aws_s3_bucket.this.id
+  key    = each.value
+
+  # 複製のルールの後に書かないと、folder が保管庫へ複製されない。
+  depends_on = [aws_s3_bucket_policy.this, aws_s3_bucket_server_side_encryption_configuration.this, aws_s3_bucket_replication_configuration.this]
 }

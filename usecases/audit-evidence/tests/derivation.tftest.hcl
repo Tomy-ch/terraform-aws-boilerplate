@@ -172,6 +172,33 @@ run "guardduty_key_policy_wiring" {
     }]
     error_message = "証跡の鍵の GuardDuty の文が、writers.guardduty のアカウントとリージョンごとの detector から組んだ ARN を要求元にしていません。"
   }
+
+  # GuardDuty の受けの Bucket の複製の role と folder を書く role（audit-evidence/ADR-0106 決定4・9）。
+  assert {
+    condition = { for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => [s.Principal.AWS, s.Condition] if contains(["RolesViaS3ReadWrite0", "RolesViaS3ReplicationRead0", "RolesViaS3ReplicationWrite0"], s.Sid) } == {
+      RolesViaS3ReadWrite0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"], {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/444444444444/GuardDuty/ap-northeast-1/",
+          "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/444444444444/GuardDuty/us-east-1/",
+        ] }
+      }]
+      RolesViaS3ReplicationRead0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"], {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/*"] }
+      }]
+      RolesViaS3ReplicationWrite0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"], {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/444444444444/GuardDuty/*"] }
+      }]
+    }
+    error_message = "証跡の鍵が、GuardDuty の受けの Bucket の複製の role に受けの Bucket の読みと保管庫の GuardDuty の prefix への書き込みを、folder を書く role に folder の key だけを許していません。"
+  }
+
+  assert {
+    condition     = length(module.guardduty_landing) == 1 && length(module.config_landing) == 0
+    error_message = "writers.guardduty を渡したときに、GuardDuty の受けの Bucket だけが置かれていません。"
+  }
 }
 
 run "guardduty_absent" {
@@ -258,5 +285,52 @@ run "describe_key_absent_without_outside_accounts" {
   assert {
     condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if startswith(s.Sid, "RolesViaS3Replication")]) == 0
     error_message = "受けの Bucket が無いのに、証跡の鍵が複製の role に暗号操作を許しています。"
+  }
+}
+
+# Config と GuardDuty を併せて渡したとき、証跡の鍵が2つの複製の role をどちらも名指す（audit-evidence/ADR-0106 決定4）。
+run "both_landings_key_policy_wiring" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222"]
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition = jsonencode({ for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => sort(s.Principal.AWS) if startswith(s.Sid, "RolesViaS3Replication") }) == jsonencode({
+      RolesViaS3ReplicationRead0  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+      RolesViaS3ReplicationRead1  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"]
+      RolesViaS3ReplicationWrite0 = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+      RolesViaS3ReplicationWrite1 = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"]
+    })
+    error_message = "Config と GuardDuty を併せて渡したとき、証跡の鍵が2つの複製の role の読みと書きを名指していません。"
+  }
+
+  assert {
+    condition = jsonencode({ for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if startswith(s.Sid, "RolesViaS3Replication") }) == jsonencode({
+      RolesViaS3ReplicationRead0  = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"]
+      RolesViaS3ReplicationRead1  = ["arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/*"]
+      RolesViaS3ReplicationWrite0 = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/*"]
+      RolesViaS3ReplicationWrite1 = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/444444444444/GuardDuty/*"]
+    })
+    error_message = "Config と GuardDuty を併せて渡したとき、2つの複製の role の鍵の文が、それぞれの受けの Bucket と保管庫の書き手の prefix を名指していません。"
+  }
+
+  assert {
+    condition     = length(module.config_landing) == 1 && length(module.guardduty_landing) == 1
+    error_message = "Config と GuardDuty を併せて渡したとき、2つの受けの Bucket が置かれていません。"
   }
 }

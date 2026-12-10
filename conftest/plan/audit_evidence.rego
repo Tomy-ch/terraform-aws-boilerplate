@@ -11,7 +11,10 @@ base_keys := ["bucket", "bucket_policy", "object_lock_configuration", "lifecycle
 # Config の配信元が無い instance は受けの Bucket と複製を置かない（audit-evidence/ADR-0106 決定1）。
 landing_keys := ["landing_bucket", "landing_bucket_policy", "replication_configuration"]
 
-declared_keys := array.concat(base_keys, landing_keys)
+# GuardDuty の書き手が無い instance は、GuardDuty の受けの Bucket と複製を置かない（audit-evidence/ADR-0106 決定1）。
+guardduty_landing_keys := ["guardduty_landing_bucket", "guardduty_landing_bucket_policy", "guardduty_replication_configuration", "guardduty_lifecycle_configuration"]
+
+declared_keys := array.concat(array.concat(base_keys, landing_keys), guardduty_landing_keys)
 
 address(key) := decl[key] if {
 	is_string(object.get(decl, key, null))
@@ -48,6 +51,19 @@ deny contains msg if {
 	address(key)
 	not after(key)
 	msg := sprintf("[PLAN-AUDIT-00] 宣言した %s が入力にありません（受けの Bucket のほかの構成物は在ります）", [address(key)])
+}
+
+guardduty_landing_present if {
+	some key in guardduty_landing_keys
+	after(key)
+}
+
+deny contains msg if {
+	guardduty_landing_present
+	some key in guardduty_landing_keys
+	address(key)
+	not after(key)
+	msg := sprintf("[PLAN-AUDIT-00] 宣言した %s が入力にありません（GuardDuty の受けの Bucket のほかの構成物は在ります）", [address(key)])
 }
 
 # 既定の保持が無いと、保持を指定しない書き手（CloudTrail・Config）の object は保護されない。
@@ -293,6 +309,72 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が暗号化を許すアカウント %v が一致しません", [address("landing_bucket_policy"), landing_config, address("key_policy"), key_config])
 }
 
+# GuardDuty の書き出しは GuardDuty の受けの Bucket が受け、同じリージョンの複製で保管庫へ運ぶ（audit-evidence/ADR-0106）。
+# 保管庫は GuardDuty の Allow を持たない。受けの Bucket が無いときは空の文書として読み、鍵が GuardDuty に開いたままの形を
+# 一致の検査で落とす。
+guardduty_policy := json.unmarshal(after("guardduty_landing_bucket_policy").policy) if {
+	is_string(object.get(after("guardduty_landing_bucket_policy"), "policy", null))
+	json.is_valid(after("guardduty_landing_bucket_policy").policy)
+}
+
+guardduty_body := guardduty_policy if guardduty_policy
+
+else := {"Statement": []}
+
+deny contains msg if {
+	after("guardduty_landing_bucket_policy")
+	not guardduty_policy
+	msg := sprintf("[PLAN-AUDIT-07] %s の policy が plan で決まらないか、JSON として読めません", [address("guardduty_landing_bucket_policy")])
+}
+
+deny contains msg if {
+	after("guardduty_landing_bucket")
+	object.get(after("guardduty_landing_bucket"), "object_lock_enabled", null) != false
+	msg := sprintf("[PLAN-AUDIT-07] %s が Object Lock を無効にしていません", [address("guardduty_landing_bucket")])
+}
+
+# 受けの Bucket の ARN は名前と保管庫の partition から組む（作成の plan では arn が決まらない）。
+guardduty_arn := sprintf("arn:%s:s3:::%s", [split(bucket_arn, ":")[1], after("guardduty_landing_bucket").bucket]) if {
+	bucket_arn
+	is_string(object.get(after("guardduty_landing_bucket"), "bucket", null))
+}
+
+guardduty_objects := sprintf("%s/*", [guardduty_arn])
+
+deny contains msg if {
+	guardduty_landing_present
+	bucket_arn
+	not guardduty_arn
+	msg := sprintf("[PLAN-AUDIT-07] %s の名前が plan で決まらないので、GuardDuty の受けの Bucket Policy を確かめられません", [address("guardduty_landing_bucket")])
+}
+
+deny contains msg if {
+	some s in statements
+	s.Effect == "Allow"
+	"guardduty.amazonaws.com" in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+	msg := sprintf("[PLAN-AUDIT-07] %s の Allow %v が GuardDuty に許しています。GuardDuty は GuardDuty の受けの Bucket へ書き出します", [address("bucket_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	some s in lib.statements(guardduty_body)
+	s.Effect == "Allow"
+	not service_only(s)
+	msg := sprintf("[PLAN-AUDIT-07] %s の Allow %v が、サービス principal だけを名指していません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	some s in lib.statements(guardduty_body)
+	s.Effect == "Allow"
+	not source_limited(s)
+	msg := sprintf("[PLAN-AUDIT-07] %s の Allow %v が、aws:SourceArn か aws:SourceAccount で要求元を wildcard と policy 変数の無い値に限っていません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	guardduty_policy
+	count(guardduty_sources(guardduty_body, "s3:putobject")) == 0
+	msg := sprintf("[PLAN-AUDIT-07] %s が、GuardDuty に書き込みを許していません", [address("guardduty_landing_bucket_policy")])
+}
+
 # GuardDuty は Bucket の位置の読み取り・書き込み・鍵の生成の3つが揃って書き出せるので、detector を Action ごとに比べる。
 guardduty_allows(body) := [s |
 	some s in lib.statements(body)
@@ -308,28 +390,27 @@ guardduty_sources(body, action) := {v |
 }
 
 deny contains msg if {
-	bucket_policy
 	key_policy
-	bucket_write := guardduty_sources(bucket_policy, "s3:putobject")
+	bucket_write := guardduty_sources(guardduty_body, "s3:putobject")
 	key_write := guardduty_sources(key_policy, "kms:generatedatakey")
 	bucket_write != key_write
-	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す GuardDuty の detector %v と、%s が暗号化を許す detector %v が一致しません", [address("bucket_policy"), bucket_write, address("key_policy"), key_write])
+	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す GuardDuty の detector %v と、%s が暗号化を許す detector %v が一致しません", [address("guardduty_landing_bucket_policy"), bucket_write, address("key_policy"), key_write])
 }
 
 deny contains msg if {
-	bucket_policy
-	location := guardduty_sources(bucket_policy, "s3:getbucketlocation")
-	write := guardduty_sources(bucket_policy, "s3:putobject")
+	guardduty_policy
+	location := guardduty_sources(guardduty_policy, "s3:getbucketlocation")
+	write := guardduty_sources(guardduty_policy, "s3:putobject")
 	location != write
-	msg := sprintf("[PLAN-AUDIT-05] %s が Bucket の位置の読み取りを許す GuardDuty の detector %v と、書き込みを許す detector %v が一致しません", [address("bucket_policy"), location, write])
+	msg := sprintf("[PLAN-AUDIT-05] %s が Bucket の位置の読み取りを許す GuardDuty の detector %v と、書き込みを許す detector %v が一致しません", [address("guardduty_landing_bucket_policy"), location, write])
 }
 
 # wildcard や余分な Action の Allow は、Action ごとの比較から漏れる。
-guardduty_actions := {"bucket_policy": [{"s3:getbucketlocation"}, {"s3:putobject"}], "key_policy": [{"kms:generatedatakey"}]}
+guardduty_actions := {"guardduty_landing_bucket_policy": [{"s3:getbucketlocation"}, {"s3:putobject"}], "key_policy": [{"kms:generatedatakey"}]}
 
 deny contains msg if {
-	some key in ["bucket_policy", "key_policy"]
-	body := {"bucket_policy": bucket_policy, "key_policy": key_policy}[key]
+	some key in ["guardduty_landing_bucket_policy", "key_policy"]
+	body := {"guardduty_landing_bucket_policy": guardduty_body, "key_policy": key_policy}[key]
 	some s in guardduty_allows(body)
 	raw := lib.as_array(object.get(s, "Action", []))
 	actions := {lower(a) | some a in raw; is_string(a)}
@@ -343,21 +424,20 @@ guardduty_action_ok(raw, actions, allowed) if {
 }
 
 deny contains msg if {
-	some key in ["bucket_policy", "key_policy"]
-	body := {"bucket_policy": bucket_policy, "key_policy": key_policy}[key]
+	some key in ["guardduty_landing_bucket_policy", "key_policy"]
+	body := {"guardduty_landing_bucket_policy": guardduty_body, "key_policy": key_policy}[key]
 	some s in guardduty_allows(body)
 	count(lib.limiting_values(s, "aws:sourcearn")) == 0
 	msg := sprintf("[PLAN-AUDIT-05] %s の GuardDuty の Allow %v が、aws:SourceArn で detector を名指していません", [address(key), object.get(s, "Sid", "")])
 }
 
-# 保管庫の鍵の SSE-KMS でない GuardDuty の書き込みを拒む2文（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例）。
-# 書き込みを許すときだけ要る。
+# 証跡の鍵の SSE-KMS でない GuardDuty の書き込みを拒む2文（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例）。
 expected_guardduty_denies := {
 	"DenyGuardDutyUnencryptedObjectUploads": {"s3:x-amz-server-side-encryption": "aws:kms"},
 	"DenyGuardDutyIncorrectEncryptionHeader": "key",
 }
 
-# 鍵は、宣言の Key Policy が付く鍵（key_id）で、Bucket と同じ partition・アカウント・リージョン（Bucket の名前の account
+# 鍵は、宣言の Key Policy が付く鍵（key_id）で、保管庫と同じ partition・アカウント・リージョン（保管庫の名前の account
 # regional namespace の接尾辞）のものであること。
 guardduty_deny_condition(want, cond) if {
 	is_string(want)
@@ -380,7 +460,7 @@ guardduty_deny_condition(want, cond) if {
 }
 
 matches_guardduty_deny(sid) if {
-	some s in statements
+	some s in lib.statements(guardduty_body)
 	s.Sid == sid
 	s.Effect == "Deny"
 	s.Principal == {"Service": "guardduty.amazonaws.com"}
@@ -388,17 +468,193 @@ matches_guardduty_deny(sid) if {
 	not s.NotAction
 	not s.NotResource
 	as_set(s.Action) == {"s3:PutObject"}
-	as_set(s.Resource) == {objects}
+	as_set(s.Resource) == {guardduty_objects}
 	guardduty_deny_condition(expected_guardduty_denies[sid], object.get(s, "Condition", {}))
 }
 
 deny contains msg if {
-	bucket_policy
-	bucket_arn
-	count(guardduty_sources(bucket_policy, "s3:putobject")) > 0
+	guardduty_policy
+	guardduty_arn
+	count(guardduty_sources(guardduty_policy, "s3:putobject")) > 0
 	some sid, _ in expected_guardduty_denies
 	not matches_guardduty_deny(sid)
-	msg := sprintf("[PLAN-AUDIT-03] %s の Deny %s が、Principal guardduty.amazonaws.com と期待の Action・Resource・Condition を持ちません", [address("bucket_policy"), sid])
+	msg := sprintf("[PLAN-AUDIT-03] %s の Deny %s が、Principal guardduty.amazonaws.com と期待の Action・Resource・Condition を持ちません", [address("guardduty_landing_bucket_policy"), sid])
+}
+
+# folder を書く role の例外（audit-evidence/ADR-0106 決定6・9）。例外は、サービスでない主体の書き込みの Deny から1つの role を
+# 外す形と、その role の書き込みを folder の key に限る Deny の対だけで、role は受けの Bucket のアカウントの CI の apply の role。
+# GuardDuty の Allow の条件は、StringEquals の aws:SourceAccount と aws:SourceArn の2つだけで、aws:SourceArn は detector の
+# ARN であること（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例の形）。演算子を分けると、要求元の値が
+# どの条件を満たすかを集合の比較で読めない。
+guardduty_allow_condition_ok(s) if {
+	object.keys(object.get(s, "Condition", {})) == {"StringEquals"}
+	object.keys(s.Condition.StringEquals) == {"aws:SourceAccount", "aws:SourceArn"}
+	every d in lib.as_array(s.Condition.StringEquals["aws:SourceArn"]) {
+		is_string(d)
+		regex.match(`^arn:aws[a-z-]*:guardduty:[a-z0-9-]+:[0-9]{12}:detector/[A-Za-z0-9]{1,300}$`, d)
+	}
+}
+
+deny contains msg if {
+	some s in guardduty_allows(guardduty_body)
+	not guardduty_allow_condition_ok(s)
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の条件が、StringEquals の aws:SourceAccount と detector の ARN の aws:SourceArn の2つだけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+}
+
+# GuardDuty の Allow の要求元のアカウントは、その文が名指す detector の ARN のアカウントと同じであること（違えば、
+# GuardDuty の要求は2つの条件を同時に満たせない）。
+deny contains msg if {
+	some s in guardduty_allows(guardduty_body)
+	accounts := {v | some v in lib.limiting_values(s, "aws:sourceaccount")}
+	detector_accounts := {split(d, ":")[4] | some d in lib.limiting_values(s, "aws:sourcearn")}
+	count(detector_accounts) > 0
+	accounts != detector_accounts
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の aws:SourceAccount %v が、aws:SourceArn の detector のアカウント %v と一致しません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", ""), accounts, detector_accounts])
+}
+
+# folder は書き込みを許す detector の ARN のアカウントとリージョンの組から組む（Allow の要求元のアカウントとリージョンを
+# 別々に集めて掛け合わせると、detector の無いアカウントの folder を通してしまう）。
+expected_folders := {sprintf("%s/AWSLogs/%s/GuardDuty/%s/", [guardduty_arn, split(d, ":")[4], split(d, ":")[3]]) | some d in guardduty_sources(guardduty_body, "s3:putobject")}
+
+# 受けの Bucket の名前（<project>-<env>-audit-gd-<account>-<region>-an）の前半から、log-archive の CI の apply の role
+# （<project>-<env>-ci-apply。deployment-identity の公開契約）を組む。
+expected_folder_writer := sprintf("arn:%s:iam::%s:role/%s-ci-apply", [split(guardduty_arn, ":")[1], m[2], m[1]]) if {
+	m := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:s3:::(.+)-audit-gd-([0-9]{12})-[a-z0-9-]+-an$`, guardduty_arn, 1)[0]
+}
+
+folder_writer := w if {
+	ws := {w |
+		some s in lib.statements(guardduty_body)
+		s.Sid == "DenyFolderWriterOutsideFolders"
+		w := s.Condition.ArnEquals["aws:PrincipalArn"]
+	}
+	count(ws) == 1
+	some w in ws
+	w == expected_folder_writer
+}
+
+folder_denies_match if {
+	writer := folder_writer
+	some a in lib.statements(guardduty_body)
+	a.Sid == "DenyObjectWriteByNonService"
+	a.Effect == "Deny"
+	a.Principal == "*"
+	not a.NotPrincipal
+	not a.NotAction
+	not a.NotResource
+	as_set(a.Action) == {"s3:PutObject"}
+	as_set(a.Resource) == {guardduty_objects}
+	a.Condition == {"Bool": {"aws:PrincipalIsAWSService": "false"}, "ArnNotEquals": {"aws:PrincipalArn": writer}}
+	some b in lib.statements(guardduty_body)
+	b.Sid == "DenyFolderWriterOutsideFolders"
+	b.Effect == "Deny"
+	b.Principal == "*"
+	not b.NotPrincipal
+	not b.NotAction
+	not b.Resource
+	as_set(b.Action) == {"s3:PutObject"}
+	as_set(b.NotResource) == expected_folders
+	b.Condition == {"ArnEquals": {"aws:PrincipalArn": writer}}
+}
+
+# 受けの Bucket の Deny のうち、例外を持たない2文（audit-evidence/ADR-0106 決定6）。サービスでない主体の書き込みの Deny は、
+# folder の例外の対で見る。
+expected_guardduty_landing_denies := {
+	"DenyInsecureTransport": {"actions": {"s3:*"}, "resources": {guardduty_arn, guardduty_objects}, "condition": {"Bool": {"aws:SecureTransport": "false"}}},
+	"DenyObjectDeletion": {"actions": {"s3:DeleteObject", "s3:DeleteObjectVersion"}, "resources": {guardduty_objects}, "condition": {}},
+}
+
+matches_guardduty_landing_deny(sid) if {
+	e := expected_guardduty_landing_denies[sid]
+	some s in lib.statements(guardduty_body)
+	s.Sid == sid
+	s.Effect == "Deny"
+	s.Principal == "*"
+	not s.NotPrincipal
+	not s.NotAction
+	not s.NotResource
+	as_set(s.Action) == e.actions
+	as_set(s.Resource) == e.resources
+	object.get(s, "Condition", {}) == e.condition
+}
+
+deny contains msg if {
+	guardduty_policy
+	guardduty_arn
+	some sid, _ in expected_guardduty_landing_denies
+	not matches_guardduty_landing_deny(sid)
+	msg := sprintf("[PLAN-AUDIT-07] %s の Deny %s が、Principal \"*\" と期待の Action・Resource・Condition を持ちません", [address("guardduty_landing_bucket_policy"), sid])
+}
+
+deny contains msg if {
+	guardduty_policy
+	guardduty_arn
+	not folder_denies_match
+	msg := sprintf("[PLAN-AUDIT-07] %s が、サービスでない主体の書き込みの Deny から、受けの Bucket のアカウントの CI の apply の role だけを外し、その role の書き込みを folder %v に限る Deny の対を持ちません", [address("guardduty_landing_bucket_policy"), expected_folders])
+}
+
+deny contains msg if {
+	some s in lib.statements(guardduty_body)
+	s.Effect == "Deny"
+	not s.Sid in {"DenyObjectWriteByNonService", "DenyFolderWriterOutsideFolders"}
+	some _, kv in object.get(s, "Condition", {})
+	some k, _ in kv
+	lower(k) in {"aws:principalarn", "aws:userid", "aws:principalaccount", "aws:principalorgid"}
+	msg := sprintf("[PLAN-AUDIT-07] %s の Deny %v が、主体による例外（%s）を持ちます", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", ""), k])
+}
+
+# folder は 0 byte なので、失効は 0 byte を超える object に限る（audit-evidence/ADR-0106 決定5・9）。mock の plan は設定しない
+# filter の大きさにも 0 を入れるので、この規則が意味を持つのは実際の provider の plan である。
+guardduty_expiration_keeps_folders(rule) if {
+	filters := object.get(rule, "filter", [])
+	count(filters) == 1
+	filters[0].object_size_greater_than == 0
+}
+
+guardduty_expiration_keeps_folders(rule) if {
+	filters := object.get(rule, "filter", [])
+	count(filters) == 1
+	object.get(filters[0], "object_size_greater_than", null) == null
+	and_terms := object.get(filters[0], "and", [])
+	count(and_terms) == 1
+	and_terms[0].object_size_greater_than == 0
+}
+
+guardduty_expiration_rules := [rule |
+	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
+	rule.status == "Enabled"
+	some e in object.get(rule, "expiration", [])
+	expires_current(e)
+]
+
+# 日数か日付で現行の版を失効させる（期限切れの delete marker だけを消す規則は当たらない）。
+expires_current(e) if {
+	is_number(object.get(e, "days", null))
+	e.days > 0
+}
+
+expires_current(e) if {
+	is_string(object.get(e, "date", null))
+	e.date != ""
+}
+
+deny contains msg if {
+	after("guardduty_lifecycle_configuration")
+	count(guardduty_expiration_rules) == 0
+	msg := sprintf("[PLAN-AUDIT-07] %s が、日数か日付で失効させる有効な規則を持ちません", [address("guardduty_lifecycle_configuration")])
+}
+
+deny contains msg if {
+	some rule in guardduty_expiration_rules
+	not guardduty_expiration_keeps_folders(rule)
+	msg := sprintf("[PLAN-AUDIT-07] %s の規則 %v の失効が、0 byte を超える object に限られていません（folder が失効します）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
+}
+
+deny contains msg if {
+	after("guardduty_replication_configuration")
+	bucket_arn
+	not one_rule(object.get(after("guardduty_replication_configuration"), "rule", []))
+	msg := sprintf("[PLAN-AUDIT-07] %s が、AWSLogs/ の SSE-KMS の object を保管庫 %s へ運び、delete marker を運ばず、metrics を有効にして RTC を使わない1つのルールではありません", [address("guardduty_replication_configuration"), bucket_arn])
 }
 
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
@@ -485,11 +741,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-06] %s が、Config に書き込みを許していません", [address("landing_bucket_policy")])
 }
 
-expected_replication_notresources := {sprintf("%s/AWSLogs/%s/Config/*", [bucket_arn, a]) | some a in landing_config}
+expected_replication_notresources := {sprintf("%s/AWSLogs/%s/Config/*", [bucket_arn, a]) | some a in landing_config} | {sprintf("%s/AWSLogs/%s/GuardDuty/*", [bucket_arn, split(d, ":")[4]]) | some d in guardduty_sources(guardduty_body, "s3:putobject")}
+
+some_landing_present if landing_present
+
+some_landing_present if guardduty_landing_present
 
 replication_deny_matches if {
 	some s in statements
-	s.Sid == "DenyReplicationOutsideConfig"
+	s.Sid == "DenyReplicationOutsideLandings"
 	s.Effect == "Deny"
 	s.Principal == "*"
 	not s.NotPrincipal
@@ -503,9 +763,9 @@ replication_deny_matches if {
 deny contains msg if {
 	bucket_policy
 	bucket_arn
-	landing_policy
+	some_landing_present
 	not replication_deny_matches
-	msg := sprintf("[PLAN-AUDIT-06] %s の Deny DenyReplicationOutsideConfig が、Principal \"*\" で s3:ReplicateDelete・s3:ReplicateObject・s3:ReplicateTags を、受けの Bucket が Config に許すアカウントの prefix %v の外で拒んでいません", [address("bucket_policy"), expected_replication_notresources])
+	msg := sprintf("[PLAN-AUDIT-06] %s の Deny DenyReplicationOutsideLandings が、Principal \"*\" で s3:ReplicateDelete・s3:ReplicateObject・s3:ReplicateTags を、受けの Bucket が Config と GuardDuty に許すアカウントの prefix %v の外で拒んでいません", [address("bucket_policy"), expected_replication_notresources])
 }
 
 replication_rules := object.get(after("replication_configuration"), "rule", [])
@@ -526,19 +786,19 @@ replication_rule_matches(r) if {
 deny contains msg if {
 	after("replication_configuration")
 	bucket_arn
-	not one_replication_rule
+	not one_rule(replication_rules)
 	msg := sprintf("[PLAN-AUDIT-06] %s が、AWSLogs/ の SSE-KMS の object を保管庫 %s へ運び、delete marker を運ばず、metrics を有効にして RTC を使わない1つのルールではありません", [address("replication_configuration"), bucket_arn])
 }
 
-one_replication_rule if {
-	count(replication_rules) == 1
-	some r in replication_rules
+one_rule(rules) if {
+	count(rules) == 1
+	some r in rules
 	replication_rule_matches(r)
 }
 
 replication_deny_all if {
 	some s in statements
-	s.Sid == "DenyReplicationOutsideConfig"
+	s.Sid == "DenyReplicationOutsideLandings"
 	s.Effect == "Deny"
 	s.Principal == "*"
 	not s.NotPrincipal
@@ -552,7 +812,7 @@ replication_deny_all if {
 deny contains msg if {
 	bucket_policy
 	bucket_arn
-	not landing_present
+	not some_landing_present
 	not replication_deny_all
-	msg := sprintf("[PLAN-AUDIT-06] %s の Deny DenyReplicationOutsideConfig が、受けの Bucket が無いのに、Principal \"*\" で s3:ReplicateDelete・s3:ReplicateObject・s3:ReplicateTags をすべての object について拒んでいません", [address("bucket_policy")])
+	msg := sprintf("[PLAN-AUDIT-06] %s の Deny DenyReplicationOutsideLandings が、受けの Bucket が無いのに、Principal \"*\" で s3:ReplicateDelete・s3:ReplicateObject・s3:ReplicateTags をすべての object について拒んでいません", [address("bucket_policy")])
 }

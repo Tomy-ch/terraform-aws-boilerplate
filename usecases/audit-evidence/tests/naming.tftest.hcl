@@ -103,8 +103,8 @@ run "sandbox_names" {
   }
 }
 
-# 長すぎる名前は internal/archive-bucket と internal/config-landing の precondition が落とす（各 module の tests）。
-# 受けの Bucket の名前は保管庫より `-cfg` の4字長い。
+# 長すぎる名前は internal/archive-bucket と internal/landing の precondition が落とす（各 module の tests）。
+# 受けの Bucket の名前は保管庫より `-cfg` の4字、`-gd` の3字長い。
 run "accepts_longest_project_without_config" {
   command = plan
 
@@ -127,5 +127,26 @@ run "accepts_longest_project_with_config" {
 
   variables {
     project = "tabpabcdef"
+  }
+}
+
+run "accepts_longest_project_with_guardduty" {
+  command = plan
+
+  variables {
+    project = "tabpabcdefg"
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "ap-northeast-1" = "aaaa" }
+      }
+    }
   }
 }
