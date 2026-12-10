@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -151,7 +152,8 @@ func readAutoEnable(c *client, region string) (string, error) {
 
 // showInspectorMemberStatus は、メンバーの側の観測: 資格情報が ACTIVE の <project>-<env> のアカウントのものであることを
 // 確かめてから、Inspector の service-linked role の有無と、宣言のリージョンのそれぞれの registry のスキャンの設定の種類と
-// 規則の数を、判定せずに出す。リージョンの宣言が空なら errDeclShape、読み取りに失敗すればその場で止まる。
+// 規則（頻度と filter）を、判定せずに出す。リージョンの宣言が空なら errDeclShape、読み取りに失敗するか、規則の頻度か
+// filter の値か種類が欠けていれば、その場で止まる。
 func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 	shape, err := readInspectorShape(o)
 	if err != nil {
@@ -202,8 +204,8 @@ func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 	for _, region := range regions {
 		var resp struct {
 			ScanningConfiguration *struct {
-				ScanType string     `json:"scanType"`
-				Rules    []struct{} `json:"rules"`
+				ScanType string         `json:"scanType"`
+				Rules    []scanningRule `json:"rules"`
 			} `json:"scanningConfiguration"`
 		}
 
@@ -215,8 +217,59 @@ func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 			return xerrors.Wrap(errAWSResponse, "ecr get-registry-scanning-configuration（"+region+"）: scanType がありません")
 		}
 
-		fmt.Fprintf(w, "registry のスキャンの設定: %s: %s、規則 %d\n", region, resp.ScanningConfiguration.ScanType, len(resp.ScanningConfiguration.Rules))
+		lines := make([]string, 0, len(resp.ScanningConfiguration.Rules))
+
+		for i, rule := range resp.ScanningConfiguration.Rules {
+			line, err := rule.describe()
+			if err != nil {
+				return xerrors.Wrap(err, "ecr get-registry-scanning-configuration（"+region+"）の規則 "+strconv.Itoa(i+1))
+			}
+
+			lines = append(lines, fmt.Sprintf("  規則 %d: %s\n", i+1, line))
+		}
+
+		fmt.Fprintf(w, "registry のスキャンの設定: %s: %s、規則 %d\n", region, resp.ScanningConfiguration.ScanType, len(lines))
+
+		for _, l := range lines {
+			fmt.Fprint(w, l)
+		}
 	}
 
 	return nil
+}
+
+type scanningRule struct {
+	ScanFrequency     string `json:"scanFrequency"`
+	RepositoryFilters []struct {
+		Filter     string `json:"filter"`
+		FilterType string `json:"filterType"`
+	} `json:"repositoryFilters"`
+}
+
+// describe は、規則を「頻度 <頻度>、filter <値> (<種類>)、…」の1行にする。filter の欄が空の配列なら「filter なし」。頻度が
+// 空か、filter の欄が無いか null か、filter の値か種類が空なら errAWSResponse（読めなかったことを「filter なし」と区別する）。
+func (r scanningRule) describe() (string, error) {
+	if r.ScanFrequency == "" {
+		return "", xerrors.Wrap(errAWSResponse, "scanFrequency がありません")
+	}
+
+	if r.RepositoryFilters == nil {
+		return "", xerrors.Wrap(errAWSResponse, "repositoryFilters がありません")
+	}
+
+	filters := make([]string, 0, len(r.RepositoryFilters))
+
+	for _, f := range r.RepositoryFilters {
+		if f.Filter == "" || f.FilterType == "" {
+			return "", xerrors.Wrap(errAWSResponse, "repositoryFilters の filter か filterType がありません")
+		}
+
+		filters = append(filters, f.Filter+" ("+f.FilterType+")")
+	}
+
+	if len(filters) == 0 {
+		return "頻度 " + r.ScanFrequency + "、filter なし", nil
+	}
+
+	return "頻度 " + r.ScanFrequency + "、filter " + strings.Join(filters, "、"), nil
 }
