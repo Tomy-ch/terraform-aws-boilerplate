@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,48 @@ func Test_run(t *testing.T) {
 			assert.NotZero(t, code)
 			assert.Equal(t, []call{listCall, projectCall, beforeCall, verdictCall}, h.launched())
 			assert.Contains(t, h.out.String(), "❌ 作る前の確かめ（before）が通らないので、apply から後の段を起動しません")
+		})
+	}
+
+	// 2段の作る前の段は、どちらが通らなくても、apply から後を起動しない。
+	twoPreDecl := strings.Replace(preDecl, `"pre_probes":["before"]`, `"pre_probes":["before","check"]`, 1)
+	twoPreSteps := strings.Replace(preSteps, `{"steps":[`, `{"steps":[{"name":"check","when":"pre","flags":["region"]},`, 1)
+	checkCall := call{probeB, slices.Concat([]string{"check"}, common, []string{"-region", region})}
+
+	for name, setup := range map[string]func(h *harness){
+		"1 で終わる": func(h *harness) { h.stepCode["check"] = 1 },
+		"2 で終わる": func(h *harness) { h.stepCode["check"] = 2 },
+		"起動できない": func(h *harness) { h.stepErr["check"] = true },
+	} {
+		t.Run("作る前の2段目が"+name+"なら、1段目が通っても apply から後を起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(twoPreDecl, twoPreSteps)
+			setup(h)
+			h.stepCode["verdict"] = 1
+
+			assert.NotZero(t, h.run(validArgs))
+			assert.Equal(t, []call{listCall, projectCall, beforeCall, checkCall, verdictCall}, h.launched())
+			assert.Contains(t, h.out.String(), "❌ 作る前の確かめ（check）が通らないので、apply から後の段を起動しません")
+		})
+	}
+
+	// 止まった後の終了コード: 子が起動して 0 でなく終われば verdict の値、起動できなければ 2。
+	for name, c := range map[string]struct {
+		setup func(h *harness)
+		want  int
+	}{
+		"作る前の段が 2 で終わり、verdict が 1": {func(h *harness) { h.stepCode["before"] = 2 }, 1},
+		"作る前の段を起動できず、verdict が 1":   {func(h *harness) { h.stepErr["before"] = true }, 2},
+	} {
+		t.Run(name+"なら、終了コードは "+strconv.Itoa(c.want), func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, preSteps)
+			c.setup(h)
+			h.stepCode["verdict"] = 1
+
+			assert.Equal(t, c.want, h.run(validArgs))
 		})
 	}
 

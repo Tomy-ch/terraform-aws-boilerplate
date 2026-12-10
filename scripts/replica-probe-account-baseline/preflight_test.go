@@ -74,6 +74,54 @@ func Test_preflight(t *testing.T) {
 		})
 	}
 
+	t.Run("複数の残りをすべて報告し、region の行だけに region と数を添える", func(t *testing.T) {
+		t.Parallel()
+
+		responses := preflightResponses()
+		responses[channelsCall(home)] = replicatest.Result{Out: channelOK}
+		responses[retentionCall(other)] = replicatest.Result{Out: retention}
+		responses[slrCall] = replicatest.Result{Out: slrTagged}
+
+		h := newHarness(t, responses)
+		s, out := newStage(t, h)
+
+		require.NoError(t, preflight(s))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		assert.Equal(t, preflightCalls(), h.aws.Calls)
+
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		ng := map[string]string{}
+
+		for i, l := range lines {
+			if strings.HasPrefix(l, "❌") {
+				next := ""
+				if i+1 < len(lines) && !strings.HasPrefix(lines[i+1], "✅") && !strings.HasPrefix(lines[i+1], "❌") {
+					next = lines[i+1]
+				}
+
+				ng[l] = next
+			}
+		}
+
+		require.Len(t, ng, 3, out.String())
+
+		for l, diag := range ng {
+			switch {
+			case strings.Contains(l, "delivery channel"):
+				assert.Contains(t, diag, "region="+home)
+				assert.Contains(t, diag, "count=1")
+			case strings.Contains(l, "retention"):
+				assert.Contains(t, diag, "region="+other)
+				assert.Contains(t, diag, "count=1")
+			default:
+				assert.Equal(t, "❌ Config の service-linked role が在る（前の run の残りか、tag の無い role）", l)
+				assert.Empty(t, diag, "role の行は region を持たない")
+			}
+		}
+
+		assertPublic(t, out.String())
+	})
+
 	t.Run("サービスが作った recorder だけなら合格", func(t *testing.T) {
 		t.Parallel()
 

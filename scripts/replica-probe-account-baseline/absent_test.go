@@ -72,6 +72,21 @@ func Test_checkAbsent(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
+	t.Run("サービスの recorder に挟まれた利用者の recorder を、1件として数える", func(t *testing.T) {
+		t.Parallel()
+
+		mixed := `{"ConfigurationRecorderSummaries":[{"name":"AWSConfigurationRecorderForA","servicePrincipal":"a.amazonaws.com"},` +
+			`{"name":"` + name + `"},{"name":"AWSConfigurationRecorderForB","servicePrincipal":"b.amazonaws.com"}]}`
+
+		h := newHarness(t, map[string]replicatest.Result{recordersCall(home): {Out: mixed}})
+		s, out := newStage(t, h)
+
+		require.NoError(t, checkAbsent(s, home, recordersBefore))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		assert.Contains(t, out.String(), "count=1")
+		assertPublic(t, out.String())
+	})
+
 	for name, body := range map[string]string{
 		"一覧の要素が object でない":        `{"ConfigurationRecorderSummaries":["x"]}`,
 		"servicePrincipal が文字列でない": `{"ConfigurationRecorderSummaries":[{"name":"x","servicePrincipal":1}]}`,

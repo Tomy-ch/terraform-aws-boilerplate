@@ -52,6 +52,38 @@ func Test_listSteps(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("登録の区分（前・欄なし・後）を JSON に出し、ParseSteps が同じ区分に読み戻す", func(t *testing.T) {
+		t.Parallel()
+
+		phased := map[string]replica.Step{
+			"before": {When: replica.WhenPre, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: ok},
+			"e2e":    {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: ok},
+			"after":  {When: replica.WhenPost, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: ok},
+		}
+
+		var out bytes.Buffer
+
+		require.Equal(t, 0, replica.Main(tool, phased, []string{replica.ListCommand}, replica.Env{Stdout: &out}))
+		assert.JSONEq(t, `{"steps":[`+
+			`{"name":"after","when":"post","flags":["region"]},`+
+			`{"name":"before","when":"pre","flags":["region"]},`+
+			`{"name":"e2e","flags":["region"]}]}`, out.String())
+
+		got, err := replica.ParseSteps(out.Bytes())
+		require.NoError(t, err)
+		assert.Equal(t, []string{replica.WhenPost, replica.WhenPre, replica.WhenProbe}, []string{got[0].When, got[1].When, got[2].When})
+	})
+
+	t.Run("区分が形の外の登録は、何も出さずに 2", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		bad := map[string]replica.Step{"e2e": {When: "before", Flags: []string{"region"}, Tool: replica.ToolAWS, Run: ok}}
+		assert.Equal(t, 2, replica.Main(tool, bad, []string{replica.ListCommand}, replica.Env{Stdout: &out}))
+		assert.NotContains(t, out.String(), `"steps"`)
+	})
+
 	t.Run("引数が続けば、何も出さずに 2", func(t *testing.T) {
 		t.Parallel()
 
@@ -106,6 +138,8 @@ func TestParseSteps(t *testing.T) {
 		"steps の鍵が2つ":                    `{"steps":[{"name":"x","flags":[]}],"steps":[{"name":"e2e","flags":[]}]}`,
 		"名前の重なり":                         `{"steps":[{"name":"e2e","flags":[]},{"name":"e2e","flags":["region"]}]}`,
 		"名前が形の外":                         `{"steps":[{"name":"E2E","flags":[]}]}`,
+		"区分が形の外":                         `{"steps":[{"name":"e2e","when":"before","flags":[]}]}`,
+		"区分が文字列でない":                      `{"steps":[{"name":"e2e","when":1,"flags":[]}]}`,
 		"名前が driver の段":                  `{"steps":[{"name":"residue","flags":[]}]}`,
 		"名前が段の登録を出す目的":                   `{"steps":[{"name":"steps","flags":[]}]}`,
 		"知らない flag":                      `{"steps":[{"name":"e2e","flags":["zone"]}]}`,
