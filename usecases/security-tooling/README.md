@@ -162,7 +162,7 @@ mock では検出できない故障モード:
 - trail が配信先へ実際に届くこと（実環境の観測）
 - 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ、trail の Log Group の鍵の rotation の無効化と grant の作成、GuardDuty の finding の書き出し先の作成・変更・削除）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
 - GuardDuty の finding の通知について: GuardDuty が有効であること、provider の region のほかのリージョンの finding の通知、EventBridge が dead-letter queue へ書けること、alarm の通知が人に届くこと（alarm は finding と同じ Topic に依る）、Topic が受け取った後の配送、経路が壊れていた間の通知の送り直し、通知がちょうど1回届くこと。一覧は [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の保証範囲が持つ
-- GuardDuty の finding の書き出しについて: GuardDuty が folder の在る受けの Bucket へ書けること、受けの Bucket に書かれてから保管庫へ複製されるまでの間に object が WORM であること、log-archive の `writers.guardduty` の集合とこのユースケースの集合が一致すること、書き出しが止まったことの通知。一覧は [security-tooling/ADR-0104](docs/adr/0104-guardduty-finding-export.md) の保証範囲が持つ
+- GuardDuty の finding の書き出しについて: GuardDuty が folder の在る受けの Bucket へ書けること、作成の時に GuardDuty が呼び手の資格情報で受けの Bucket を確かめないこと、受けの Bucket に書かれてから保管庫へ複製されるまでの間に object が WORM であること、log-archive の `writers.guardduty` の集合とこのユースケースの集合が一致すること、書き出しが止まったことの通知。一覧は [security-tooling/ADR-0104](docs/adr/0104-guardduty-finding-export.md) の保証範囲が持つ
 - Config の aggregator について: 委任管理者から、いまの登録のまま作れること、Config が role を引き受けられること、集まるアカウントとリージョンの範囲、集めたデータが残ること、`deny-detection-stop` を Security の OU に付けるまでの間に、security のほかの主体が role と aggregator を変えないこと。一覧は [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
