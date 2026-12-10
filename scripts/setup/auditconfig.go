@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 書き手の後の確認の、Config の配信元ごとの行（docs/setup/audit-evidence.md の 3）。

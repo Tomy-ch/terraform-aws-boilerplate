@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitrev"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/gitrev"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 数え方を読んだ gitleaks の版。

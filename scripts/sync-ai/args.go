@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // targetRoots は、Codex に書かせてよい対象の親。

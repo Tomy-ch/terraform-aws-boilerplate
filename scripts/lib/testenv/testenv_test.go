@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/shellcheck"
+	"terraform-aws-boilerplate/scripts/lib/shellcheck"
 )
 
 // 環境変数の名前は workflow 側にリテラルで書かれています。テスト内のリテラルと突き合わせても

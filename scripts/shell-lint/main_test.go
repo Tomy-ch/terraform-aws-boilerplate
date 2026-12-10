@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/shellcheck"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/shellcheck"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 const cleanScript = "#!/bin/sh\nset -eu\necho hello\n"

@@ -47,14 +47,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfregion"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/awsenv"
+	"terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
+	"terraform-aws-boilerplate/scripts/lib/policyresult"
+	"terraform-aws-boilerplate/scripts/lib/tfoutput"
+	"terraform-aws-boilerplate/scripts/lib/tfregion"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const gitTimeout = 30 * time.Second

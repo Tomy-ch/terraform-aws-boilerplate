@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // errNG は、確認に通らない項目があること。理由は結果の行が述べるので、メッセージを持たない。

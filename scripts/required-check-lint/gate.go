@@ -9,13 +9,13 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/gomodules"
+	"terraform-aws-boilerplate/scripts/lib/harden"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"terraform-aws-boilerplate/scripts/lib/workflow"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // gate と線の検証の workflow の形（ADR-0603 決定17・19・37・38）。job の id は scripts/ci-gate が needs の key として

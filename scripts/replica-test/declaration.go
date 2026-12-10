@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 // keyKind は、鍵の種類の公開の語。鍵は、usecase と run の tag と、期待残存の状態と予定日で照らす。

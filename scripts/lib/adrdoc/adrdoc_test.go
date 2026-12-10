@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
+	"terraform-aws-boilerplate/scripts/lib/mdscan"
 )
 
 func writeFile(t *testing.T, path, content string) {

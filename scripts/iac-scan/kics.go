@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // kicsFailOn は、KICS の閾値（`--fail-on`）として受ける値です。閾値の canary は INFO の所見で落ちることを求めるので、

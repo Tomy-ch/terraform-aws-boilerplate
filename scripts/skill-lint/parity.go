@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 2つの環境の置き場所。Codex のスキルとエージェントは Claude Code の側の意味上の移植であり、写しではない

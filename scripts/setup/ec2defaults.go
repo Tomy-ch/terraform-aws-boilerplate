@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // organization-baseline の手順書 3.15 手順5（ec2-defaults を付けた後に、メンバーアカウントの設定の値と管理主体を読む）の入口。

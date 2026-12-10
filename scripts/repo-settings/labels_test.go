@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cooldown"
+	"terraform-aws-boilerplate/scripts/lib/cooldown"
 )
 
 // dependabotFixture は、窓を持つ ecosystem をすべて窓ちょうどの cooldown で持つ。末尾の項は docker である。

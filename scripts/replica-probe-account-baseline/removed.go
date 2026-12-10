@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 // removedAttempts と removedInterval は、destroy の後に service-linked role が読めなくなるのを待つ回数と間隔（IAM の結果整合）。

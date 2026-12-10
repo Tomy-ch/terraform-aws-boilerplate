@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lockfile"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
+	"terraform-aws-boilerplate/scripts/lib/lockfile"
+	"terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
 // fixture はリポジトリの実物ではなく一時ディレクトリへ、workflow と宣言を組み立てます。
