@@ -125,8 +125,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
       noncurrent_days = 1
     }
 
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 1
+    # S3 は、大きさの filter を持つルールの abort_incomplete_multipart_upload を拒む。GuardDuty の受けの Bucket では別のルールに置く。
+    dynamic "abort_incomplete_multipart_upload" {
+      for_each = local.guardduty == null ? [1] : []
+
+      content {
+        days_after_initiation = 1
+      }
     }
   }
 
@@ -142,7 +147,23 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
     }
   }
 
-  depends_on = [aws_s3_bucket_versioning.this]
+  dynamic "rule" {
+    for_each = local.guardduty == null ? [] : [1]
+
+    content {
+      id     = "abort-incomplete-multipart-upload"
+      status = "Enabled"
+
+      filter {}
+
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 1
+      }
+    }
+  }
+
+  # 複製のルールと並んで作ると、PutBucketReplication が MissingRequestBodyError で落ちることがある。
+  depends_on = [aws_s3_bucket_versioning.this, aws_s3_bucket_replication_configuration.this]
 }
 
 resource "aws_cloudwatch_log_delivery_source" "access_log" {
