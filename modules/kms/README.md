@@ -119,8 +119,8 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
   - apply の直後の plan に差分が出ないこと（複製の apply の後の `terraform plan -detailed-exitcode`。単一の ARN を配列で宣言した Key Policy の Principal を含む。AWS の応答と宣言を直接は比べない）
   - `via = "s3"` の暗号化コンテキストの固定値の限定の下で、名指した state と lock file を書け、その object が指定の鍵の SSE-KMS で暗号化されること（複製の backend への書き込みと、書いた object の暗号化の読み取り。復号しての読み出しは直接確かめない）
 - `via = "ecr"` の鍵は、`image-registry` の複製の検証が sandbox で作って壊す。見るのは次で、何をどう見るかは [`usecases/image-registry/README.md`](../../usecases/image-registry/README.md) の検証方法が持つ
-  - `RolesViaEcrGrant` と `RolesViaEcr` の文で、ECR が repository の作成で grant を作れること。作り手の IAM の側に `kms:CreateGrant` は無い（`grants`）
-  - Key Policy に `kms:RetireGrant` が無く、repository を消す主体の IAM の側に ECR 経由の `kms:RetireGrant` が在るとき、ECR が repository の削除で grant を廃止すること（`grants-retired`）
+  - 作り手の IAM の側に `kms:CreateGrant` が無い構成で、repository の作成の後に、repository ごとの grant が在ること（`grants`）。`RolesViaEcr` の `kms:DescribeKey` が使われたかは見ない
+  - Key Policy に `kms:RetireGrant` が無く、repository を消す主体の IAM の側に ECR 経由の `kms:RetireGrant` が在る構成で、repository の削除の後に鍵の grant が残っていないこと（`grants-retired`）。どの主体のどの許可で廃止されたかは見ない
 - 実際の AWS に対して、次はどのテストも確かめていない
   - lockout の安全チェックが、鍵を管理する CI の role の IAM で通ること。常駐の Key Policy を更新する identity root の CI の apply は、安全チェックに拒まれれば失敗する。更新の無い apply では、このチェックは走らない
   - role の作り直しで Key Policy の principal が一意 ID に置き換わったときの、読み戻しと drift の差分
