@@ -1256,7 +1256,17 @@ test_violation_guardduty_expiration_and_block_without_size if {
 test_violation_guardduty_expiration_with_abort_multipart if {
 	rules := guardduty_lifecycle(0).change.after.rule
 	merged := object.union(rules[0], {"abort_incomplete_multipart_upload": [{"days_after_initiation": 1}]})
-	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [merged, rules[1]]})), sprintf("%s の失効の規則 expire-after-replication が、中断した multipart upload の中止を持ちます", [decl.guardduty_lifecycle_configuration]))
+	rcs := replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [merged, rules[1]]}))
+	said07(rcs, sprintf("%s の失効の規則 expire-after-replication が、中断した multipart upload の中止を持ちます", [decl.guardduty_lifecycle_configuration]))
+	said07(rcs, sprintf("%s の規則 expire-after-replication が、中断した multipart upload の中止と大きさの filter を併せて持ちます", [decl.guardduty_lifecycle_configuration]))
+}
+
+# and の中の 0 は、失効の側では大きさの filter として読み、中止の側では数えない。失効の規則の中止は失効の側だけが落とす。
+test_violation_guardduty_expiration_with_abort_multipart_and_filter if {
+	rule := {"id": "and", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": 0, "prefix": "AWSLogs/"}], "object_size_greater_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 0, "date": "2030-01-01T00:00:00Z", "expired_object_delete_marker": false}], "abort_incomplete_multipart_upload": [{"days_after_initiation": 1}]}
+	rcs := replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]}))
+	said07(rcs, sprintf("%s の失効の規則 and が、中断した multipart upload の中止を持ちます", [decl.guardduty_lifecycle_configuration]))
+	not said07(rcs, "中断した multipart upload の中止と大きさの filter を併せて持ちます")
 }
 
 # 分けた中止の規則が大きさの filter を持つ形。top-level の 0 は書いた値で、and の中は 0 を超える値を数える。
@@ -1266,6 +1276,7 @@ test_violation_guardduty_abort_multipart_with_size_filter if {
 		[object.union(rules[2].filter[0], {"object_size_greater_than": 0})],
 		[object.union(rules[2].filter[0], {"object_size_less_than": 1024})],
 		[object.union(rules[2].filter[0], {"and": [{"object_size_greater_than": 1, "object_size_less_than": 0, "prefix": "AWSLogs/"}]})],
+		[object.union(rules[2].filter[0], {"and": [{"object_size_greater_than": 0, "object_size_less_than": 1024, "prefix": "AWSLogs/"}]})],
 	] {
 		abort := object.union(rules[2], {"filter": f})
 		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rules[0], rules[1], abort]})), sprintf("%s の規則 abort-incomplete-multipart-upload が、中断した multipart upload の中止と大きさの filter を併せて持ちます", [decl.guardduty_lifecycle_configuration]))
@@ -1273,7 +1284,7 @@ test_violation_guardduty_abort_multipart_with_size_filter if {
 }
 
 # 大きさの filter を持たない規則の中止は通す。読み戻しの空の filter（null の list）、and の中の書かない大きさの 0 も同じ。
-test_guardduty_abort_multipart_in_unfiltered_rule if {
+test_guardduty_abort_multipart_without_size_filter if {
 	rules := guardduty_lifecycle(0).change.after.rule
 	every f in [null, [], [object.union(rules[2].filter[0], {"and": [{"object_size_greater_than": 0, "object_size_less_than": 0, "prefix": "AWSLogs/"}]})]] {
 		abort := object.union(rules[2], {"filter": f})
@@ -1281,11 +1292,17 @@ test_guardduty_abort_multipart_in_unfiltered_rule if {
 	}
 }
 
-test_guardduty_abort_multipart_in_unfiltered_rule_baseline if {
+test_guardduty_abort_multipart_in_separate_rule if {
 	count(msgs(replace(valid_full, guardduty_lifecycle(0)))) == 0
 	rules := guardduty_lifecycle(0).change.after.rule
 	empty_abort := object.union(rules[0], {"abort_incomplete_multipart_upload": []})
 	count(msgs(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [empty_abort, rules[1], rules[2]]})))) == 0
+}
+
+# 中止だけの規則は、現行の版の失効の代わりにならない。
+test_violation_guardduty_lifecycle_only_abort_multipart if {
+	abort := guardduty_lifecycle(0).change.after.rule[2]
+	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [abort]})), sprintf("%s が、日数か日付で失効させる有効な規則を持ちません", [decl.guardduty_lifecycle_configuration]))
 }
 
 test_violation_guardduty_lifecycle_only_delete_markers if {
