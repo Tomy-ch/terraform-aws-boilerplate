@@ -703,6 +703,7 @@ func Test_checkMemberAccounts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ 共有の parameter の security が tabp-security を指す\n")
 		assert.Contains(t, out, "✅ 共有の parameter の log-archive が tabp-log-archive を指す\n")
+		assert.Equal(t, 1, strings.Count(out, "共有の parameter が、対応表に無い env を持たない"))
 		assert.Contains(t, out, "✅ 共有の parameter が、対応表に無い env を持たない（0 個在る）\n")
 		assert.NotRegexp(t, `[0-9]{12}`, out)
 		assert.Contains(t, f.joined(), accountIDsParam)
@@ -724,6 +725,7 @@ func Test_checkMemberAccounts(t *testing.T) {
 		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","internal-token":"444444444444","dev":"444444444444"}`)
 		out, err := check(t, f, testOptions(), testOrg(t))
 		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 1, strings.Count(out, "共有の parameter が、対応表に無い env を持たない"))
 		assert.Contains(t, out, "❌ 共有の parameter が、対応表に無い env を持たない（2 個在る）\n")
 		assert.NotContains(t, out, "internal-token")
 		assert.NotContains(t, out, "dev")
@@ -783,6 +785,7 @@ func Test_checkMemberAccounts(t *testing.T) {
 			assert.Contains(t, out, "✅ tabp-security が Security の直下に ACTIVE で在る（ACTIVE）")
 			assert.Contains(t, out, "   security の ID: 222222222222\n")
 			assert.NotContains(t, out, "を指す")
+			assert.NotContains(t, out, "対応表に無い env を持たない")
 		})
 	}
 
