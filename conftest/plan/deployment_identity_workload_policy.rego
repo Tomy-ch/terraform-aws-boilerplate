@@ -84,7 +84,7 @@ overlapping_prefixes if {
 
 well_formed if {
 	is_object(wl)
-	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "sandbox_account_iam_writes", "apply_only_denies"}
+	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "sandbox_account_iam_writes", "apply_only_denies", "env_only_apply_denies"}
 	every k, _ in policy_suffixes {
 		nonempty_string(wl[k])
 	}
@@ -103,6 +103,15 @@ well_formed if {
 	nonempty_strings(wl.service_linked_roles)
 	count(wl.service_linked_roles) > 0
 	nonempty_strings(wl.apply_only_denies)
+	is_object(wl.env_only_apply_denies)
+	every env, sids in wl.env_only_apply_denies {
+		nonempty_string(env)
+		nonempty_strings(sids)
+		count(sids) > 0
+		every sid in sids {
+			not sid in wl.apply_only_denies
+		}
+	}
 	is_array(wl.account_iam_writes)
 	every x in wl.account_iam_writes {
 		is_string(x)
@@ -179,7 +188,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）と、省ける passed_roles（passed_to_services のサービスを key にした、接頭辞の後ろの role の名前の空でない配列の、空でない object）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）と、省ける passed_roles（passed_to_services のサービスを key にした、接頭辞の後ろの role の名前の空でない配列の、空でない object）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）・env_only_apply_denies（env を key にした、apply_only_denies と重ならない空でない文字列の空でない配列の object）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {
@@ -482,13 +491,28 @@ deny contains msg if {
 
 denies(address) := {s | some s in lib.statements(doc(address).body); s.Effect == "Deny"}
 
-apply_bootstrap_denies := {s | some s in denies(apply_policy); not object.get(s, "Sid", "") in wl.apply_only_denies}
+# env を限った apply の role だけの Deny（宣言 env_only_apply_denies。key は instance の env）。env_only_policies と同じく、評価している
+# instance の env の分は在ることを、ほかの env の分は無いことを求める。env を持たない正規の instance では、どの env の分も
+# ほかの env の分である（lib.env_excluded と同じ読み方）。
+env_apply_denies(env) := {sid | some sid in wl.env_only_apply_denies[env]}
+
+all_env_apply_denies := {sid | some env, _ in wl.env_only_apply_denies; some sid in env_apply_denies(env)}
+
+required_env_apply_denies := env_apply_denies(lib.instance_env) if {
+	is_string(lib.instance_env)
+	lib.instance_env in object.keys(wl.env_only_apply_denies)
+} else := set()
+
+# boundary と比べる集合からは、どの env の分も除く。
+apply_only_sids := {sid | some sid in wl.apply_only_denies} | all_env_apply_denies
+
+apply_bootstrap_denies := {s | some s in denies(apply_policy); not object.get(s, "Sid", "") in apply_only_sids}
 
 deny contains msg if {
 	well_formed
 	doc(apply_policy)
 	count(apply_bootstrap_denies) == 0
-	msg := sprintf("[PLAN-AWP-05] apply の role の %s に、boundary と共有する Deny（%v を除く Deny）がありません（deployment-identity/ADR-0201 決定5・15）", [apply_policy, wl.apply_only_denies])
+	msg := sprintf("[PLAN-AWP-05] apply の role の %s に、boundary と共有する Deny（%v を除く Deny）がありません（deployment-identity/ADR-0201 決定5・15）", [apply_policy, sort(apply_only_sids)])
 }
 
 deny contains msg if {
@@ -497,15 +521,23 @@ deny contains msg if {
 	some _, b in wl.boundaries
 	doc(b)
 	denies(b) != apply_bootstrap_denies
-	msg := sprintf("[PLAN-AWP-05] %s: %s の Deny が、apply の role %s の Deny（%v を除く）と同じ文ではありません（deployment-identity/ADR-0201 決定5・15）", [doc(b).document.path, b, apply_policy, wl.apply_only_denies])
+	msg := sprintf("[PLAN-AWP-05] %s: %s の Deny が、apply の role %s の Deny（%v を除く）と同じ文ではありません（deployment-identity/ADR-0201 決定5・15）", [doc(b).document.path, b, apply_policy, sort(apply_only_sids)])
 }
 
 deny contains msg if {
 	well_formed
 	doc(apply_policy)
-	some sid in wl.apply_only_denies
+	some sid in ({x | some x in wl.apply_only_denies} | required_env_apply_denies)
 	count({s | some s in denies(apply_policy); object.get(s, "Sid", "") == sid}) == 0
 	msg := sprintf("[PLAN-AWP-05] apply の role の %s に、宣言した apply の role だけの Deny %s がありません（deployment-identity/ADR-0201 決定5）", [apply_policy, sid])
+}
+
+deny contains msg if {
+	well_formed
+	doc(apply_policy)
+	some sid in (all_env_apply_denies - required_env_apply_denies)
+	count({s | some s in denies(apply_policy); object.get(s, "Sid", "") == sid}) > 0
+	msg := sprintf("[PLAN-AWP-05] apply の role の %s に、env %v に限った Deny %s が在ります（deployment_identity.workload.env_only_apply_denies）", [apply_policy, sort([env | some env, _ in wl.env_only_apply_denies; sid in env_apply_denies(env)]), sid])
 }
 
 boundary_removal_denied if {
