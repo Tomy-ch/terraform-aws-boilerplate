@@ -40,7 +40,7 @@ POLICY_NAMESPACES_STG_WORKLOAD := plan.stateful_protection plan.s3_bucket_namesp
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_PRD_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust
 POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.image_registry plan.image_registry_publisher plan.publisher_trust
+POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json

@@ -3,6 +3,7 @@ package plan.image_registry_test
 import data.plan.fixture
 import data.plan.image_registry as p
 import data.plan.image_registry_fixture as real
+import data.plan.lib
 
 prefix := "module.image_registry.module.repository[\"api\"]"
 
@@ -275,7 +276,7 @@ gov_role := role_with(
 
 gov_manager := "arn:aws-us-gov:iam::210987654321:role/tabp-dev-ci-apply"
 
-gov_key_policy := key_policy([ecr_grant({"AWS": gov_manager}), ecr_describe({"AWS": gov_manager})])
+gov_key_policy := key_policy([object.union(administration, {"Principal": {"AWS": "arn:aws-us-gov:iam::210987654321:root"}}), ecr_grant({"AWS": gov_manager}), ecr_describe({"AWS": gov_manager})])
 
 gov_writes := object.union(writes_denial, {
 	"Principal": {"AWS": "arn:aws-us-gov:iam::210987654321:root"},
@@ -286,16 +287,14 @@ gov_deletion := object.union(deletion_denial, {"Principal": {"AWS": "arn:aws-us-
 
 gov(statements) := registry([valid_repository, valid_lifecycle, repository_policy(statements), gov_role, gov_key_policy])
 
-gov_reference := {"account": "210987654321", "partition": "aws-us-gov"}
-
 test_pass_other_partition_and_account if {
-	count(p.deny) == 0 with input as gov([gov_writes, gov_deletion]) with data.policy_plan.image_registry.reference as gov_reference
+	count(p.deny) == 0 with input as gov([gov_writes, gov_deletion])
 }
 
 test_violation_principal_of_other_account_than_boundary if {
-	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([writes_denial, gov_deletion]) with data.policy_plan.image_registry.reference as gov_reference
-	fixture.has("[PLAN-ECR-09]", p.deny) with input as gov([gov_writes, deletion_denial]) with data.policy_plan.image_registry.reference as gov_reference
-	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([object.union(gov_writes, {"Condition": writes_denial.Condition}), gov_deletion]) with data.policy_plan.image_registry.reference as gov_reference
+	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([writes_denial, gov_deletion])
+	fixture.has("[PLAN-ECR-09]", p.deny) with input as gov([gov_writes, deletion_denial])
+	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([object.union(gov_writes, {"Condition": writes_denial.Condition}), gov_deletion])
 }
 
 # 正しい2文が揃っていても、ほかの文が Resource か NotResource を持てば、ECR が文書ごと受けない。
@@ -341,52 +340,71 @@ test_violation_real_plan_declared_address_absent if {
 	}
 }
 
-ecr12 := "[PLAN-ECR-12] dev-workload.json"
+ecr12 := "[PLAN-ECR-12] p.json: module.image_registry"
 
-real_with_data(data_resources) := real.plan_of(real.resource_changes("no-op"), data_resources)
-
-test_violation_data_source_absent if {
-	every data_resources in [
-		[],
-		[real.known_data[0]],
-		[real.known_data[1]],
-		array.concat(real.known_data, [real.known_data[0]]),
-		[object.union(real.known_data[0], {"address": "data.aws_caller_identity.current[0]"}), real.known_data[1]],
-		[object.union(real.known_data[0], {"address": "module.x.data.aws_caller_identity.current"}), real.known_data[1]],
-		[object.union(real.known_data[0], {"mode": "managed"}), real.known_data[1]],
+# 照合の元（鍵の AccountKeyAdministration）が無いか、1つに決まらないか、形が違えば落とす。
+test_violation_source_unreadable if {
+	other_root := object.union(administration, {"Principal": {"AWS": "arn:aws:iam::210987654321:root"}})
+	every statements in [
+		[ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[administration, administration, ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[administration, other_root, ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[object.union(administration, {"Principal": {"AWS": ["arn:aws:iam::123456789012:root", "arn:aws:iam::210987654321:root"]}}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[object.union(administration, {"Principal": {"AWS": manager}}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[object.union(administration, {"Principal": {"AWS": "arn:aws:iam::123456789012:root", "Service": "kms.amazonaws.com"}}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[object.union(administration, {"Principal": "*"}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
+		[object.union(administration, {"Principal": {"AWS": "arn:gcp:iam::123456789012:root"}}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
 	] {
-		fixture.has(ecr12, p.deny) with input as real_with_data(data_resources)
+		fixture.has(ecr12, p.deny) with input as registry(replace(4, key_policy(statements)))
 	}
-	fixture.has(ecr12, p.deny) with input as [{"path": "dev-workload.json", "contents": object.remove(real.plan("no-op")[0].contents, ["prior_state"])}]
+	unknown := json.patch(rc(key_policy_address, "aws_kms_key_policy", {"key_id": "k"}), [{"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
+	fixture.has(ecr12, p.deny) with input as registry(replace(4, unknown))
+	fixture.has(ecr12, p.deny) with input as registry(array.slice(valid, 0, 4))
 }
 
-test_violation_data_source_malformed if {
-	every values in [
-		[{"account_id": "12345678901"}, {"partition": "aws"}],
-		[{"account_id": 123456789012}, {"partition": "aws"}],
-		[{"account_id": null}, {"partition": "aws"}],
-		[{}, {"partition": "aws"}],
-		[{"account_id": "123456789012"}, {"partition": "gcp"}],
-		[{"account_id": "123456789012"}, {"partition": ""}],
-		[{"account_id": "123456789012"}, {"partition": null}],
-	] {
-		data_resources := [json.patch(real.known_data[i], [{"op": "replace", "path": "/values", "value": v}]) | some i, v in values]
-		fixture.has(ecr12, p.deny) with input as real_with_data(data_resources)
+# 照合の元のアカウントか partition が主体と違えば、鍵の主体も push の role の Federated も落とす。元は読めるので 12 は出ない。
+test_violation_principals_of_other_account_or_partition_than_source if {
+	every root in ["arn:aws:iam::210987654321:root", "arn:aws-us-gov:iam::123456789012:root"] {
+		msgs := p.deny with input as registry(replace(4, key_policy([object.union(administration, {"Principal": {"AWS": root}}), ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]})])))
+		fixture.has(ecr13, msgs)
+		fixture.has(ecr14, msgs)
+		not fixture.has("[PLAN-ECR-12]", msgs)
 	}
 }
 
-# apply まで読みが遅れる data source は、prior_state に前の値が残っていても読めないものとして扱う。
-test_violation_data_source_unknown if {
-	deferred := {"address": "data.aws_caller_identity.current", "mode": "data", "type": "aws_caller_identity", "name": "current", "change": {"actions": ["read"], "after": {}, "after_unknown": {"account_id": true}}}
-	every data_resources in [real.known_data, [real.known_data[1]]] {
-		fixture.has(ecr12, p.deny) with input as real.plan_of(array.concat(real.resource_changes("create"), [deferred]), data_resources)
+# 実 plan の形でも、照合の元は鍵の文書から読む。
+test_violation_real_plan_other_account_in_key_policy if {
+	every shape in real.shapes {
+		rcs := [x |
+			some r in real.resource_changes(shape)
+			x := patched_admin(r)
+		]
+		msgs := p.deny with input as real.plan_of(rcs)
+		fixture.has(sprintf("[PLAN-ECR-13] dev-workload.json: %s", [key_policy_address]), msgs)
+		fixture.has("[PLAN-ECR-14] dev-workload.json", msgs)
 	}
 }
 
-test_violation_reference_declaration_malformed if {
-	every ref in [null, {}, {"account": "123456789012"}, {"account": "123456789012", "partition": "aws", "region": "ap-northeast-1"}, {"account": "x", "partition": "aws"}] {
-		d := object.union(object.remove(data.policy_plan, ["image_registry"]), {"image_registry": object.union(object.remove(data.policy_plan.image_registry, ["reference"]), {"reference": ref})})
-		fixture.has("[PLAN-ECR-12] p.json", p.deny) with input as registry(valid) with data.policy_plan as d
+patched_admin(r) := r if lib.strip_index(r.address) != key_policy_address
+
+patched_admin(r) := json.patch(r, [{"op": "replace", "path": "/change/after/policy", "value": replace_root(r.change.after.policy)}]) if {
+	lib.strip_index(r.address) == key_policy_address
+}
+
+replace_root(doc) := strings.replace_n({"arn:aws:iam::123456789012:root": "arn:aws:iam::210987654321:root"}, doc)
+
+# 宣言の鍵か push の role が消えると 13・14 の対象も消えるので、00 が宣言の名前で落とす。
+test_violation_principal_declaration_absent if {
+	no_key := object.union(object.remove(data.policy_plan, ["image_registry"]), {"image_registry": object.remove(data.policy_plan.image_registry, ["key_policy"])})
+	fixture.has("[PLAN-ECR-00] 宣言 data.policy_plan.image_registry.key_policy", p.deny) with input as registry(valid) with data.policy_plan as no_key
+	no_role := object.union(object.remove(data.policy_plan, ["image_registry"]), {"image_registry": object.union(object.remove(data.policy_plan.image_registry, ["publisher"]), {"publisher": object.remove(data.policy_plan.image_registry.publisher, ["role"])})})
+	fixture.has("[PLAN-ECR-00] 宣言 data.policy_plan.image_registry.publisher.role", p.deny) with input as registry(valid) with data.policy_plan as no_role
+}
+
+test_violation_empty_input if {
+	msgs := p.deny with input as registry([])
+	every address in [data.policy_plan.image_registry.key_policy, data.policy_plan.image_registry.publisher.role] {
+		fixture.has(sprintf("[PLAN-ECR-00] %s が入力にありません", [address]), msgs)
 	}
 }
 
@@ -424,6 +442,37 @@ test_violation_key_policy_principal if {
 	}
 }
 
+ecr_other := "arn:aws:iam::123456789012:role/tabp-dev-ci-plan"
+
+# 2つの文のほかに、ECR 経由の許可を別の主体へ足す文も落とす。
+test_violation_key_policy_extra_ecr_statement if {
+	every extra in [
+		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra"}),
+		object.union(ecr_describe({"AWS": [manager, ecr_other]}), {"Sid": "Extra"}),
+		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringLike": {"kms:ViaService": "*.ap-northeast-1.amazonaws.com"}}}),
+		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "ecr.ap-northeast-1.amazonaws.com"]}}}),
+	] {
+		fixture.has(ecr13, p.deny) with input as registry(replace(4, key_policy([administration, ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]}), extra])))
+	}
+}
+
+# 対照: ECR を名指さない文は、ほかの主体を持っても 13 の外である。
+test_pass_key_policy_other_service_statement if {
+	extra := object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}})
+	msgs := p.deny with input as registry(replace(4, key_policy([administration, ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]}), extra])))
+	not fixture.has("[PLAN-ECR-13]", msgs)
+}
+
+# <env>-workload の root では、名前の接頭辞がその env で終わる。repository と鍵の主体が揃って別の env でも落とす。
+test_violation_env_of_root if {
+	stg := "arn:aws:iam::123456789012:role/tabp-stg-ci-apply"
+	rcs := [repository({"name": "tabp-stg/api", "force_delete": false}), lifecycle(lifecycle_doc([count_rule(30)])), valid_repository_policy, role, key_policy([administration, ecr_grant({"AWS": [stg]}), ecr_describe({"AWS": [stg]})])]
+	as_dev := [{"path": "dev-workload.json", "contents": registry(rcs)[0].contents}]
+	fixture.has(sprintf("[PLAN-ECR-13] dev-workload.json: %s", [key_policy_address]), p.deny) with input as as_dev
+	as_stg := [{"path": "stg-workload.json", "contents": registry(rcs)[0].contents}]
+	not fixture.has("[PLAN-ECR-13]", p.deny) with input as as_stg
+}
+
 test_violation_key_policy_unreadable if {
 	every after in [
 		{"key_id": "k"},
@@ -435,15 +484,6 @@ test_violation_key_policy_unreadable if {
 	}
 	unknown := json.patch(rc(key_policy_address, "aws_kms_key_policy", {"key_id": "k"}), [{"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
 	fixture.has(ecr13, p.deny) with input as registry(replace(4, unknown))
-}
-
-# 実 plan の data source が別のアカウントを読めば、宣言の値と一致する文書も落とす。
-test_violation_principals_of_other_account_than_data_source if {
-	every shape in real.shapes {
-		msgs := p.deny with input as real.plan_of(real.resource_changes(shape), [object.union(real.known_data[0], {"values": {"account_id": "210987654321"}}), real.known_data[1]])
-		fixture.has(sprintf("[PLAN-ECR-13] dev-workload.json: %s", [key_policy_address]), msgs)
-		fixture.has("[PLAN-ECR-14] dev-workload.json", msgs)
-	}
 }
 
 # name_prefix は同じ usecase の instance の repository の名前から取り、2つに割れれば決めない。
@@ -465,6 +505,16 @@ test_violation_federated if {
 		"*",
 	] {
 		fixture.has(ecr14, p.deny) with input as registry(replace(3, role_with(sprintf("%s.aws_iam_role.publisher", [prefix]), "tabp-dev-ecr-publish-api", boundary, trust_of(principal))))
+	}
+}
+
+# 文のどれか1つでも別の provider を名指せば落とす（順を問わない）。
+test_violation_federated_second_statement if {
+	good := json.unmarshal(trust_of({"Federated": provider_arn})).Statement[0]
+	bad := object.union(good, {"Principal": {"Federated": "arn:aws:iam::210987654321:oidc-provider/token.actions.githubusercontent.com"}})
+	every statements in [[good, bad], [bad, good]] {
+		trust := json.marshal({"Version": "2012-10-17", "Statement": statements})
+		fixture.has(ecr14, p.deny) with input as registry(replace(3, role_with(sprintf("%s.aws_iam_role.publisher", [prefix]), "tabp-dev-ecr-publish-api", boundary, trust)))
 	}
 }
 
@@ -490,4 +540,28 @@ forget(x) := json.patch(x, [{"op": "replace", "path": "/change/actions", "value"
 test_pass_forgotten_principals if {
 	msgs := p.deny with input as registry(array.concat(array.slice(valid, 0, 3), [forget(role), forget(valid_key_policy)]))
 	{m | some m in msgs; regex.match(`^\[PLAN-ECR-1[34]\]`, m)} == set()
+}
+
+# 作成でない変更では、repository policy と push の inline policy の文書を読めないまま通さない。作成では決まらないことがある。
+test_violation_policy_unreadable_when_not_created if {
+	unknown := json.patch(valid_repository_policy, [{"op": "remove", "path": "/change/after/policy"}, {"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
+	updated := json.patch(unknown, [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	fixture.has(sprintf("[PLAN-ECR-15] p.json: %s.aws_ecr_repository_policy.this", [prefix]), p.deny) with input as registry(replace(2, updated))
+	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(replace(2, unknown))
+}
+
+test_violation_publisher_policy_unreadable_when_not_created if {
+	address := sprintf("%s.aws_iam_role_policy.publisher", [prefix])
+	noop := json.patch(rc(address, "aws_iam_role_policy", {"policy": "not json"}), [{"op": "replace", "path": "/change/actions", "value": ["no-op"]}])
+	fixture.has(sprintf("[PLAN-ECR-15] p.json: %s", [address]), p.deny) with input as registry(array.concat(valid, [noop]))
+	created := rc(address, "aws_iam_role_policy", {"policy": "not json"})
+	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(array.concat(valid, [created]))
+}
+
+# dev・stg・prd の workload_roots に、image-registry の鍵と Key Policy の組が、実装の address のまま在る。
+test_workload_roots_declare_image_registry_key if {
+	pair := {"target": "module.image_registry.module.kms.aws_kms_key.this", "policy": key_policy_address}
+	every e in ["dev", "stg", "prd", "sandbox"] {
+		pair in data.policy_plan.workload_roots[sprintf("%s-workload", [e])].resource_policies
+	}
 }

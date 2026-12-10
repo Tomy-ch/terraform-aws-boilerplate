@@ -486,9 +486,9 @@ workload_messages(rcs) := found if {
 	found := gate.deny with input as [wfile("log-archive-workload.json", rcs)]
 }
 
-# 宣言した ops-notification と image-registry の鍵だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
+# 宣言した ops-notification と image-registry の鍵だけの workload root（dev・stg・prd・sandbox）を、宣言そのものから組んだ作成の plan で回す。
 test_pass_every_ops_notification_root_create_plan if {
-	every e in ["dev", "stg", "prd"] {
+	every e in ["dev", "stg", "prd", "sandbox"] {
 		r := sprintf("%s-workload", [e])
 		pairs := data.policy_plan.workload_roots[r].resource_policies
 		count(pairs) == 3

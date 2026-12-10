@@ -1223,9 +1223,9 @@ test_violation_workload_root_create_plan_document_unknown if {
 	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
 }
 
-# 宣言した ops-notification と image-registry の鍵だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
+# 宣言した ops-notification と image-registry の鍵だけの workload root（dev・stg・prd・sandbox）を、宣言そのものから組んだ作成の plan で回す。
 # 宣言の鍵の名前や組の address が CI の plan のファイルとずれると、ここが落ちる。
-ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd"]}
+ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd", "sandbox"]}
 
 declared_key_policies(r) := [x.policy | some x in data.policy_plan.workload_roots[r].resource_policies; endswith(x.policy, ".aws_kms_key_policy.this")]
 
@@ -1877,6 +1877,6 @@ test_pass_image_registry_key_policy_in_workload_root if {
 	every shape in real.shapes {
 		registry := [rc | some rc in real.resource_changes(shape); rc.type in {"aws_kms_key", "aws_kms_key_policy"}]
 		others := [created_key_policy(a, [own_root]) | some a in declared_key_policies("dev-workload"); not startswith(a, "module.image_registry.")]
-		count(p.deny) == 0 with input as real.plan_of(array.concat(others, registry), real.known_data)
+		count(p.deny) == 0 with input as real.plan_of(array.concat(others, registry))
 	}
 }

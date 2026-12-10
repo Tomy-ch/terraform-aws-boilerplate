@@ -212,24 +212,14 @@ resource_change(r, shape) := {
 
 resource_changes(shape) := [resource_change(r, shape) | some r in resources(shape)]
 
-known_data := [
-	{"address": "data.aws_caller_identity.current", "mode": "data", "type": "aws_caller_identity", "name": "current", "values": {
-		"account_id": account, "arn": manager, "id": account, "user_id": "AROAEXAMPLEEXAMPLE:session",
-	}},
-	{"address": "data.aws_partition.current", "mode": "data", "type": "aws_partition", "name": "current", "values": {
-		"partition": "aws", "dns_suffix": "amazonaws.com", "id": "aws", "reverse_dns_prefix": "com.amazonaws",
-	}},
-]
-
-plan_of(rcs, data_resources) := [{"path": "dev-workload.json", "contents": {
+plan_of(rcs) := [{"path": "dev-workload.json", "contents": {
 	"format_version": "1.2",
 	"terraform_version": "1.14.0",
 	"resource_changes": rcs,
-	"prior_state": {"values": {"root_module": {"resources": data_resources}}},
 	"configuration": {"root_module": {}},
 }}]
 
-plan(shape) := plan_of(resource_changes(shape), known_data)
+plan(shape) := plan_of(resource_changes(shape))
 
 # address（index key を除いた形）の resource を除いた入力。
-without(shape, address) := plan_of([rc | some rc in resource_changes(shape); lib.strip_index(rc.address) != address], known_data)
+without(shape, address) := plan_of([rc | some rc in resource_changes(shape); lib.strip_index(rc.address) != address])
