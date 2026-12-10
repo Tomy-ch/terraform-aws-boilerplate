@@ -14,7 +14,7 @@
 | `name` | Topic の名前。英数字・`_`・`-` だけで 1-256 文字（FIFO の `.fifo` を受けない）。前半 `<project>-<env>-<purpose>` は呼び出す usecase が組み、その形は usecase のテストで固定する |
 | `kms_key_arn` | 暗号化に使う鍵の ARN。鍵の ARN だけを受け、alias の ARN・`alias/aws/sns`・多リージョンの鍵を受けない。Topic と同じ partition・リージョン・アカウントの鍵だけを受ける（鍵の ARN が plan で決まれば plan で、決まらなければ apply で落ちる） |
 | `publishers` | Topic へ publish する同じアカウントの AWS のサービス。`budgets`・`cloudwatch`・`costalerts`・`events` から選ぶ。空を受ける（role だけが publish する Topic） |
-| `alarm_name_prefix` | Topic へ通知できる CloudWatch の alarm の名前の接頭辞（呼び出す usecase は `<project>-` を渡す）。英数字・`_`・`-` だけで `-` で終わる 255 文字以下。`publishers` に `cloudwatch` を含むときは必須で、含まないときは渡さない（precondition） |
+| `alarm_name_prefix` | Topic へ通知できる CloudWatch の alarm の名前の接頭辞（呼び出す usecase は `<project>-` を渡す）。英数字・`_`・`-` だけで `-` で終わる 255 文字以下。`publishers` に `cloudwatch` を含むときは必須で、含まないときは渡さない（precondition）。Policy Test は、Topic の名前の先頭の要素（`<project>`）に `-` を続けた値を求める |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -59,8 +59,9 @@ IAM の role の `sns:Publish` は Topic Policy に書かない。同じアカ�
 ## 保証しないもの
 
 - 入力から導いた値（Topic の固定値、Topic Policy の文書、validation と precondition、出力）は `tests/` が mock の plan と apply で見る。Unit Test に属する（ADR-0501 決定9）。`aws_sns_topic` の inline の `policy` を書かないことは、mock の plan で値が決まらないのでテストが見ていない
-- Topic Policy の文書の security invariant（TLS の Deny、Allow の Principal がサービス principal であること、Allow の Action が `sns:Publish` だけであること、条件が自アカウントの固定値であること、Topic ごとに Topic Policy が1つであること、CloudWatch を許すなら接頭辞の外の alarm を拒む Deny を持つこと（`PLAN-SNS-06`）。同じ plan でその Topic へ通知する alarm の名前が、Deny の接頭辞で始まること（`PLAN-SNS-07`。env の実 plan で、常駐の alarm が黙って拒まれる形を落とす））は、`conftest/plan` の `plan.sns_topic_policy`（`PLAN-SNS-*`）が `ops-notification` の reference の root の plan で見る。inline の `policy` を書かないことは `plan.input`（`PLAN-INPUT-09`）が、Topic の削除と置換を拒むことは `plan.stateful_protection` が見る
+- Topic Policy の文書の security invariant（TLS の Deny、Allow の Principal がサービス principal であること、Allow の Action が `sns:Publish` だけであること、条件が自アカウントの固定値であること、Topic ごとに Topic Policy が1つであること、CloudWatch を許すなら、Topic の名前の先頭の要素（project）に `-` を続けた接頭辞の外の alarm を拒む Deny を、CloudWatch の主体の Deny としてちょうど1つ持つこと（`PLAN-SNS-06`））は、`conftest/plan` の `plan.sns_topic_policy`（`PLAN-SNS-*`）が `ops-notification` の reference の root の plan で見る。inline の `policy` を書かないことは `plan.input`（`PLAN-INPUT-09`）が、Topic の削除と置換を拒むことは `plan.stateful_protection` が見る
 - Topic Policy と鍵の Key Policy が同じ送り手を名指すことは、module の境界の外（呼び出す usecase が同じ値を両方へ渡す）である。`ops-notification` の分は `plan.ops_notification`（`PLAN-NOTIFY-01`）が見る
+- Topic へ通知する alarm の名前が Deny の接頭辞で始まることは、`plan.metric_alarm_actions`（`PLAN-ALARM-02`）が、その名前空間を掛ける workload root（security・log-archive）の実 plan で、同じ plan に Topic Policy が在る alarm について見る。ほかの root の alarm と、Topic を別の root に持つ alarm は見ない
 - `aws_sns_topic_policy` を destroy すると、Provider は既定の Topic Policy（`Principal {"AWS":"*"}` と `AWS:SourceOwner` で `SNS:Publish`・`SNS:Subscribe`・`SNS:SetTopicAttributes` などを許す文書）を書き戻す（AWS Provider の `internal/service/sns/topic_policy.go`）。Topic の作成から Topic Policy の置き換えまでの間も、Topic は既定の Topic Policy を持つ。`topic_arn` の `depends_on` が送り手を置き換えの後に作らせることは、mock の plan と apply には順序が現れないので、どのテストも見ていない
 - 次は実際の AWS で確かめていない。最初の消費者（ops-notification）の sandbox での検証で確かめる
   - CloudWatch・EventBridge・Budgets・Cost Anomaly Detection と、EventBridge Scheduler の role からの publish が、Topic Policy と鍵の Key Policy で拒まれないこと
