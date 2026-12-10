@@ -61,3 +61,25 @@ deny contains msg if {
 	not startswith(name, p)
 	msg := sprintf("[PLAN-ALARM-02] %s: %s の名前 %v が、%s の Topic Policy の Deny の接頭辞 %s で始まらないので、%s の通知が拒まれます", [c.path, c.rc.address, name, t, p, attr])
 }
+
+# 同じ plan に宛先の Topic が在るのに、その Topic Policy を読めない（無い・文書が決まらない・付け先が決まらない）と、
+# PLAN-ALARM-02 は接頭辞を得られずに黙る。そこで止める。
+plan_topics contains arn if {
+	some c in lib.changes
+	c.rc.type == "aws_sns_topic"
+	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
+	is_string(arn)
+}
+
+readable_policy_on(arn) if {
+	some r in sns_topic_policy.topic_policies
+	sns_topic_policy.topic_arn(r) == arn
+}
+
+deny contains msg if {
+	some c in alarms
+	some t in targets(c)
+	t in plan_topics
+	not readable_policy_on(t)
+	msg := sprintf("[PLAN-ALARM-02] %s: %s の宛先 %s の Topic Policy を、同じ plan で読めないので、名前が Deny の接頭辞で始まるかを確かめられません", [c.path, c.rc.address, t])
+}

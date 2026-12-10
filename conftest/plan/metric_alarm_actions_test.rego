@@ -119,3 +119,26 @@ test_violation_alarm_name_prefix_is_not_substring if {
 		fixture.has(alarm02, msgs)
 	}
 }
+
+topic_rc := {"address": "module.ops_notification.module.sns.aws_sns_topic.this", "type": "aws_sns_topic", "change": {"actions": ["update"], "after": {"arn": topic, "policy": null}, "after_unknown": {}}}
+
+unreadable := "[PLAN-ALARM-02] p.json: module.x.aws_cloudwatch_metric_alarm.this の宛先"
+
+test_pass_topic_and_readable_policy_in_plan if {
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, topic_policy_with_alarm_deny, alarm(named("tabp-log-archive-audit"), {})])
+}
+
+test_violation_topic_in_plan_without_readable_policy if {
+	unknown_doc := json.patch(topic_policy_with_alarm_deny, [{"op": "remove", "path": "/change/after/policy"}, {"op": "add", "path": "/change/after_unknown", "value": {"policy": true}}])
+	unknown_arn := json.patch(topic_policy_with_alarm_deny, [{"op": "remove", "path": "/change/after/arn"}])
+	other_arn := json.patch(topic_policy_with_alarm_deny, [{"op": "replace", "path": "/change/after/arn", "value": "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-other"}])
+	every rcs in [
+		[topic_rc, alarm(named("itae1-x"), {})],
+		[topic_rc, unknown_doc, alarm(named("itae1-x"), {})],
+		[topic_rc, unknown_arn, alarm(named("itae1-x"), {})],
+		[topic_rc, other_arn, alarm(named("itae1-x"), {})],
+	] {
+		msgs := p.deny with input as fixture.plan(rcs)
+		fixture.has(sprintf("%s %s の Topic Policy を、同じ plan で読めない", [unreadable, topic]), msgs)
+	}
+}

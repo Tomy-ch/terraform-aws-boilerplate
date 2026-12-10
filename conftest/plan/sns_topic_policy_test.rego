@@ -245,3 +245,10 @@ test_alarm_prefix_of_reads_topic_project if {
 test_alarm_prefix_of_undefined_without_alarm_deny if {
 	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, policy(policy_address, [tls_statement, allow("events")])])
 }
+
+test_alarm_prefix_of_needs_policy_attached_to_that_topic if {
+	other := "arn:aws:sns:ap-northeast-1:123456789012:tabp-sandbox-other"
+	attached_elsewhere := json.patch(policy(policy_address, good), [{"op": "replace", "path": "/change/after/arn", "value": other}])
+	other_topic := json.patch(topic, [{"op": "replace", "path": "/change/after/arn", "value": other}])
+	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, other_topic, attached_elsewhere])
+}
