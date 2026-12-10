@@ -39,12 +39,24 @@ func deliveryResponses() map[string]replicatest.Result {
 func Test_delivery(t *testing.T) {
 	t.Parallel()
 
-	// 枠が記録を読む成功の経路は、宣言が region の集合を資源に結ぶまで置けない。中身は deliverTo が持つ。
-	t.Run("記録が region の集合を持たなければ、何も起動せず読めない記録を返す", func(t *testing.T) {
+	t.Run("記録の配信先の Bucket と鍵で、TLS の拒否・配信・暗号化を確かめる", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, nil).withRecord(t, testRecord())
+		h := newHarness(t, deliveryResponses()).withRecord(t, testRecord())
+		s, out := newStage(t, h)
+
+		require.NoError(t, delivery((&fakeClock{}).clock())(s))
+		require.NoError(t, s.Report.Result())
+		assert.Equal(t, []string{"s3api list-objects-v2", "s3api list-objects-v2", "s3api list-objects-v2", "s3api head-object"}, firstWords(h.aws.CallArgs))
+		assertPublic(t, out.String())
+	})
+
+	t.Run("記録は読めても宣言の置き場が us-east-1 を欠けば、何も起動せず読めない記録を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
 		s, _ := newStage(t, h)
+		homeOnly(t, s, h)
 
 		require.ErrorIs(t, delivery((&fakeClock{}).clock())(s), replica.ErrRecord)
 		assert.Empty(t, h.aws.Calls)

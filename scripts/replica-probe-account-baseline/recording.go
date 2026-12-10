@@ -23,7 +23,7 @@ func recording(s *replica.Stage) error {
 		return err
 	}
 
-	t, err := readTarget(rec)
+	t, err := readTarget(rec, s.Decl)
 	if err != nil {
 		return err
 	}
