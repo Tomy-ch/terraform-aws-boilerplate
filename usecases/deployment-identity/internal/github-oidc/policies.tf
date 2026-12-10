@@ -523,6 +523,10 @@ locals {
   # GuardDuty の finding の通知（決定13）。名前は security-tooling/ADR-0201 決定1 が決める。
   finding_notification_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${var.name_prefix}-sec-guardduty"
   finding_notification_queue_arn = "arn:${data.aws_partition.current.partition}:sqs:${local.regional_arn_suffix}:${var.name_prefix}-sec-guardduty-dlq"
+  # GuardDuty の finding の書き出し先（決定13、security-tooling/ADR-0104）。detector と書き出し先の ID は AWS が振るので ID の位置を
+  # `*` にし、region の位置も `*` にして DenyFindingExportOutsideUsedRegions で使うリージョンに限る（repository-wide/ADR-0209 決定4）。
+  finding_detector_arn    = "arn:${data.aws_partition.current.partition}:guardduty:${local.baseline_arn_suffix}:detector/*"
+  finding_destination_arn = "${local.finding_detector_arn}/publishingdestination/*"
   # Config の組織の aggregator（決定13・14・18）。ARN の末尾は AWS が振る ID で、名前で名指せない（Service Authorization Reference）。
   config_aggregator_arn      = "arn:${data.aws_partition.current.partition}:config:${local.regional_arn_suffix}:config-aggregator/*"
   config_aggregator_role_arn = "${local.iam_arn_prefix}:role/${local.usecase_iam_all["security-tooling"].prefix}config-org"
@@ -550,6 +554,9 @@ locals {
       },
       # message の読み・削除・消去・移動・送信は与えない（security-tooling/ADR-0201 決定1）。
       { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = local.finding_notification_queue_arn },
+    ],
+    local.security_tooling_finding_export_manage_statements,
+    [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
       # 委任管理者が Put を呼ぶと、Config が呼び手の資格情報で ListDelegatedAdministrators を呼び、委任を確かめる（AWS Config API
@@ -565,16 +572,46 @@ locals {
       },
     ],
   )
-  security_tooling_read_statements = [
-    { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
-    { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
-    { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = local.finding_notification_rule_arn },
-    { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
-    # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
-    # provider の region の endpoint への要求に限る。
-    { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } },
-    { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = local.config_aggregator_arn },
-  ]
+  # CreatePublishingDestination は resource 型を持たない（Service Authorization Reference）。tag を付けないので TagResource を
+  # 与えない。保管庫の Bucket Policy が CI の role を許さないので、S3 の Action は与えない（security-tooling/ADR-0104）。
+  security_tooling_finding_export_manage_statements = [for s in [
+    { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
+    { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = local.finding_destination_arn },
+  ] : s if local.baseline_supported]
+  # Provider は書き出し先の tag を DescribePublishingDestination の応答から取り、ListTagsForResource を呼ばない。作成の後も、
+  # 状態が PUBLISHING になるまで DescribePublishingDestination で待つ。
+  security_tooling_finding_export_read_statements = [for s in [
+    { Sid = "ReadFindingPublishingDestinations", Effect = "Allow", Action = "guardduty:DescribePublishingDestination", Resource = local.finding_destination_arn },
+    { Sid = "GetGuardDutyDetectors", Effect = "Allow", Action = "guardduty:GetDetector", Resource = local.finding_detector_arn },
+    # ListDetectors は resource 型を持たない（Service Authorization Reference）。
+    { Sid = "GuarddutyListDetectors", Effect = "Allow", Action = "guardduty:ListDetectors", Resource = "*" },
+  ] : s if local.baseline_supported]
+  # 書き出し先の Action は、使うリージョンの外を拒む（repository-wide/ADR-0209 決定4）。plan と apply の role の inline policy に置く。
+  finding_export_region_deny = { for role, statements in {
+    plan  = local.security_tooling_finding_export_read_statements
+    apply = concat(local.security_tooling_finding_export_read_statements, local.security_tooling_finding_export_manage_statements)
+    } : role => [for s in [{
+      Sid       = "DenyFindingExportOutsideUsedRegions"
+      Effect    = "Deny"
+      Action    = sort(flatten([for st in statements : st.Action]))
+      Resource  = "*"
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
+  }] : s if local.security && length(statements) > 0] }
+  security_tooling_read_statements = concat(
+    [
+      { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
+      { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
+      { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = local.finding_notification_rule_arn },
+      { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
+    ],
+    local.security_tooling_finding_export_read_statements,
+    [
+      # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
+      # provider の region の endpoint への要求に限る。
+      { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } },
+      { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = local.config_aggregator_arn },
+    ],
+  )
 
   # Config の受けの Bucket の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106 決定1・4 が決める。
   # audit-evidence の role は inline policy だけを持つので、customer managed policy の付与と書き込みを置かない。
@@ -2107,6 +2144,7 @@ locals {
       local.bootstrap_assume_statements.plan,
       local.baseline_region_deny.plan,
       local.delegated_admin_region_deny.plan,
+      local.finding_export_region_deny.plan,
     )
 
     apply = concat([
@@ -2127,7 +2165,7 @@ locals {
         Resource  = local.anomaly_detection_arns
         Condition = { Null = { "aws:ResourceTag/${local.bootstrap_tag_key}" = "false" } }
       },
-    ], local.baseline_region_deny.apply)
+    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply)
 
     apply_identity = concat(
       local.bucket_read_statements,
