@@ -55,8 +55,7 @@ type emrConfig struct {
 	PermittedPublicSecurityGroupRuleRanges []portRange `json:"PermittedPublicSecurityGroupRuleRanges"`
 }
 
-// registryScanFilter・registryScanRule・registryScanning は、ECR の registry のスキャンの設定（GetRegistryScanningConfiguration
-// の scanningConfiguration と、PutRegistryScanningConfiguration の引数の形）。
+// registryScanning は、ECR の読み取りの応答との照合と、書き込みの引数の生成で、同じ JSON の欄の名前を使う。
 type registryScanFilter struct {
 	Filter     string `json:"filter"`
 	FilterType string `json:"filterType"`
@@ -317,7 +316,7 @@ func emrSame(c *client, n denyNames) (string, error) {
 	return "", nil
 }
 
-// registryScanningSame は、要求のリージョンの ECR の registry のスキャンの設定が、宣言の値と欄の集合も値もちょうど同じこと。
+// registryScanningSame は、要求のリージョンの設定が宣言とちょうど同じときだけ、空の理由を返す。
 func registryScanningSame(c *client, n denyNames) (string, error) {
 	var resp struct {
 		Config *map[string]json.RawMessage `json:"scanningConfiguration"`
@@ -585,9 +584,8 @@ func readSharing(body *hclsyntax.Body) (string, error) {
 	return values[0], nil
 }
 
-// readRegistryScanning は、aws_ecr_registry_scanning_configuration がちょうど1つ在り、for_each が var.regions で region が
-// each.key（使うリージョンのそれぞれに置く形）で、scan_type と、1つ以上の rule の scan_frequency と、rule ごとに1つ以上の
-// repository_filter の filter・filter_type が literal であることを求めて、その値を読む。
+// readRegistryScanning は、使うリージョンのそれぞれに同じ設定を置く宣言から、registry のスキャンの設定を読む。読めない式や
+// 知らない形は読み飛ばさず、errDeclShape にする。
 func readRegistryScanning(body *hclsyntax.Body) (registryScanning, error) {
 	const typ = "aws_ecr_registry_scanning_configuration"
 
@@ -671,7 +669,6 @@ func isTraversal(attr *hclsyntax.Attribute, root, name string) bool {
 	return ok && a.Name == name
 }
 
-// nestedOnly は、nested の block b がラベルを持たず、allowed のほかの argument と、型 blocks のほかの block を持たないこと。
 func nestedOnly(b *hclsyntax.Block, where string, allowed []string, blocks ...string) error {
 	if len(b.Labels) != 0 {
 		return xerrors.Wrap(errDeclShape, where+" の "+b.Type+" がラベルを持ちます")

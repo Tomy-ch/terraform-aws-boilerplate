@@ -110,7 +110,6 @@ resource "aws_emr_block_public_access_configuration" "this" {
 	}
 }
 `
-	// denyScanningJSON は、denyScanningTF の設定の、GetRegistryScanningConfiguration の scanningConfiguration の形。
 	denyScanningJSON     = `{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}`
 	denyAdminProvidersTF = `provider "aws" {
 	region = "ap-northeast-1"
