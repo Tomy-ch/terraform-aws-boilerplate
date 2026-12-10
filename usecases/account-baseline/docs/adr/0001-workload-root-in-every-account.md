@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-24
 - Scope: account-baseline
-- Related: repository-wide/ADR-0102, repository-wide/ADR-0204, repository-wide/ADR-0604, account-baseline/ADR-0101, account-baseline/ADR-0102, account-baseline/ADR-0103
+- Related: repository-wide/ADR-0102, repository-wide/ADR-0204, repository-wide/ADR-0604, account-baseline/ADR-0101, account-baseline/ADR-0102, account-baseline/ADR-0103, account-baseline/ADR-0105, security-tooling/ADR-0401
 
 ## Context
 
@@ -19,10 +19,11 @@ AWS SRA は、Config と Access Analyzer をアカウントの onboarding と ba
 2. 持つのは、アカウントかリージョンに1つしか置けない安全側の設定だけとする。
    - アカウントに1つ: S3 Public Access Block（4項目）、セキュリティの代替の連絡先、IAM の password policy
    - リージョンごと: EBS の既定の暗号化、外部アクセスの analyzer（type `ACCOUNT`）、AWS Config の記録、VPC Block Public Access（`block-bidirectional`）、SSM document の公開共有の `Disable`、SSM Automation のログの出力先の `CloudWatch`、EMR の block public access（22 だけを許す）
-3. 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知）は持たない。検知の設定・finding・通知の持ち主は `security-tooling` である。検知の有効・無効をアカウントとリージョンへ配る Organizations の policy は `organization-baseline` が持ち、その中身は `security-tooling` が決める。
+   - リージョンごと（使うリージョンだけ）: ECR の registry のスキャンの設定（account-baseline/ADR-0105）
+3. 組織の側の検知（組織の trail、GuardDuty、Config の集約、組織の analyzer、Inspector、Security Hub、検知の通知）は持たない。検知の設定・finding・通知の持ち主は `security-tooling` である。検知の有効・無効をアカウントとリージョンへ配る Organizations の policy は `organization-baseline` が持ち、その中身は `security-tooling` が決める。Inspector の有効化は持たず、メンバーのアカウントの ECR の registry のスキャンの設定（頻度と filter）だけを持つ。頻度と filter は ECR の側でしか変えられず、Inspector の有効化はそれを固定しない（account-baseline/ADR-0105）。
 4. env による違いは `env` の token から導き、機能のフラグを入力に置かない（repository-wide/ADR-0204 (no-generic-escape-hatch)）。
    - `sandbox`: AWS Config を置かない（account-baseline/ADR-0102 (config-recorder-except-sandbox)）
-   - `admin`: IAM の password policy を置かない。管理アカウントの password policy は `organization-baseline` の break-glass が持つ
+   - `admin`: IAM の password policy を置かない。管理アカウントの password policy は `organization-baseline` の break-glass が持つ。ECR の registry のスキャンの設定を置かない。管理アカウントは Inspector の範囲の外である（security-tooling/ADR-0401 決定6）
 5. 出力を持たない。消費者が無い。通知に値する metric を出す resource を持たないので、通知の Topic を受けない（`docs/v1.0-plan/scope.md` 第7節）。
 6. このユースケースは experimental で始める（repository-wide/ADR-0102 (use-case-centric-scope) 決定19-22）。免除されるのは公開契約の後方互換性だけである。
 7. stable へ昇格する条件は、7つのアカウントの env の root から呼ばれ、sandbox の検証を通ったことである。sandbox の検証の形は README の「検証方法」が持つ。

@@ -580,7 +580,7 @@ var entries = map[string]entry{
 		writes: []string{
 			configCLI + " stop-configuration-recorder", configCLI + " delete-configuration-recorder", configCLI + " delete-delivery-channel",
 			configCLI + " delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
-			"ssm update-service-setting", "iam delete-account-alias",
+			"ecr put-registry-scanning-configuration", "ssm update-service-setting", "iam delete-account-alias",
 		},
 		terraform: true, needsEnv: true, baselineDeny: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {

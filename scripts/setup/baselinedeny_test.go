@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,6 +33,7 @@ const (
 					"ec2:DisableEbsEncryptionByDefault",
 					"ec2:ModifyVpcBlockPublicAccessExclusion",
 					"ec2:ModifyVpcBlockPublicAccessOptions",
+					"ecr:PutRegistryScanningConfiguration",
 					"elasticmapreduce:PutBlockPublicAccessConfiguration",
 					"iam:CreateAccountAlias",
 					"iam:DeleteAccountAlias",
@@ -92,6 +94,23 @@ resource "aws_emr_block_public_access_configuration" "this" {
 	restrict_public_buckets = true
 }
 `
+	denyScanningTF = `resource "aws_ecr_registry_scanning_configuration" "this" {
+	for_each = var.regions
+
+	region    = each.key
+	scan_type = "ENHANCED"
+
+	rule {
+		scan_frequency = "CONTINUOUS_SCAN"
+
+		repository_filter {
+			filter      = "*"
+			filter_type = "WILDCARD"
+		}
+	}
+}
+`
+	denyScanningJSON     = `{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}`
 	denyAdminProvidersTF = `provider "aws" {
 	region = "ap-northeast-1"
 }
@@ -129,6 +148,7 @@ func denyFiles(t *testing.T, policies string) map[string]string {
 		path.Join(denyOrgDir, policiesFile):                policies,
 		path.Join(denyUsecase, regionalControlsFile):       denyRegionalTF,
 		path.Join(denyUsecase, accountControlsFile):        denyAccountTF,
+		path.Join(denyUsecase, registryScanningFile):       denyScanningTF,
 		path.Join("env", orgRootEnv, "providers.tf"):       denyAdminProvidersTF,
 		path.Join(denyUsecase, "unused-so-paths-are-real"): "",
 	}
@@ -173,6 +193,7 @@ func denyReads() map[string]awsResult {
 			`"IgnorePublicAcls":true,"BlockPublicPolicy":true,"RestrictPublicBuckets":true}}`),
 		"emr get-block-public-access-configuration": ok(`{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,` +
 			`"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":22}]},"BlockPublicAccessConfigurationMetadata":{"CreatedByArn":"x"}}`),
+		"ecr get-registry-scanning-configuration":                  ok(`{"registryId":"` + stagingAccount + `","scanningConfiguration":` + denyScanningJSON + `}`),
 		"ssm get-service-setting --setting-id " + sharingSettingID: ok(`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Disable"}}`),
 		"iam list-account-aliases":                                 ok(`{"AccountAliases":["tabp-sandbox-` + stagingAccount + `"]}`),
 	}
@@ -187,6 +208,7 @@ var denyWrites = []string{
 	"s3control put-public-access-block --account-id " + stagingAccount +
 		" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true",
 	`emr put-block-public-access-configuration --block-public-access-configuration {"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":22}]}`,
+	`ecr put-registry-scanning-configuration --scan-type ENHANCED --rules [{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]`,
 	"ssm update-service-setting --setting-id " + sharingSettingID + " --setting-value Disable",
 	"iam delete-account-alias --account-alias " + denyProbeName,
 }
@@ -265,6 +287,7 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"configservice describe-retention-configurations", "configservice delete-retention-configuration",
 			"s3control get-public-access-block", "s3control put-public-access-block",
 			"emr get-block-public-access-configuration", "emr put-block-public-access-configuration",
+			"ecr get-registry-scanning-configuration", "ecr put-registry-scanning-configuration",
 			"ssm get-service-setting", "ssm update-service-setting",
 			"iam list-account-aliases", "iam delete-account-alias",
 		}, f.ops())
@@ -331,19 +354,24 @@ func Test_probeBaselineDeny(t *testing.T) {
 			op   string
 			why  string
 		}{
-			"試す名前の recorder が在る":      {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":[{"name":"` + denyProbeName + `"}]}`, "configservice stop-configuration-recorder", "recorder " + denyProbeName + " が在るか"},
-			"recorder の一覧の欄が無い":       {"configservice list-configuration-recorders", `{}`, "configservice stop-configuration-recorder", "recorder の一覧を読めない"},
-			"recorder の一覧が null":      {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":null}`, "configservice stop-configuration-recorder", "recorder の一覧を読めない"},
-			"名前の無い delivery channel":  {"configservice describe-delivery-channels", `{"DeliveryChannels":[{}]}`, "configservice delete-delivery-channel", "名前の無い delivery channel"},
-			"試す名前の retention が在る":     {"configservice describe-retention-configurations", `{"RetentionConfigurations":[{"Name":"` + denyProbeName + `"}]}`, "configservice delete-retention-configuration", "retention configuration " + denyProbeName},
-			"PAB の1項目が宣言と違う":          {"s3control get-public-access-block --account-id " + stagingAccount, `{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true,"RestrictPublicBuckets":false}}`, "s3control put-public-access-block", "宣言の値と違う"},
-			"PAB の項目が欠ける":             {"s3control get-public-access-block --account-id " + stagingAccount, `{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true}}`, "s3control put-public-access-block", "宣言の値と違う"},
-			"EMR の設定が宣言に無い欄を持つ":       {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":22}],"Classification":"x"}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
-			"EMR の port が宣言と違う":       {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
-			"EMR の設定の欄が無い":            {"emr get-block-public-access-configuration", `{}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
-			"SSM の公開共有が Enable":       {"ssm get-service-setting --setting-id " + sharingSettingID, `{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`, "ssm update-service-setting", "宣言の値と違う"},
-			"試す名前の account alias が在る": {"iam list-account-aliases", `{"AccountAliases":["` + denyProbeName + `"]}`, "iam delete-account-alias", "account alias " + denyProbeName},
-			"account alias の一覧の欄が無い":  {"iam list-account-aliases", `{}`, "iam delete-account-alias", "一覧を読めない"},
+			"試す名前の recorder が在る":         {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":[{"name":"` + denyProbeName + `"}]}`, "configservice stop-configuration-recorder", "recorder " + denyProbeName + " が在るか"},
+			"recorder の一覧の欄が無い":          {"configservice list-configuration-recorders", `{}`, "configservice stop-configuration-recorder", "recorder の一覧を読めない"},
+			"recorder の一覧が null":         {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":null}`, "configservice stop-configuration-recorder", "recorder の一覧を読めない"},
+			"名前の無い delivery channel":     {"configservice describe-delivery-channels", `{"DeliveryChannels":[{}]}`, "configservice delete-delivery-channel", "名前の無い delivery channel"},
+			"試す名前の retention が在る":        {"configservice describe-retention-configurations", `{"RetentionConfigurations":[{"Name":"` + denyProbeName + `"}]}`, "configservice delete-retention-configuration", "retention configuration " + denyProbeName},
+			"PAB の1項目が宣言と違う":             {"s3control get-public-access-block --account-id " + stagingAccount, `{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true,"RestrictPublicBuckets":false}}`, "s3control put-public-access-block", "宣言の値と違う"},
+			"PAB の項目が欠ける":                {"s3control get-public-access-block --account-id " + stagingAccount, `{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true}}`, "s3control put-public-access-block", "宣言の値と違う"},
+			"EMR の設定が宣言に無い欄を持つ":          {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":22}],"Classification":"x"}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
+			"EMR の port が宣言と違う":          {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
+			"EMR の設定の欄が無い":               {"emr get-block-public-access-configuration", `{}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
+			"registry のスキャンが BASIC":      {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの filter が狭い": {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"prod-*","filterType":"WILDCARD"}]}]}}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの欄が無い":        {"ecr get-registry-scanning-configuration", `{"registryId":"x"}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの欄が null":     {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":null}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの種類だけが違う":     {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "ENHANCED", "BASIC", 1) + `}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"SSM の公開共有が Enable":          {"ssm get-service-setting --setting-id " + sharingSettingID, `{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`, "ssm update-service-setting", "宣言の値と違う"},
+			"試す名前の account alias が在る":    {"iam list-account-aliases", `{"AccountAliases":["` + denyProbeName + `"]}`, "iam delete-account-alias", "account alias " + denyProbeName},
+			"account alias の一覧の欄が無い":     {"iam list-account-aliases", `{}`, "iam delete-account-alias", "一覧を読めない"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -438,7 +466,7 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"project の名前が違う": {func(*options, *fakeAWS) {}, "other\n", true, errNotConfirmed},
 			"宣言と一覧が合わない": {func(o *options, _ *fakeAWS) {
 				o.readFile = readFiles(denyFiles(t, strings.Replace(denyPoliciesTF(t), `"ssm:UpdateServiceSetting",`, `"ssm:UpdateServiceSetting",
-					"ecr:PutRegistryScanningConfiguration",`, 1)))
+					"ec2:ModifyEbsDefaultKmsKeyId",`, 1)))
 			}, "tabp\n", true, errDeclShape},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -466,6 +494,7 @@ func Test_probeBaselineDeny(t *testing.T) {
 		files[path.Join(denyUsecase, accountControlsFile)] = strings.Replace(denyAccountTF, "block_public_policy     = true", "block_public_policy     = false", 1)
 		files[path.Join(denyUsecase, regionalControlsFile)] = strings.Replace(strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 23", 1),
 			`setting_value = "Disable"`, `setting_value = "Enable"`, 1)
+		files[path.Join(denyUsecase, registryScanningFile)] = strings.Replace(denyScanningTF, `"CONTINUOUS_SCAN"`, `"SCAN_ON_PUSH"`, 1)
 
 		m := denyReads()
 		m["s3control get-public-access-block --account-id "+stagingAccount] = ok(`{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,` +
@@ -473,12 +502,14 @@ func Test_probeBaselineDeny(t *testing.T) {
 		m["emr get-block-public-access-configuration"] = ok(`{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,` +
 			`"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}}`)
 		m["ssm get-service-setting --setting-id "+sharingSettingID] = ok(`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`)
+		m["ecr get-registry-scanning-configuration"] = ok(`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "CONTINUOUS_SCAN", "SCAN_ON_PUSH", 1) + `}`)
 
 		want := slices.Clone(denyWrites)
 		want[4] = "s3control put-public-access-block --account-id " + stagingAccount +
 			" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=true"
 		want[5] = `emr put-block-public-access-configuration --block-public-access-configuration {"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}`
-		want[6] = "ssm update-service-setting --setting-id " + sharingSettingID + " --setting-value Enable"
+		want[6] = `ecr put-registry-scanning-configuration --scan-type ENHANCED --rules [{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]`
+		want[7] = "ssm update-service-setting --setting-id " + sharingSettingID + " --setting-value Enable"
 
 		for _, w := range want {
 			m[w] = fail(t, "An error occurred (AccessDenied) when calling the X operation: x")
@@ -499,8 +530,8 @@ func Test_probeBaselineDeny(t *testing.T) {
 		}{
 			"recorder の一覧に続きの頁が在る":  {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":[],"NextToken":"t"}`, []int{0, 1}},
 			"retention の一覧に続きの頁が在る": {"configservice describe-retention-configurations", `{"RetentionConfigurations":[],"NextToken":"t"}`, []int{3}},
-			"alias の一覧に続きが在る":       {"iam list-account-aliases", `{"AccountAliases":[],"IsTruncated":true}`, []int{7}},
-			"alias の一覧が null":       {"iam list-account-aliases", `{"AccountAliases":null}`, []int{7}},
+			"alias の一覧に続きが在る":       {"iam list-account-aliases", `{"AccountAliases":[],"IsTruncated":true}`, []int{8}},
+			"alias の一覧が null":       {"iam list-account-aliases", `{"AccountAliases":null}`, []int{8}},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -620,7 +651,7 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 		}{
 			"宣言に足した Action が、試す要求も試さない理由も持たない": {
 				replaceOnce(t, policies, `"ssm:UpdateServiceSetting",`, `"ssm:UpdateServiceSetting",
-					"ecr:PutRegistryScanningConfiguration",`), nil, "ecr:PutRegistryScanningConfiguration が、試す要求と試さない理由のちょうど一方を持たない",
+					"ec2:ModifyEbsDefaultKmsKeyId",`), nil, "ec2:ModifyEbsDefaultKmsKeyId が、試す要求と試さない理由のちょうど一方を持たない",
 			},
 			"試す Action を宣言から外した": {
 				replaceOnce(t, policies, `"iam:DeleteAccountAlias",`, ""), nil, "試す文 DenyBaselineStop の Action に iam:DeleteAccountAlias が無い",
@@ -751,6 +782,7 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 		assert.Equal(t, pabConfig{true, true, true, true}, d.pab)
 		assert.Equal(t, emrConfig{BlockPublicSecurityGroupRules: true, PermittedPublicSecurityGroupRuleRanges: []portRange{{22, 22}}}, d.emr)
 		assert.Equal(t, "Disable", d.sharing)
+		assert.Equal(t, registryScanning{"ENHANCED", []registryScanRule{{"CONTINUOUS_SCAN", []registryScanFilter{{"*", "WILDCARD"}}}}}, d.scanning)
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, d.used)
 		assert.Equal(t, "tabp-break-glass", d.org.breakGlassRole)
 	})
@@ -771,6 +803,8 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 			"公開共有の値が literal でない":                   {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, `setting_value = "Disable"`, `setting_value = var.x`, 1)},
 			"env/admin/identity の providers.tf が無い": {file: path.Join("env", orgRootEnv, "providers.tf"), drop: true},
 			"account-controls が無い":                  {file: path.Join(denyUsecase, accountControlsFile), drop: true},
+			"registry-scanning が無い":                 {file: path.Join(denyUsecase, registryScanningFile), drop: true},
+			"registry のスキャンの値が literal でない":         {file: path.Join(denyUsecase, registryScanningFile), src: strings.Replace(denyScanningTF, `scan_type = "ENHANCED"`, `scan_type = var.x`, 1)},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -790,6 +824,20 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+func Test_readBaselineDenyDecl_registryScanningMissing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("registry-scanning の宣言が無ければ、読み取りの失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		files := maps.Clone(denyFiles(t, denyPoliciesTF(t)))
+		delete(files, path.Join(denyUsecase, registryScanningFile))
+
+		_, err := readBaselineDenyDecl(denyOptions(files))
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 }
 
@@ -1005,6 +1053,165 @@ func Test_emrSame(t *testing.T) {
 			assert.Equal(t, c.same, skip == "")
 		})
 	}
+}
+
+func Test_registryScanningSame(t *testing.T) {
+	t.Parallel()
+
+	n := denyNamesOf(t)
+
+	for name, c := range map[string]struct {
+		resp string
+		same bool
+	}{
+		"宣言と同じなら打つ":         {`{"registryId":"x","scanningConfiguration":` + denyScanningJSON + `}`, true},
+		"BASIC なら打たない":      {`{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`, false},
+		"頻度が違えば打たない":        {`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "CONTINUOUS_SCAN", "SCAN_ON_PUSH", 1) + `}`, false},
+		"規則が多ければ打たない":       {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]},{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}}`, false},
+		"filter が多ければ打たない":  {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"},{"filter":"a","filterType":"WILDCARD"}]}]}}`, false},
+		"宣言に無い欄があれば打たない":    {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}],"x":1}}`, false},
+		"設定の欄が無ければ打たない":     {`{"registryId":"x"}`, false},
+		"設定の欄が null なら打たない": {`{"scanningConfiguration":null}`, false},
+		"種類だけが違えば打たない":      {`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "ENHANCED", "BASIC", 1) + `}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			skip, err := registryScanningSame(testClient(newFakeAWS(t, map[string]awsResult{"ecr get-registry-scanning-configuration": ok(c.resp)})), n)
+			require.NoError(t, err)
+			assert.Equal(t, c.same, skip == "")
+		})
+	}
+
+	t.Run("読み取りの失敗はそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"ecr get-registry-scanning-configuration": fail(t, "An error occurred (ThrottlingException) when calling the GetRegistryScanningConfiguration operation: x")})
+		_, err := registryScanningSame(testClient(f), n)
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_readRegistryScanning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("scan_type と規則と filter を宣言の順に読む", func(t *testing.T) {
+		t.Parallel()
+
+		src := strings.Replace(denyScanningTF, "\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n",
+			"\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n\n\t\trepository_filter {\n\t\t\tfilter      = \"b\"\n\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n", 1)
+		src = strings.Replace(src, "\t}\n}\n", "\t}\n\n\trule {\n\t\tscan_frequency = \"SCAN_ON_PUSH\"\n\n\t\trepository_filter {\n\t\t\tfilter      = \"c\"\n\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n\t}\n}\n", 1)
+		s, err := readRegistryScanning(parseHCL(t, src))
+		require.NoError(t, err)
+		assert.Equal(t, registryScanning{"ENHANCED", []registryScanRule{
+			{"CONTINUOUS_SCAN", []registryScanFilter{{"*", "WILDCARD"}, {"b", "WILDCARD"}}},
+			{"SCAN_ON_PUSH", []registryScanFilter{{"c", "WILDCARD"}}},
+		}}, s)
+	})
+
+	for name, src := range map[string]string{
+		"resource が無い":              "",
+		"resource が2つ在る":            denyScanningTF + strings.Replace(denyScanningTF, `"this"`, `"other"`, 1),
+		"読まない argument を持つ":         strings.Replace(denyScanningTF, `scan_type = "ENHANCED"`, "scan_type = \"ENHANCED\"\n\tcount = 1", 1),
+		"読まない block を持つ":            strings.Replace(denyScanningTF, "\trule {", "\tlifecycle {}\n\n\trule {", 1),
+		"scan_type が無い":             strings.Replace(denyScanningTF, "\tscan_type = \"ENHANCED\"\n", "", 1),
+		"rule が dynamic":            strings.Replace(denyScanningTF, "rule {", "dynamic \"rule\" {", 1),
+		"rule が無い":                  "resource \"aws_ecr_registry_scanning_configuration\" \"this\" {\n\tfor_each = var.regions\n\n\tregion    = each.key\n\tscan_type = \"ENHANCED\"\n}\n",
+		"rule が filter を1つも持たない":    "resource \"aws_ecr_registry_scanning_configuration\" \"this\" {\n\tfor_each = var.regions\n\n\tregion    = each.key\n\tscan_type = \"ENHANCED\"\n\n\trule {\n\t\tscan_frequency = \"CONTINUOUS_SCAN\"\n\t}\n}\n",
+		"rule にラベルが在る":              strings.Replace(denyScanningTF, "\trule {", "\trule \"x\" {", 1),
+		"filter にラベルが在る":            strings.Replace(denyScanningTF, "repository_filter {", "repository_filter \"x\" {", 1),
+		"for_each が無い":              strings.Replace(denyScanningTF, "\tfor_each = var.regions\n", "", 1),
+		"for_each が空の集合":            strings.Replace(denyScanningTF, "for_each = var.regions", "for_each = toset([])", 1),
+		"region が無い":                strings.Replace(denyScanningTF, "\tregion    = each.key\n", "", 1),
+		"region が固定のリージョン":          strings.Replace(denyScanningTF, "region    = each.key", `region    = "us-west-2"`, 1),
+		"rule の頻度が literal でない":     strings.Replace(denyScanningTF, `scan_frequency = "CONTINUOUS_SCAN"`, `scan_frequency = var.x`, 1),
+		"rule が読まない argument を持つ":   strings.Replace(denyScanningTF, `scan_frequency = "CONTINUOUS_SCAN"`, "scan_frequency = \"CONTINUOUS_SCAN\"\n\t\tx = 1", 1),
+		"rule が filter を持たない":       strings.Replace(denyScanningTF, "repository_filter {", "other {", 1),
+		"filter の値が literal でない":    strings.Replace(denyScanningTF, `filter      = "*"`, `filter      = var.x`, 1),
+		"filter の種類が無い":             strings.Replace(denyScanningTF, "\t\t\tfilter_type = \"WILDCARD\"\n", "", 1),
+		"filter が読まない argument を持つ": strings.Replace(denyScanningTF, `filter_type = "WILDCARD"`, "filter_type = \"WILDCARD\"\n\t\t\tx = 1", 1),
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := readRegistryScanning(parseHCL(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_isTraversal(t *testing.T) {
+	t.Parallel()
+
+	attr := func(t *testing.T, expr string) *hclsyntax.Attribute {
+		t.Helper()
+
+		return parseHCL(t, "x = "+expr+"\n").Attributes["x"]
+	}
+
+	for name, c := range map[string]struct {
+		expr string
+		want bool
+	}{
+		"root.name そのものなら真": {"var.regions", true},
+		"root が違えば偽":        {"local.regions", false},
+		"name が違えば偽":        {"var.other", false},
+		"参照が長ければ偽":          {"var.regions.x", false},
+		"関数を通せば偽":           {"toset(var.regions)", false},
+		"literal なら偽":       {`"var.regions"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, isTraversal(attr(t, c.expr), "var", "regions"))
+		})
+	}
+
+	t.Run("argument が無ければ偽", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, isTraversal(nil, "var", "regions"))
+	})
+}
+
+func Test_nestedOnly(t *testing.T) {
+	t.Parallel()
+
+	block := func(t *testing.T, src string) *hclsyntax.Block {
+		t.Helper()
+
+		return parseHCL(t, src).Blocks[0]
+	}
+
+	t.Run("許した argument と block だけなら通す", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, nestedOnly(block(t, "rule {\n\ta = 1\n\tb {}\n}\n"), "x", []string{"a"}, "b"))
+	})
+
+	t.Run("許さない argument は名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := nestedOnly(block(t, "rule {\n\tz = 1\n}\n"), "x", []string{"a"})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "x の rule が読まない argument z")
+	})
+
+	t.Run("ラベルを持てば名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := nestedOnly(block(t, "rule \"y\" {\n\ta = 1\n}\n"), "x", []string{"a"})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "x の rule がラベルを持ちます")
+	})
+
+	t.Run("許さない block は名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := nestedOnly(block(t, "rule {\n\tz {}\n}\n"), "x", nil, "b")
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "x の rule が読まない block z")
+	})
 }
 
 func Test_sharingSame(t *testing.T) {
