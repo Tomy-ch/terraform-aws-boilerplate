@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // runConfig は、.editorconfig-checker.json が `{}` であることを確かめ、本走査の対象（-dry-run の一覧）が git の

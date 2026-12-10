@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // prepareWork は、root の下の作業ディレクトリ tmp/secret-scan/<name> を workdir.Recreate で作り直し、そのパスと、

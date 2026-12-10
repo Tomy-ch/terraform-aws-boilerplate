@@ -15,7 +15,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 作業ツリーへ残っても正体が分かる名前にする。

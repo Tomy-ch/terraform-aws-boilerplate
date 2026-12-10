@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/mdscan"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const validSection = `## 公式実装の参照（ADR-0206 決定7・8）

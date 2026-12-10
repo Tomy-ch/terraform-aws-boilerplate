@@ -9,9 +9,9 @@ import (
 	"os/exec"
 	"strconv"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // fixture の、作業ディレクトリからの相対の名前。driver（scripts/replica-test）と、fixture に terraform を起動する段

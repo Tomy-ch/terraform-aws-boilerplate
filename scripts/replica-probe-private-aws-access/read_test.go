@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
 
 func fake(t *testing.T, key string, r replicatest.Result) replica.AWSFunc {

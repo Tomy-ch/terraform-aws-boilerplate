@@ -26,8 +26,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 秘密の走査が読む抑止のファイルを足したときは、ここにも足す。

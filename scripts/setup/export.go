@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // publishingStatus は、書き出せている書き出し先の状態（GuardDuty API Reference の DescribePublishingDestination）。

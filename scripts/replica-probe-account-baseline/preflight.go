@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 // preflight は、作る前の段（宣言の pre_probes）です。recorder を置く region のそれぞれに、利用者の recorder・delivery channel・

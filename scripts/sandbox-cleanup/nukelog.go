@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
 )
 
 // aws-nuke v3.69.1（libnuke v1.3.0）が --log-format json で書く行のうち、この driver が読む文。版を上げる変更は、ここを

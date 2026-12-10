@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // maxGoProxyProbes は go backend で公開時刻を問い合わせる版数の上限。module proxy は版の一覧に

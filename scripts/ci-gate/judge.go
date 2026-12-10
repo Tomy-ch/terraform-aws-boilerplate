@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // changesJob は、gate の workflow で走るべき検査を決める job の id。

@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/mdscan"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // File は一覧を持つ ADR の、リポジトリの直下からのパスです。
