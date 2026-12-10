@@ -106,6 +106,27 @@ deny contains msg if {
 expected_role_name := concat("", [trim_suffix(trail_string("name"), "-organization"), "-security-sec-audit-reader"]) if endswith(trail_string("name"), "-organization")
 
 deny contains msg if {
+	well_formed
+	trail_string("name")
+	not expected_role_name
+	msg := sprintf("[PLAN-SECTOOL-16] 組織の trail の名前 %s が <project>-organization の形ではなく、調査用の role の名前を組めません", [trail_string("name")])
+}
+
+# 保管庫の Bucket の名前は、wildcard と policy 変数を持たない S3 の Bucket の名前に限る。trail の値と inline policy の値を同じに
+# 崩しても、完全一致だけでは落ちない。
+archive_bucket_name := v if {
+	v := trail_string("s3_bucket_name")
+	regex.match(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, v)
+}
+
+deny contains msg if {
+	well_formed
+	trail_string("s3_bucket_name")
+	not archive_bucket_name
+	msg := sprintf("[PLAN-SECTOOL-16] 組織の trail の s3_bucket_name %s が S3 の Bucket の名前ではありません", [trail_string("s3_bucket_name")])
+}
+
+deny contains msg if {
 	role_name
 	expected_role_name
 	role_name != expected_role_name
@@ -224,7 +245,7 @@ bucket_arn := r if {
 	rs := lib.as_array(object.get(s, "Resource", []))
 	count(rs) == 1
 	r := rs[0]
-	r == sprintf("arn:%s:s3:::%s", [boundary_partition, trail_string("s3_bucket_name")])
+	r == sprintf("arn:%s:s3:::%s", [boundary_partition, archive_bucket_name])
 }
 
 plain_allow(s, keys) if {
@@ -350,9 +371,18 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-16] %s: %s の付与先の role の名前が plan で決まらないので、調査用の role %s への付与でないことを確かめられません", [c.path, c.rc.address, address("role")])
 }
 
+# 印の無い null は、role に付けない attachment（user か group だけ）として空と読む。配列の中の null は、決まらない名前と読む。
 every_role_known(rc) if {
 	not lib.unknown_value(object.get(object.get(rc.change, "after_unknown", {}), "roles", false))
-	every r in lib.as_array(object.get(object.get(rc.change, "after", {}), "roles", [])) {
+	roles := object.get(object.get(rc.change, "after", {}), "roles", null)
+	roles == null
+}
+
+every_role_known(rc) if {
+	not lib.unknown_value(object.get(object.get(rc.change, "after_unknown", {}), "roles", false))
+	roles := object.get(object.get(rc.change, "after", {}), "roles", null)
+	is_array(roles)
+	every r in roles {
 		is_string(r)
 	}
 }

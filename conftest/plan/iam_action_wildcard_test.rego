@@ -358,3 +358,11 @@ test_violation_cross_account_key_readers_not_array_or_duplicated if {
 	msgs := p.deny with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl[0]
 	count([m | some m in msgs; contains(m, "KMS の暗号操作 kms:decrypt")]) == 1
 }
+
+# 形の崩れた要素は、宣言の診断を出し、その要素で文を外さない。
+test_violation_malformed_element_does_not_exempt if {
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	msgs := p.deny with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as [{"address": reader_address, "sid": "DecryptArchiveViaS3", "x": 1}]
+	fixture.has("[PLAN-IAM-04] data.policy_plan.cross_account_key_readers[0]", msgs)
+	count([m | some m in msgs; contains(m, "KMS の暗号操作 kms:decrypt")]) == 1
+}
