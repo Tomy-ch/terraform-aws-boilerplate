@@ -1,5 +1,5 @@
-# deployment-identity の CI の role で、ARN の region を `*` にした Allow が、同じ role の inline policy の
-# aws:RequestedRegion の Deny で宣言のリージョンに限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
+# deployment-identity の CI の role で、ARN の region を `*` にした Allow が、同じ role の inline policy か、同じ role に付く
+# customer managed policy の aws:RequestedRegion の Deny で宣言のリージョンに限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
 # 費用の掛かる検知と記録の service の Action は使うリージョンに、ほかは既定で有効な集合に限る（ADR-0209 決定1・8）。
 package plan.deployment_identity_region_deny
 
@@ -84,6 +84,10 @@ roles := {
 		"inline": object.get(object.get(di, "apply_role", {}), "policy", ""),
 		"managed": [p | some k in ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read", "audit_evidence", "image_registry", "image_registry_read"]; p := object.get(wl, k, ""); p != ""; not p in lib.env_excluded],
 	},
+	"apply_identity": {
+		"inline": object.get(object.get(di, "apply_identity_role", {}), "policy", ""),
+		"managed": [p | some p in lib.as_array(object.get(object.get(di, "apply_identity_role", {}), "managed_policies", [])); not p in lib.env_excluded],
+	},
 }
 
 # region の部分に * か ? を含む ARN（partition と service の形を問わない）。
@@ -102,14 +106,24 @@ wildcard_allows contains {"role": role, "path": r.document.path, "address": r.do
 	some res in lib.as_array(object.get(s, "Resource", []))
 	region_wildcard(res)
 	some a in lib.lower_all(object.get(s, "Action", []))
+	checked_action(role, a)
 }
 
-# リージョンを限る Deny: Resource が "*" だけで、条件が StringNotEquals の aws:RequestedRegion だけのもの。
+# apply-identity は、使うリージョンに置く resource（委任管理者の指定）の Action だけを見る。ほかの region が `*` の Allow
+# （StackSet の type の ARN）は、cloudformation:TargetRegion の条件で provider の region に限る（deployment-identity/ADR-0201
+# 決定4）もので、repository-wide/ADR-0209 の集合に置く resource ではない。
+checked_action(role, _) if role != "apply_identity"
+
+checked_action("apply_identity", a) if used_action(a)
+
+# リージョンを限る Deny: Resource が "*" だけで、条件が StringNotEquals の aws:RequestedRegion だけのもの。plan と apply の role
+# は inline policy からだけ（deployment-identity/ADR-0201 決定13）、apply-identity は inline policy と、その role に付く customer
+# managed policy から拾う（repository-wide/ADR-0209 決定4、委任管理者の Deny は ADR-0201 決定7 の -governance-2 に在る）。
 region_denies contains {"role": role, "path": r.document.path, "actions": lib.lower_all(s.Action), "regions": {v | some v in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])}} if {
 	some role, cfg in roles
 	some r in lib.readable
 	r.document.attr == "policy"
-	r.document.address == cfg.inline
+	r.document.address in region_deny_sources(role, cfg)
 	some s in lib.statements(r.body)
 	s.Effect == "Deny"
 	"Action" in object.keys(s)
@@ -117,6 +131,10 @@ region_denies contains {"role": role, "path": r.document.path, "actions": lib.lo
 	object.keys(object.get(s, "Condition", {})) == {"StringNotEquals"}
 	object.keys(s.Condition.StringNotEquals) == {"aws:RequestedRegion"}
 }
+
+region_deny_sources("apply_identity", cfg) := array.concat([cfg.inline], cfg.managed)
+
+region_deny_sources(role, cfg) := [cfg.inline] if role != "apply_identity"
 
 covered(role, action) if {
 	some d in region_denies
@@ -153,7 +171,7 @@ deny contains msg if {
 deny contains msg if {
 	some x in wildcard_allows
 	not covered(x.role, x.action)
-	msg := sprintf("[PLAN-REGION-01] %s: %s の Allow が、ARN の region を * にして %s を許していますが、%s の role の inline policy に、それを aws:RequestedRegion が宣言のリージョンの外のとき拒む Deny がありません（使うリージョンに限る service の Action は使うリージョンの外。repository-wide/ADR-0209 決定4）", [x.path, x.address, x.action, x.role])
+	msg := sprintf("[PLAN-REGION-01] %s: %s の Allow が、ARN の region を * にして %s を許していますが、%s の role の Deny の置き場（plan と apply は inline policy、apply-identity は inline policy とその role に付く customer managed policy）に、それを aws:RequestedRegion が宣言のリージョンの外のとき拒む Deny がありません（使うリージョンに限る service の Action は使うリージョンの外。repository-wide/ADR-0209 決定4）", [x.path, x.address, x.action, x.role])
 }
 
 deny contains msg if {

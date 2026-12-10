@@ -145,9 +145,11 @@ type inspectorEffective struct {
 	enable, disable map[string][]string
 }
 
-// readInspectorEffective は、対象の実効の Inspector の policy。無いと読むのは、失敗の error code が
-// effectivePolicyNotFound のときだけ。文書は演算子を除いた形（一覧は文字列の配列）で読み、それ以外の形は errAWSResponse。
-func readInspectorEffective(c *client, target string) (inspectorEffective, bool, error) {
+// readInspectorEffective は、対象の実効の Inspector の policy。name は誤りの文言に出す対象の名前。無いと読むのは、
+// 失敗の error code が effectivePolicyNotFound のときと、成功の PolicyContent が key を1つも持たない JSON の object
+// （policy の当たらないアカウントで返る形）のときだけ。文書は演算子を除いた形（一覧は文字列の配列）で読み、空の文字列・
+// object でない JSON・inspector.enablement を持たない object を含め、それ以外の形は errAWSResponse。
+func readInspectorEffective(c *client, target, name string) (inspectorEffective, bool, error) {
 	var resp struct {
 		EffectivePolicy struct {
 			PolicyContent string `json:"PolicyContent"`
@@ -160,10 +162,23 @@ func readInspectorEffective(c *client, target string) (inspectorEffective, bool,
 			return inspectorEffective{}, false, nil
 		}
 
-		return inspectorEffective{}, false, quietAWS("organizations describe-effective-policy", err)
+		if !xerrors.Is(err, errAWSFailed) {
+			return inspectorEffective{}, false, xerrors.Wrap(err, "organizations describe-effective-policy（"+name+"）")
+		}
+
+		return inspectorEffective{}, false, quietAWS("organizations describe-effective-policy（"+name+"）", err)
 	}
 
-	what := "organizations describe-effective-policy: "
+	what := "organizations describe-effective-policy（" + name + "）: "
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(resp.EffectivePolicy.PolicyContent), &top); err != nil || top == nil {
+		return inspectorEffective{}, false, xerrors.Wrap(errAWSResponse, what+"PolicyContent が JSON の object ではありません")
+	}
+
+	if len(top) == 0 {
+		return inspectorEffective{}, false, nil
+	}
 
 	var doc struct {
 		Inspector *struct {
@@ -654,12 +669,12 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 			continue
 		}
 
-		e, found, err := readInspectorEffective(o.orgAWS, a.ID)
+		name := world.names[a.ID]
+
+		e, found, err := readInspectorEffective(o.orgAWS, a.ID, name)
 		if err != nil {
 			return err
 		}
-
-		name := world.names[a.ID]
 
 		if !inScope[a.ID] {
 			r.check(!found, name+"（範囲の外）に実効の Inspector の policy が無い")
@@ -677,7 +692,7 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		r.check(same, name+" の実効の Inspector の policy が宣言と一致する"+map[bool]string{true: "", false: "（" + diff + "）"}[same])
 	}
 
-	_, found, err := readInspectorEffective(o.orgAWS, world.management)
+	_, found, err := readInspectorEffective(o.orgAWS, world.management, "管理アカウント")
 	if err != nil {
 		return err
 	}
