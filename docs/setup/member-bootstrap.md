@@ -133,6 +133,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 
 - Chatbot への Slack の workspace の認可（下の手順1。アカウントごとに1回）
 - 購読の張り直し（`make setup-ops-notification-resubscribe`。下の手順8）
+- v1.0.0 まで、workspace の確かめ（`make setup-ops-notification-workspace-check`。下の手順2）。Chatbot は us-west-2 に在り、使うリージョンの外の要求は、break-glass の role のほかは SCP が拒む <!-- v1.0.0 で削除: #141 -->
 - account-baseline の代替の連絡先の parameter を置くこと（[`account-baseline.md`](account-baseline.md) の 3.2。アカウントごとに、workload root が account-baseline を呼ぶ変更の merge の前に1回と、連絡先を変えるとき）
 - v1.0.0 まで、所有者が identity root と workload root を手元から plan して apply すること（[`organization-baseline.md`](organization-baseline.md) の 3.14） <!-- v1.0.0 で削除: #141 -->
 - 鍵と Topic の人手の削除。CI の apply の role はそれらの削除の権限を持たず、`plan.stateful_protection` も削除の plan を落とす。戻すときは、`conftest/plan/decl.json` の `stateful_protection.allow` に address と理由を足す Pull Request を経てから消す（鍵は削除の予約で、30日待つ）
@@ -146,6 +147,8 @@ workload root を足す Pull Request の release への merge の前に行う。
    make setup-ops-notification-workspace-check PROFILE=<そのアカウントの profile> ENV=<env>
    make setup-ops-notification-chatbot-role-check PROFILE=<そのアカウントの profile> ENV=<env>
    ```
+
+   v1.0.0 まで、workspace-check の `PROFILE` には、そのアカウントの break-glass の role の profile を渡す（[`ops-notification.md`](ops-notification.md) の 3.2）。 <!-- v1.0.0 で削除: #141 -->
 
 その Pull Request の release への merge の後に、リポジトリの管理者が次を行う。
 

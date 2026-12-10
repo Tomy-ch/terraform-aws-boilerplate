@@ -41,7 +41,9 @@ make setup-ops-notification-chatbot-role-check PROFILE=<そのアカウントの
 
 ### 3.2 Chatbot に Slack の workspace を認可する
 
-メンバーのアカウントでは、使うリージョンの外への要求を SCP（`deny-enable-region`）が拒み、Chatbot は us-west-2 に在る。そのため、この節の 3.2・3.3 手順1 と 3.4 手順2 は、v1.0.0 まで、そのアカウントの break-glass の role（その profile を `PROFILE` に渡す）で行う。この role は、使うリージョンの外への要求の拒否の例外である（organization-baseline/ADR-0101 決定9 の但し書き）。管理アカウントは SCP の外なので、これまでどおりの profile で行う。 <!-- v1.0.0 で削除: #141 -->
+Chatbot は us-west-2 に在り、使うリージョンの外である。管理アカウントでは、`organization_admin` の permission set も使うリージョンの外の要求を拒むので（repository-wide/ADR-0209 決定9）、3.2・3.3 手順1・3.4 手順2 は管理アカウントの break-glass の role（その profile を `PROFILE` に渡す）で行う。メンバーのアカウントでは、使うリージョンの外への要求を SCP（`deny-enable-region`）が拒む。
+
+v1.0.0 まで、メンバーのアカウントでも、同じ手順をそのアカウントの break-glass の role で行う。この role は、使うリージョンの外への要求の拒否の例外である（organization-baseline/ADR-0101 決定9 の但し書き）。 <!-- v1.0.0 で削除: #141 -->
 
 1. そのアカウントのコンソールで、「Amazon Q Developer in chat applications」（旧 AWS Chatbot）を開く
 2. 「チャットクライアント」で「Slack」を選び、「クライアントを設定」を押す（日本語のコンソールでの表記）
