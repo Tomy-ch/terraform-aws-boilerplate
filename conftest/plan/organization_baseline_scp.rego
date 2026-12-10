@@ -162,7 +162,7 @@ deny contains msg if {
 deny contains msg if {
 	is_object(object.get(data.policy_plan, "organization_baseline", null))
 	not guardduty_decl_valid
-	msg := "[PLAN-ORG-00] 宣言 organization_baseline.guardduty の features（foundational を含む空でない文字列の並び）か runtime_agents（空でない文字列の並び）が無いか、形が違います"
+	msg := "[PLAN-ORG-00] 宣言 organization_baseline.guardduty の features（foundational を含み runtime_monitoring を含まない、重複と空の文字列の無い並び）か runtime_agents（重複と空の文字列の無い並び）が無いか、形が違います"
 }
 
 strings_nonempty(xs) if {
@@ -184,10 +184,21 @@ inspector_decl_valid if {
 
 # runtime_monitoring を常に有効にするので、同じブロックに foundational が要る（Organizations User Guide の GuardDuty
 # policy syntax の "Within any block, foundational must be enabled if any other feature in that same block is enabled."）。
+# 期待のブロックは並びを object にして組むので、重複・空の文字列・features の中の runtime_monitoring は object の中で消える。
+# 組む前に拒む。
 guardduty_decl_valid if {
-	strings_nonempty(guardduty_decl.features)
+	unique_names(guardduty_decl.features)
 	"foundational" in guardduty_decl.features
-	strings_nonempty(guardduty_decl.runtime_agents)
+	not "runtime_monitoring" in guardduty_decl.features
+	unique_names(guardduty_decl.runtime_agents)
+}
+
+unique_names(xs) if {
+	strings_nonempty(xs)
+	every x in xs {
+		x != ""
+	}
+	count(xs) == count({x | some x in xs})
 }
 
 deny contains msg if {
