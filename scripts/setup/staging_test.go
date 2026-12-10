@@ -1839,6 +1839,63 @@ func Test_stagingProbes(t *testing.T) {
 
 	// 拒まれなかったときに role を作らないことは、信頼の文書が壊れていることだけに依る（IAM API Reference「CreateRole」の
 	// MalformedPolicyDocument）。
+	// 別の project・region・アカウントで組み、名前や path を固定の値に縮めた実装を落とす。引数は aws CLI へ1つずつ渡るので、
+	// 連結した文字列ではなく、要素の列で比べる。
+	t.Run("IAM Identity Center の2つの要求は、前提の読み取りと書き込みに、固定の形の引数の列を渡す", func(t *testing.T) {
+		t.Parallel()
+
+		other := stagingNames{partition: "aws-us-gov", account: "210987654321", region: "us-gov-west-1", project: "other", decl: n.decl}
+		want := map[string][2][]string{
+			"DenyIdentityCenterRoleChange": {
+				{"iam", "get-role", "--role-name", "AWSReservedSSO_other-staging-probe"},
+				{
+					"iam", "create-role", "--role-name", "AWSReservedSSO_other-staging-probe",
+					"--path", "/aws-reserved/sso.amazonaws.com/us-gov-west-1/", "--assume-role-policy-document", "staging-probe-malformed",
+				},
+			},
+			"DenyIdentityCenterSamlProviderChange": {
+				{"iam", "get-saml-provider", "--saml-provider-arn", "arn:aws-us-gov:iam::210987654321:saml-provider/AWSSSO_other-staging-probe_DO_NOT_DELETE"},
+				{"iam", "delete-saml-provider", "--saml-provider-arn", "arn:aws-us-gov:iam::210987654321:saml-provider/AWSSSO_other-staging-probe_DO_NOT_DELETE"},
+			},
+		}
+
+		for sid, w := range want {
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
+			require.GreaterOrEqual(t, i, 0, sid)
+
+			p := stagingProbes[i]
+			assert.Equal(t, w[1], p.args(other), sid)
+
+			f := newFakeAWS(t, map[string]awsResult{strings.Join(w[0], " "): fail(t, "An error occurred (NoSuchEntity) when calling the "+
+				map[string]string{"DenyIdentityCenterRoleChange": "GetRole", "DenyIdentityCenterSamlProviderChange": "GetSAMLProvider"}[sid]+" operation: x")})
+			skip, err := p.pre(testClient(f), other)
+			require.NoError(t, err, sid)
+			assert.Empty(t, skip, sid)
+			assert.Equal(t, []string{strings.Join(w[0], " ")}, f.joined(), sid)
+		}
+
+		assert.Equal(t, "arn:aws-us-gov:iam::210987654321:role/aws-reserved/sso.amazonaws.com/us-gov-west-1/AWSReservedSSO_other-staging-probe",
+			stagingProbes[slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyIdentityCenterRoleChange" })].resource(other))
+	})
+
+	// 無いことの根拠にするのは、その読み取りの操作の NoSuchEntity だけである。別の IAM の操作の NoSuchEntity では打たない。
+	for sid, c := range map[string][2]string{
+		"DenyIdentityCenterRoleChange":         {"iam get-role --role-name " + stagingIDCRole, "GetSAMLProvider"},
+		"DenyIdentityCenterSamlProviderChange": {"iam get-saml-provider --saml-provider-arn " + stagingIDCSaml, "GetRole"},
+	} {
+		t.Run(sid+" の前提は、別の IAM の操作の NoSuchEntity を無いことの根拠にしない", func(t *testing.T) {
+			t.Parallel()
+
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
+			require.GreaterOrEqual(t, i, 0)
+
+			f := newFakeAWS(t, map[string]awsResult{c[0]: fail(t, "An error occurred (NoSuchEntity) when calling the "+c[1]+" operation: x")})
+			skip, err := stagingProbes[i].pre(testClient(f), n)
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.Empty(t, skip)
+		})
+	}
+
 	t.Run("IAM Identity Center の role の文の要求は、JSON として読めない信頼の文書で、Identity Center の path の role を作る", func(t *testing.T) {
 		t.Parallel()
 
