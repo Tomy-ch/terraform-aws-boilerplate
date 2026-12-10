@@ -1155,3 +1155,26 @@ test_violation_guardduty_expiration_without_size_filter if {
 		said07(replace(valid_full, guardduty_lifecycle(size)), sprintf("%s の規則 expire-after-replication の失効が、0 byte を超える object に限られていません", [decl.guardduty_lifecycle_configuration]))
 	}
 }
+
+test_violation_guardduty_lifecycle_without_expiration if {
+	every rules in [[], [{"id": "x", "status": "Disabled", "expiration": [{"days": 1}]}]] {
+		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": rules})), sprintf("%s が、日数で失効させる有効な規則を持ちません", [decl.guardduty_lifecycle_configuration]))
+	}
+}
+
+test_violation_guardduty_landing_name_unknown if {
+	rcs := replace(valid_full, change(decl.guardduty_landing_bucket, {"object_lock_enabled": false}))
+	said07(rcs, sprintf("%s の名前が plan で決まらないので", [decl.guardduty_landing_bucket]))
+}
+
+test_violation_folder_writer_other_ci_apply_role if {
+	base := guardduty_base({"ap-northeast-1"})
+	other := "arn:aws:iam::123456789012:role/tabp-sandbox-ci-apply"
+	b := [
+		base[0],
+		json.patch(base[1], [{"op": "replace", "path": "/Condition/ArnNotEquals/aws:PrincipalArn", "value": other}]),
+		base[2],
+		json.patch(base[3], [{"op": "replace", "path": "/Condition/ArnEquals/aws:PrincipalArn", "value": other}]),
+	]
+	folder_said(guardduty_with_base(b))
+}

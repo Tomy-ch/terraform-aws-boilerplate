@@ -342,6 +342,13 @@ guardduty_arn := sprintf("arn:%s:s3:::%s", [split(bucket_arn, ":")[1], after("gu
 guardduty_objects := sprintf("%s/*", [guardduty_arn])
 
 deny contains msg if {
+	guardduty_landing_present
+	bucket_arn
+	not guardduty_arn
+	msg := sprintf("[PLAN-AUDIT-07] %s の名前が plan で決まらないので、GuardDuty の受けの Bucket Policy を確かめられません", [address("guardduty_landing_bucket")])
+}
+
+deny contains msg if {
 	some s in statements
 	s.Effect == "Allow"
 	"guardduty.amazonaws.com" in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
@@ -485,8 +492,10 @@ guardduty_regions := {split(d, ":")[3] | some d in guardduty_sources(guardduty_b
 
 expected_folders := {sprintf("%s/AWSLogs/%s/GuardDuty/%s/", [guardduty_arn, a, r]) | some a in guardduty_accounts; some r in guardduty_regions}
 
-guardduty_account := m[1] if {
-	m := regex.find_all_string_submatch_n(`-([0-9]{12})-[a-z0-9-]+-an$`, guardduty_arn, 1)[0]
+# 受けの Bucket の名前（<project>-<env>-audit-gd-<account>-<region>-an）の前半から、log-archive の CI の apply の role
+# （<project>-<env>-ci-apply。deployment-identity の公開契約）を組む。
+expected_folder_writer := sprintf("arn:%s:iam::%s:role/%s-ci-apply", [split(guardduty_arn, ":")[1], m[2], m[1]]) if {
+	m := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:s3:::(.+)-audit-gd-([0-9]{12})-[a-z0-9-]+-an$`, guardduty_arn, 1)[0]
 }
 
 folder_writer := w if {
@@ -497,8 +506,7 @@ folder_writer := w if {
 	}
 	count(ws) == 1
 	some w in ws
-	is_string(w)
-	regex.match(sprintf(`^arn:aws[a-z-]*:iam::%s:role/[A-Za-z0-9+=,.@_-]+-ci-apply$`, [guardduty_account]), w)
+	w == expected_folder_writer
 }
 
 folder_denies_match if {
@@ -548,6 +556,20 @@ guardduty_expiration_keeps_folders(rule) if {
 	filters := object.get(rule, "filter", [])
 	count(filters) == 1
 	filters[0].object_size_greater_than == 0
+}
+
+guardduty_expiration_rules := [rule |
+	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
+	rule.status == "Enabled"
+	some e in object.get(rule, "expiration", [])
+	is_number(object.get(e, "days", null))
+	e.days > 0
+]
+
+deny contains msg if {
+	after("guardduty_lifecycle_configuration")
+	count(guardduty_expiration_rules) == 0
+	msg := sprintf("[PLAN-AUDIT-07] %s が、日数で失効させる有効な規則を持ちません", [address("guardduty_lifecycle_configuration")])
 }
 
 deny contains msg if {

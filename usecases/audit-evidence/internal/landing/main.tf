@@ -163,5 +163,6 @@ resource "aws_s3_object" "folder" {
   bucket = aws_s3_bucket.this.id
   key    = each.value
 
-  depends_on = [aws_s3_bucket_policy.this, aws_s3_bucket_server_side_encryption_configuration.this]
+  # 複製のルールの後に書かないと、folder が保管庫へ複製されない。
+  depends_on = [aws_s3_bucket_policy.this, aws_s3_bucket_server_side_encryption_configuration.this, aws_s3_bucket_replication_configuration.this]
 }
