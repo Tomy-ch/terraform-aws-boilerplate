@@ -10,7 +10,7 @@ cfg := data.policy_plan.image_registry
 
 write_actions := {"ecr:completelayerupload", "ecr:initiatelayerupload", "ecr:putimage", "ecr:uploadlayerpart"}
 
-declared_keys := ["repository", "lifecycle_policy", "repository_policy"]
+declared_keys := ["repository", "lifecycle_policy", "repository_policy", "key_policy"]
 
 declared := [a | some k in declared_keys; a := cfg[k]]
 
@@ -54,6 +54,16 @@ deny contains msg if {
 	some address in declared
 	count({c | some c in lib.changes; lib.strip_index(c.rc.address) == address}) == 0
 	msg := sprintf("[PLAN-ECR-00] %s が入力にありません。address が変わったなら data.policy_plan.image_registry を直してください", [address])
+}
+
+deny contains msg if {
+	not is_string(object.get(object.get(object.get(data.policy_plan, "image_registry", {}), "publisher", {}), "role", null))
+	msg := "[PLAN-ECR-00] 宣言 data.policy_plan.image_registry.publisher.role が無いか、文字列ではありません"
+}
+
+deny contains msg if {
+	count({c | some c in lib.changes; lib.strip_index(c.rc.address) == cfg.publisher.role}) == 0
+	msg := sprintf("[PLAN-ECR-00] %s が入力にありません。address が変わったなら data.policy_plan.image_registry を直してください", [cfg.publisher.role])
 }
 
 deny contains msg if {
@@ -181,4 +191,131 @@ denies_image_deletion(p) if {
 	"ecr:batchdeleteimage" in lib.lower_all(s.Action)
 	not s.NotAction
 	not s.Condition
+}
+
+# 主体としてだけ使う2つの識別子（apply の role と GitHub Actions の OIDC provider の ARN）は、env が名前の規則から組んで渡す。
+# IAM の条件はそれを同じ値に限らないので、plan が独立に読むアカウントと partition と固定の名前から組んだ値と照らす（ADR-0102 決定16）。
+deny contains msg if {
+	some f in input
+	in_scope(f)
+	not source(f)
+	msg := sprintf("[PLAN-ECR-12] %s: 主体の ARN と照らすアカウントと partition を読めません。実 plan では root の data.aws_caller_identity.current の account_id と data.aws_partition.current の partition がちょうど1つずつ plan で読めること、make tf-policy の入力では宣言 data.policy_plan.image_registry.reference の account と partition を求めます", [f.path])
+}
+
+deny contains msg if {
+	some c in principal_changes(cfg.key_policy)
+	not names_only_manager(c)
+	msg := sprintf("[PLAN-ECR-13] %s: %s の RolesViaEcrGrant と RolesViaEcr の文が、ちょうど1つずつ在って、Principal の AWS に arn:<partition>:iam::<account>:role/<name_prefix>-ci-apply だけを名指していません（<partition> と <account> は plan が読む値、<name_prefix> は同じ instance の repository の名前の / の前）", [c.path, c.rc.address])
+}
+
+deny contains msg if {
+	some c in principal_changes(cfg.publisher.role)
+	not trusts_own_provider(c)
+	msg := sprintf("[PLAN-ECR-14] %s: %s の信頼条件の文が、Principal の Federated に arn:<partition>:iam::<account>:oidc-provider/token.actions.githubusercontent.com だけを名指していません（<partition> と <account> は plan が読む値）", [c.path, c.rc.address])
+}
+
+in_scope(f) if {
+	some c in lib.changes
+	c.path == f.path
+	lib.strip_index(c.rc.address) in ({a | some a in declared} | {cfg.publisher.role})
+}
+
+# 実 plan（terraform show -json）は format_version を、make tf-policy の入力（terraform test の test_plan）は
+# plan_format_version を持つ。test_plan は prior_state を持たないので、reference の mock の値を宣言から読む。
+full_plan(f) if "format_version" in object.keys(f.contents)
+
+source(f) := {"account": a, "partition": p} if {
+	full_plan(f)
+	a := data_value(f, "aws_caller_identity", "account_id")
+	p := data_value(f, "aws_partition", "partition")
+	well_formed_source(a, p)
+}
+
+source(f) := {"account": ref.account, "partition": ref.partition} if {
+	not full_plan(f)
+	"plan_format_version" in object.keys(f.contents)
+	ref := cfg.reference
+	is_object(ref)
+	object.keys(ref) == {"account", "partition"}
+	well_formed_source(ref.account, ref.partition)
+}
+
+well_formed_source(account, partition) if {
+	is_string(account)
+	is_string(partition)
+	regex.match(`^[0-9]{12}$`, account)
+	regex.match(`^aws[a-z-]*$`, partition)
+}
+
+# apply まで読みを遅らせた data source は resource_changes に出て、prior_state の値は今回の読みではない。
+data_value(f, type, attr) := v if {
+	address := sprintf("data.%s.current", [type])
+	count([rc | some rc in f.contents.resource_changes; object.get(rc, "mode", "") == "data"; lib.strip_index(rc.address) == address]) == 0
+	rs := [r |
+		some r in object.get(f.contents, ["prior_state", "values", "root_module", "resources"], [])
+		object.get(r, "mode", "") == "data"
+		lib.strip_index(object.get(r, "address", "")) == address
+	]
+	count(rs) == 1
+	rs[0].address == address
+	v := object.get(rs[0].values, attr, null)
+	is_string(v)
+}
+
+source_of(path) := s if {
+	some f in input
+	f.path == path
+	s := source(f)
+}
+
+principal_changes(address) := {c |
+	some c in lib.changes
+	lib.strip_index(c.rc.address) == address
+	c.rc.change.actions != ["forget"]
+}
+
+# 鍵は usecase の instance に1つで、repository はその下の module の instance ごとに在る。
+usecase_instance(address) := regex.replace(address, `\.module\.[a-z0-9_]+(\[[^\]]*\])?\.[a-z0-9_]+\.[a-z0-9_]+$`, "")
+
+name_prefix(c) := prefix if {
+	prefixes := {split(r.name, "/")[0] |
+		some r in declared_repositories
+		r.path == c.path
+		usecase_instance(r.address) == usecase_instance(c.rc.address)
+	}
+	count(prefixes) == 1
+	some prefix in prefixes
+	prefix != ""
+}
+
+document_of(c) := r.body if {
+	some r in lib.readable
+	r.document.path == c.path
+	r.document.address == c.rc.address
+}
+
+names_only_manager(c) if {
+	s := source_of(c.path)
+	role := sprintf("arn:%s:iam::%s:role/%s-ci-apply", [s.partition, s.account, name_prefix(c)])
+	body := document_of(c)
+	every sid in ["RolesViaEcrGrant", "RolesViaEcr"] {
+		named := [x | some x in lib.statements(body); is_object(x); object.get(x, "Sid", null) == sid]
+		count(named) == 1
+		is_object(named[0].Principal)
+		object.keys(named[0].Principal) == {"AWS"}
+		lib.as_array(named[0].Principal.AWS) == [role]
+	}
+}
+
+trusts_own_provider(c) if {
+	s := source_of(c.path)
+	provider := sprintf("arn:%s:iam::%s:oidc-provider/token.actions.githubusercontent.com", [s.partition, s.account])
+	statements := lib.statements(document_of(c))
+	count(statements) > 0
+	every x in statements {
+		is_object(x)
+		is_object(x.Principal)
+		object.keys(x.Principal) == {"Federated"}
+		x.Principal.Federated == provider
+	}
 }
