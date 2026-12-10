@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // plan-permissions の role ごとの文書は plan の resource から導き、address の表を持たない（planDocuments）。

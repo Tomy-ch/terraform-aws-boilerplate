@@ -1,6 +1,6 @@
 package main
 
-import "github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+import "terraform-aws-boilerplate/scripts/lib/replica"
 
 // backendWriteData は、backend-write の TF_DATA_DIR の、作業ディレクトリからの相対の名前。
 const backendWriteData = "backend-write"

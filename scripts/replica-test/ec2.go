@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // vpcKind は、所属で列挙する種類（replica.Kind.Member）の所属先の種類の公開の語。

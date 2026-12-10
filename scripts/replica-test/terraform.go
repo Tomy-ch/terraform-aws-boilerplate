@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tflock"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // destroy の -expect の値。1回目は Bucket Policy を消した後に版の残る Bucket の削除で止まり、版と delete marker を

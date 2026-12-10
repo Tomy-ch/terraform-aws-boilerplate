@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/workdir"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // VPC Block Public Access の create が taint されたときに、所有者（人）が手元から state だけを直す入口

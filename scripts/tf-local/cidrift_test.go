@@ -10,10 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/ownedattrs"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
+	"terraform-aws-boilerplate/scripts/lib/ownedattrs"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // organization-baseline の手順書 3.15 手順3（ec2-defaults を付けると変わって困る resource を、メンバーアカウントで読む）の入口。

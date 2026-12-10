@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"terraform-aws-boilerplate/scripts/lib/lintreport"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 func ptr[T any](v T) *T { return &v }

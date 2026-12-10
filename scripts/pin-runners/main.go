@@ -21,10 +21,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lockfile"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/yamlblock"
+	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/lockfile"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/yamlblock"
 )
 
 const (

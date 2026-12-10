@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitrev"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/gitrev"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // rangeRepo は、起点（HEAD~1）の後ろにテキストの commit を1つ持つリポジトリと、起点の sha である。

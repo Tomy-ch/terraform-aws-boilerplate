@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
 )
 
 // preSet は、照合が余剰とした、過去の run の Bucket と role と、削除待ちでない鍵 otherKey。

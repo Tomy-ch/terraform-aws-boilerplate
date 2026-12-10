@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tflock"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (

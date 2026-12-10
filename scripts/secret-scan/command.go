@@ -4,7 +4,7 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitrev"
+	"terraform-aws-boilerplate/scripts/lib/gitrev"
 )
 
 // toolFunc は、ディレクトリ dir で段 step の道具を起動するコマンドを作ります。rev は範囲の段だけが使う、

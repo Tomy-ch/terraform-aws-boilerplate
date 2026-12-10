@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
+	"terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 )
 
 // lsCopyPrelude は、`<段>.ls` があれば作業ディレクトリの一覧をそこへ書き、`<段>.copy` があれば作業ディレクトリの
