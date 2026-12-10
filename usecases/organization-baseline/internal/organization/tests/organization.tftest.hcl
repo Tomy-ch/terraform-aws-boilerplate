@@ -430,16 +430,17 @@ run "attachments" {
     error_message = "declarative policy とその付け先が、organization-baseline/ADR-0101 決定7（ec2-defaults は Security・Workloads・Sandbox）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
   }
 
-  # 読み取りで確かめてから付け先を広げるので、Sandbox で確かめる段の配置を固定する（organization-baseline/ADR-0101 決定4・13）。
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
       if aws_organizations_policy.this[split("/", k)[0]].type == "INSPECTOR_POLICY"
       } == {
+      "inspector-scans/security"               = "ou-exam-security"
+      "inspector-scans/workloads"              = "ou-exam-workload"
       "inspector-scans/sandbox"                = "ou-exam-sandboxx"
       "inspector-scans/policy-staging-sandbox" = "ou-exam-stagingx"
     }
-    error_message = "Inspector の policy とその付け先が、Sandbox と PolicyStaging の写しの2つと違います（organization-baseline/ADR-0101 決定4・13）。"
+    error_message = "Inspector の policy とその付け先が、organization-baseline/ADR-0101 決定13（Security・Workloads・Sandbox）と、決定4 の PolicyStaging の写しと違います。"
   }
 
   assert {

@@ -1055,6 +1055,8 @@
           "PolicyStaging"
         ],
         "inspector-scans": [
+          "Security",
+          "Workloads",
           "Sandbox",
           "PolicyStaging"
         ]

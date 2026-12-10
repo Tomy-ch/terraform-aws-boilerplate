@@ -372,6 +372,22 @@ func Test_checkInspector(t *testing.T) {
 		assert.Contains(t, out, "❌ sandbox が、宣言のリージョン 2 のすべてで委任管理者に関連づく（欠け: ap-northeast-1・us-east-1）")
 	})
 
+	t.Run("関連づいていない範囲のメンバーが在れば、状態を読まずに errNG で返し、読めない状態で止まらない", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses[icMembersCall] = ok(`{"members":[{"accountId":"333333333333","relationshipStatus":"CREATED"}]}`)
+		f.responses[icStatusCall] = ok(`{"accounts":[` + icState("222222222222", "ENABLED") + `,` + icState("444444444444", "ENABLED") +
+			`],"failedAccounts":[{"accountId":"333333333333","errorCode":"ACCESS_DENIED","errorMessage":"x"}]}`)
+		out, err := runCheckInspector(t, f, icFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "# 範囲のアカウントの関連づけか委任管理者の指定が宣言どおりでないので、scan type の状態は読まない")
+		assert.NotContains(t, out, "Inspector.1")
+		assert.NotContains(t, f.ops(), "inspector2 batch-get-account-status")
+		assert.Equal(t, 1, strings.Count(out, "❌"))
+		assert.Contains(t, out, "❌ sandbox が、宣言のリージョン 2 のすべてで委任管理者に関連づく（欠け: ap-northeast-1・us-east-1）")
+	})
+
 	t.Run("範囲のアカウントの EC2 が無効なら Inspector.1 だけ errNG", func(t *testing.T) {
 		t.Parallel()
 
@@ -919,7 +935,9 @@ func Test_checkInspectorAssociation(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "x")
-		require.NoError(t, checkInspectorAssociation(o, testClient(f), r, d, world, map[string]bool{"222222222222": true}))
+		associated, err := checkInspectorAssociation(o, testClient(f), r, d, world, map[string]bool{"222222222222": true})
+		require.NoError(t, err)
+		assert.True(t, associated)
 		assert.Contains(t, out.String(), "✅ security が、宣言のリージョン 1 のすべてで Inspector の委任管理者に指定されている")
 	})
 
@@ -935,7 +953,9 @@ func Test_checkInspectorAssociation(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "x")
-		require.NoError(t, checkInspectorAssociation(o, testClient(f), r, d, world, map[string]bool{"222222222222": true}))
+		associated, err := checkInspectorAssociation(o, testClient(f), r, d, world, map[string]bool{"222222222222": true})
+		require.NoError(t, err)
+		assert.False(t, associated)
 		assert.Contains(t, out.String(), "❌ security が")
 	})
 }
