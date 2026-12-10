@@ -39,7 +39,7 @@ Checkov は通るが、KICS は CMK の ID を要求する。鍵を使う主体�
 - Unit Test: `modules/kms/tests/policy.tftest.hcl` の `roles_via_ecr` が Key Policy の文を見る
 - Policy Test（`plan.kms_key_policy`）: Key Policy の委任と Principal の形（`PLAN-KMS-*`）
 - Security: Checkov CKV_AWS_136、KICS 0e32d561、Trivy AVD-AWS-0033
-- Integration（sandbox の複製）: `grants` が repository ごとの grant の作成を、`grants-retired` が repository の削除の後の grant の廃止を見る。作り手は検証の role で、IAM の側に `kms:CreateGrant` を持たず、ECR 経由の `kms:RetireGrant` を持つ
+- Integration（sandbox の複製）: `grants` が repository の作成の後に repository ごとの grant が在ることを、`grants-retired` が repository の削除の後に grant が残っていないことを見る。作り手は検証の role で、IAM の側に `kms:CreateGrant` を持たず、ECR 経由の `kms:RetireGrant` を持つ
 
 ## 影響
 
