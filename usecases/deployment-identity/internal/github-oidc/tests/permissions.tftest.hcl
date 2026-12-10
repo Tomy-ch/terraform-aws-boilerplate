@@ -5387,8 +5387,6 @@ run "baseline_arns_follow_data_sources" {
     error_message = "DenyBaselineOutsideRegions と DenyBaselineOutsideUsedRegions の Action を合わせたものが、plan と apply の role のリージョンごとの account-baseline の Allow の Action と一致しません。"
   }
 
-  # Config と registry のスキャンの設定の Action は使うリージョン（provider の region の eu-west-1 と us-east-1）の外を、ほかは集合の
-  # 外を拒む（repository-wide/ADR-0209 決定4・8）。
   assert {
     condition = [for role in ["plan", "apply"] : jsonencode({ for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Sid => [
       distinct([for a in st.Action : startswith(a, "config:") || startswith(a, "ecr:")]), st.Condition.StringNotEquals["aws:RequestedRegion"]
@@ -5447,10 +5445,17 @@ run "baseline_partition_unsupported_member" {
     condition     = [for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st.Sid] == ["PutAlternateContact", "CreateConfigServiceLinkedRole", "CreateAnalyzerServiceLinkedRole", "PassConfigServiceLinkedRole", "PutAccountPublicAccessBlock", "UpdatePasswordPolicy"]
     error_message = "集合を持たない partition のメンバーの workload-2 が、アカウントに1つの設定の文（password policy の更新を含む）だけになっていません。"
   }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy],
+      [for r in values(aws_iam_role_policy.this) : r.policy],
+    ) : !strcontains(p, "RegistryScanningConfiguration")])
+    error_message = "集合を持たない partition のメンバーに、registry のスキャンの設定の Action があります（リージョンの Deny が無いので置かない）。"
+  }
 }
 
-# registry のスキャンの設定（account-baseline。決定13）。管理アカウントの外でだけ、読み取りを -workload-read に、書き込みを
-# -workload-2 に置き、どちらも使うリージョンの外を拒む。image-registry の policy は持たない（image-registry/ADR-0301 決定1）。
+# registry のスキャンの設定の権限は account-baseline の分として扱う（deployment-identity/ADR-0201 決定13、image-registry/ADR-0301 決定1）。
 run "registry_scanning_in_member" {
   command = apply
 
@@ -5485,13 +5490,22 @@ run "registry_scanning_in_member" {
   }
 
   assert {
+    condition = [for role in ["plan", "apply"] : [
+      for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : [st.Effect, st.Resource, st.Condition]
+      if st.Effect == "Deny" && anytrue([for a in flatten([try(st.Action, [])]) : startswith(a, "ecr:")])
+      ]] == [for role in ["plan", "apply"] : [
+      ["Deny", "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }],
+    ]]
+    error_message = "メンバーの plan か apply の role で、registry のスキャンの設定の Action を拒む Deny が1つではないか、使うリージョン（ap-northeast-1 と us-east-1）の外を拒む形になっていません。"
+  }
+
+  assert {
     condition     = alltrue([for p in concat(aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy) : !strcontains(p, "RegistryScanningConfiguration")]) && length(aws_iam_policy.image_registry) == 1
     error_message = "image-registry の policy に、registry のスキャンの設定の Action があります。"
   }
 }
 
-# 管理アカウントは Inspector の範囲の外で、account-baseline は registry のスキャンの設定を置かない。外すのは ECR の2つだけで、
-# Config の Deny は残る。
+# 管理アカウントを外すのは Inspector の範囲に合わせるため（security-tooling/ADR-0401 決定6）。
 run "registry_scanning_not_in_admin" {
   command = apply
 
