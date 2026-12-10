@@ -95,7 +95,7 @@ job を作るには、log-archive のアカウントで `s3:CreateJob` と、Bat
    ```
 
    job は、複製の状態が `FAILED` の版を対象に S3 が生成した manifest で、複製のルールに従って版を運ぶ（`S3ReplicateObject`）。manifest と完了の report は保存しない。確認を待たずに始まる
-3. log-archive の read-only の profile で、この入口が作った90日以内の最新の job が `Complete` で、失敗した task が無く、task が1件以上在る（運んだ版が在る）ことを確かめる。`Complete` になるまでは時間を置いて実行し直す。task の全数・成功・失敗の件数も出す
+3. log-archive の read-only の profile で、この入口が作った90日以内の最新の job が `Complete` で、失敗した task が無く、task が1件以上在る（運んだ版が在る）ことを確かめる。job は、複製のルールの ID と受けの Bucket の名前を含む Description で見分け、Description が受けの Bucket の名前を含まない job は数えない。そのような job は、作ったときに出した job の ID で読む。`Complete` になるまでは時間を置いて実行し直す。task の全数・成功・失敗の件数も出す
 
    ```sh
    make setup-audit-evidence-config-replication-retry-check PROFILE=<log-archive の read-only の profile>
