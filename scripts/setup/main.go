@@ -89,6 +89,8 @@
 //	                            ことを読み、queue の message の数と、CloudWatch に在る rule の metric の名前を出す（-usecase）
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
+//	sectool-export-check        使うリージョン（-region と us-east-1）の各リージョンに GuardDuty の detector と finding の書き出し先が
+//	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
 //	sectool-retired-regions-check   security の資格情報で、使うリージョン（-region と us-east-1）の外の各リージョンに GuardDuty の
 //	                            detector と Security Hub が無いことを、読み取りだけで確かめる
 //	sectool-retired-regions-disable security の break-glass の role の資格情報で、使うリージョンの外の各リージョンの finding の無い
@@ -458,6 +460,12 @@ var entries = map[string]entry{
 		writes: []string{"guardduty create-sample-findings"}, terraform: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return createSampleFinding(o, c, t)
+		},
+	},
+	"sectool-export-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkFindingExport(o, c, t.out)
 		},
 	},
 	"sectool-retired-regions-check": {

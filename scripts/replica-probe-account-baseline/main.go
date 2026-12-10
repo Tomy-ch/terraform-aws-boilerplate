@@ -2,10 +2,13 @@
 // 複製に対して、account-baseline に固有の確かめを段ごとに実行する。段の枠（引数・宣言・記録・公開の行・結果の書き込み）は
 // scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は make が持つ。
 //
+//	replica-probe-account-baseline preflight -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-account-baseline recording -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-account-baseline delivery -decl <宣言> -run <複製の project> -work <作業> -region <region>
+//	replica-probe-account-baseline removed -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //
-// aws の要求はどれも読み取りで、書き込みを送らない。
+// preflight は apply の前に走る段（宣言の pre_probes）、removed は最後の destroy の後に走る段（宣言の post_probes）。ほかは
+// apply と destroy の間。aws の要求はどれも読み取りで、書き込みを送らない。
 package main
 
 import (
@@ -25,12 +28,14 @@ type clock struct {
 	sleep func(time.Duration)
 }
 
-// steps は、この binary が持つ段。宣言（scripts/replica-test/expected/account-baseline.json）の probes と同じ集合にする
-// （違えば、どの段の起動も 2 で終える）。
+// steps は、この binary が持つ段。宣言（scripts/replica-test/expected/account-baseline.json）の pre_probes・probes・post_probes の
+// 和と同じ集合にする（違えば、どの段の起動も 2 で終える）。
 func steps(c clock) map[string]replica.Step {
 	return map[string]replica.Step{
+		"preflight": {When: replica.WhenPre, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: preflight},
 		"recording": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: recording},
 		"delivery":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: delivery(c)},
+		"removed":   {When: replica.WhenPost, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: removed(c)},
 	}
 }
 
@@ -44,10 +49,9 @@ type target struct {
 	regions []string
 }
 
-// readTarget は、記録 rec から target を返します。配信先の鍵の ARN が home の鍵の形でないか、Bucket の名前が無いか、
-// recorder を置いた region の集合（空白区切り）が、空・辞書順でない・重なる・region の形でない・home を含まないなら、
-// 読めない記録（ErrRecord）にする。
-func readTarget(rec replica.Record) (target, error) {
+// readTarget は、記録 rec と宣言 d から target を返します。配信先の鍵の ARN が home の鍵の形でないか、Bucket の名前が無いか、
+// 宣言の置き場（recorder を置いた region の集合）が使うリージョンと違えば、読めない記録（ErrRecord）にする。
+func readTarget(rec replica.Record, d replica.Declaration) (target, error) {
 	keyARN := rec.Outputs["kms_key_arn"]
 
 	a := strings.Split(keyARN, ":")
@@ -60,15 +64,25 @@ func readTarget(rec replica.Record) (target, error) {
 		return target{}, xerrors.Wrap(replica.ErrRecord, "配信先の Bucket の名前")
 	}
 
-	// recorder を置く集合は、使うリージョン（home と us-east-1。repository-wide/ADR-0209 決定8）と辞書順でちょうど一致する。
-	regions := strings.Fields(rec.Outputs["regions"])
-	if !slices.Equal(regions, usedRegions(rec.Region)) {
-		return target{}, xerrors.Wrap(replica.ErrRecord, "recorder を置いた region の集合")
+	regions, err := recorderRegions(d, rec.Region)
+	if err != nil {
+		return target{}, err
 	}
 
 	return target{
 		partition: a[1], account: a[4], home: rec.Region, name: rec.Project + "-sandbox", bucket: bucket, keyARN: keyARN, regions: regions,
 	}, nil
+}
+
+// recorderRegions は、run の region が home の run で、宣言 d の置き場（recorder を置いた region）を辞書順で返します。置き場が
+// 使うリージョン（home と us-east-1。repository-wide/ADR-0209 決定8）とちょうど一致しなければ、読めない記録（ErrRecord）にする。
+func recorderRegions(d replica.Declaration, home string) ([]string, error) {
+	regions := slices.Sorted(slices.Values(d.Places(home)))
+	if !slices.Equal(regions, usedRegions(home)) {
+		return nil, xerrors.Wrap(replica.ErrRecord, "recorder を置いた region の集合")
+	}
+
+	return regions, nil
 }
 
 // usedRegions は、home と us-east-1 の、重複の無い辞書順の並びを返します。

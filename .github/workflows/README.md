@@ -420,13 +420,13 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 ### sandbox の検証の job
 
 `terraform-test-sandbox.yaml` の `test-sandbox-<use-case>`（`test-sandbox-state-backend`・`test-sandbox-audit-evidence`・
-`test-sandbox-private-aws-access`・`test-sandbox-image-registry`）は、検証の器の env（sandbox）で use case の実環境テストの複製（ADR-0401 決定14）を作り、
+`test-sandbox-private-aws-access`・`test-sandbox-image-registry`・`test-sandbox-account-baseline`）は、検証の器の env（sandbox）で use case の実環境テストの複製（ADR-0401 決定14）を作り、
 照らし、消す。手順は `make ci-test-sandbox-<use-case>`（`ci-test-<env>-<use-case>`）が持ち、検証の fixture
 （`usecases/<use-case>/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が apply し、destroy し、残りを
 期待残存の宣言と照らす。apply と destroy の間に、use case の検証の中身（`scripts/replica-probe-<use-case>`）が、宣言の
-`probes` の段を実行し、宣言が `post_probes` を持てば、最後の destroy と残存の照合の間に、その段を実行する。段の順と引数は、検証の入口（`scripts/replica-run`）が宣言と検証の中身の段の登録から組み、
+`probes` の段を実行し、宣言が `post_probes` を持てば、最後の destroy と残存の照合の間に、その段を実行する。宣言が `pre_probes` を持てば、apply の前にその段を実行し、通らなければ何も作らずに止まる。段の順と引数は、検証の入口（`scripts/replica-run`）が宣言と検証の中身の段の登録から組み、
 make の入口はそれを1回呼ぶ。use case ごとの job は並んで走る。複製の接頭辞が use case ごとに違うので、複製は重ならない。
-audit-evidence と private-aws-access と image-registry は、掃除の job を持たない。期待残存の宣言が、複製を消す種類を持たないからである。
+audit-evidence と private-aws-access と image-registry と account-baseline は、掃除の job を持たない。期待残存の宣言が、複製を消す種類を持たないからである。
 打ち切りや失敗で残った複製は、次の run の残存の照合が余剰として数えて赤にし、人が消す（audit-evidence は、記録中の trail が残ると、消すまで保管庫への配信が続くことがある）。
 
 sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
@@ -442,7 +442,9 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   `deploy_from` は `protected`（保護ブランチ）で、デフォルトブランチへの限定は持たない。drift の job と同じ
   `refuse-off-default` の step が、起動のイベントと、`git ls-remote --symref` で取ったデフォルトブランチを見る
 - **検証の role と environment は apply 系の job と別である。** role は `integration`、environment は
-  `sandbox-integration` で、`repo-settings-check` が sandbox の environment の1つとして要求する
+  `sandbox-integration` で、`repo-settings-check` が sandbox の environment の1つとして要求する。account-baseline の
+  job だけは、Config の検証の role `integration-config` と environment `sandbox-integration-config` を使う
+  （deployment-identity/ADR-0201 決定25）
 - **terraform は資格情報の後の `make ci-test-*` 1回だけで走る。** `needs` は検出の job（`test-infra-code-gate`）で、
   `make ci-assume-denied` を置かない。plan の role を取らないからである
 - **concurrency は workflow 全体に字面の group `terraform-test-sandbox` で置き、`cancel-in-progress: false` とする。**
@@ -471,13 +473,13 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 - **merge の条件。** 検証の job は required の検査ではない。失敗しても Pull Request の merge と昇格は止まらない
 - **打ち切られた run の後始末。** job が timeout か runner の障害で打ち切られると、destroy まで届かず複製が残る。
   残った複製は、次の run の掃除の job が余剰として数える（下の「掃除」）。掃除の job を持たない use case
-  （`private-aws-access`・`image-registry`）の複製は、次の run の検証の job の残存の段が、過去の run の余剰として NG にし、人が消す
+  （`private-aws-access`・`image-registry`・`account-baseline`）の複製は、次の run の検証の job の残存の段が、過去の run の余剰として NG にし、人が消す
 
 #### 掃除
 
 同じ workflow の最後の job `cleanup-sandbox-state-backend` は、期待残存の照合（ADR-0401 決定16）が余剰とした複製を消す。
 掃除の job を持つのは、期待残存の宣言に消す種類（消し方が `none` でない種類）を持つ use case だけである。
-`private-aws-access` と `image-registry` は、どの種類の消し方も `none` で、掃除の role がその複製を消す権限を持たないので、掃除の job と
+`private-aws-access` と `image-registry` と `account-baseline` は、どの種類の消し方も `none` で、掃除の role がその複製を消す権限を持たないので、掃除の job と
 入口（`ci-cleanup-*`）を持たない（`make replica-decl-check` が、消す種類を宣言する use case の集合と掃除の入口の集合の
 一致を見る）。掃除の job は、同じ workflow のすべての検証の job を待つ（`make oidc-job-lint`）。
 手順は `make ci-cleanup-sandbox-state-backend`（`ci-cleanup-<env>-<use-case>`）が持ち、次の段を順に起動する。

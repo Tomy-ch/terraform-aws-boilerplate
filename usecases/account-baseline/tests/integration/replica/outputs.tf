@@ -3,13 +3,24 @@ output "region" {
   value       = local.region
 }
 
-output "regions" {
-  description = "recorder・delivery channel・retention configuration を置いた region の、辞書順の空白区切り。"
-  value       = join(" ", sort(local.regions))
+# recorder と delivery channel は、どの region でも同じ名前を持つ。期待残存の宣言は、region ごとに1つの output を名指す。
+output "recorder_name" {
+  description = "home の region の、複製の recorder の名前。"
+  value       = local.name
 }
 
-output "recorder_name" {
-  description = "複製の recorder と delivery channel の名前。"
+output "recorder_name_us_east_1" {
+  description = "us-east-1 の、複製の recorder の名前。"
+  value       = local.name
+}
+
+output "delivery_channel_name" {
+  description = "home の region の、複製の delivery channel の名前。"
+  value       = local.name
+}
+
+output "delivery_channel_name_us_east_1" {
+  description = "us-east-1 の、複製の delivery channel の名前。"
   value       = local.name
 }
 

@@ -65,6 +65,8 @@ var stateBackend = struct {
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - その fixture の variable の集合は、project と、宣言の fixture_vars とちょうど同じ
 //   - 検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在る（段の集合と宣言の一致は、段の枠と検証の入口が見る）
+//   - Config の recorder を作る usecase（account-baseline）だけが Config の種類を宣言でき、その検証の fixture が internal/config-recorder
+//     に渡す region の集合は、usecase の root が渡す集合と同じで、宣言の Config の種類の置き場とも同じ（checkConfigRegions）
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、fixture の入力、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -125,10 +127,11 @@ func (j *job) declarations() error {
 	return nil
 }
 
-// checkDeclaration は、1つの宣言について、fixture の output、検証の中身の binary、destroy の段、state-backend の値を確かめます。
+// checkDeclaration は、1つの宣言について、fixture の output、検証の中身の binary、Config の region の集合、destroy の段、state-backend の値を確かめます。
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
 	j.checkProbeBinary(d)
+	j.checkConfigRegions(d)
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
