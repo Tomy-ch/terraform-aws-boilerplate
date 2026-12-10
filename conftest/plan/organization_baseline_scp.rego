@@ -27,7 +27,7 @@ statement_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
-	"deny-detection-stop", "deny-unused-regions",
+	"deny-detection-stop",
 }
 
 # Inspector の policy の宣言（organization-baseline/ADR-0101 決定13、security-tooling/ADR-0401 決定2）。
@@ -298,7 +298,7 @@ star_resource(s) if lib.as_array(object.get(s, "Resource", null)) == ["*"]
 
 # NotAction を使えるのは、文の形のすべてを専用の規則が閉じる policy（PLAN-ORG-15）の、Action と NotResource を持たない
 # Resource "*" の Deny だけ。ほかの policy の規則は Action だけを読むので、NotAction の文を足すと拒む範囲が黙って広がる。
-not_action_policies := {"deny-unused-regions"}
+not_action_policies := {"deny-enable-region"}
 
 deny contains msg if {
 	some key in (scp_keys | rcp_keys)
@@ -1410,16 +1410,26 @@ well_formed_used_regions if {
 	count({r | some r in used_region_values}) == count(used_region_values)
 }
 
+# 使うリージョンの外への要求の拒否の文は、deny-enable-region の NotAction の文（organization-baseline/ADR-0101 決定12）。
+# DenyEnableRegion の文の形は PLAN-ORG-09 が見る。
+unused_regions_statements := [s | some s in statements("deny-enable-region"); "NotAction" in object.keys(s)]
+
 deny contains msg if {
-	content("deny-unused-regions")
-	count(statements("deny-unused-regions")) != 1
-	msg := "[PLAN-ORG-15] deny-unused-regions の文が1つではありません"
+	content("deny-enable-region")
+	count(unused_regions_statements) != 1
+	msg := "[PLAN-ORG-15] deny-enable-region の、使うリージョンの外への要求の拒否の文（NotAction の文）が1つではありません"
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	content("deny-enable-region")
+	count(statements("deny-enable-region")) != 2
+	msg := "[PLAN-ORG-15] deny-enable-region の文が、opt-in のリージョンの有効化の拒否と、使うリージョンの外への要求の拒否の2つではありません"
+}
+
+deny contains msg if {
+	some s in unused_regions_statements
 	not unused_regions_frame(s)
-	msg := "[PLAN-ORG-15] deny-unused-regions の文が、Sid・Effect・NotAction・Resource・Condition だけを持つ、Resource \"*\" の Deny ではありません"
+	msg := "[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の文が、Sid・Effect・NotAction・Resource・Condition だけを持つ、Resource \"*\" の Deny ではありません"
 }
 
 unused_regions_frame(s) if {
@@ -1431,11 +1441,11 @@ unused_regions_frame(s) if {
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	listed := lib.as_array(object.get(s, "NotAction", []))
 	got := {a | some a in listed}
 	not unused_not_actions_match(listed, got)
-	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います（余分 %v、不足 %v）", [got - declared_not_actions, declared_not_actions - got])
+	msg := sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の NotAction が宣言の一覧と違います（余分 %v、不足 %v）", [got - declared_not_actions, declared_not_actions - got])
 }
 
 # 集合の比較は重複を消すので、件数も宣言と同じことを求める。
@@ -1446,16 +1456,16 @@ unused_not_actions_match(listed, got) if {
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	got := object.keys(object.get(s, "Condition", {}))
 	got != {"StringNotEquals", "ArnNotLike", "Null"}
-	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の条件の演算子 %v が、StringNotEquals・ArnNotLike・Null ではありません", [got])
+	msg := sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の条件の演算子 %v が、StringNotEquals・ArnNotLike・Null ではありません", [got])
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	not unused_regions_requested(s)
-	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の条件が、aws:RequestedRegion が宣言の使うリージョン %v の外のときだけを拒む形ではありません", [declared_used_regions])
+	msg := sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の条件が、aws:RequestedRegion が宣言の使うリージョン %v の外のときだけを拒む形ではありません", [declared_used_regions])
 }
 
 unused_regions_requested(s) if {
@@ -1465,54 +1475,72 @@ unused_regions_requested(s) if {
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	not s.Condition.Null == {"aws:AssumedRoot": "true"}
-	msg := "[PLAN-ORG-15] deny-unused-regions が、条件 Null aws:AssumedRoot = true で sts:AssumeRoot の特権のセッションを外していません（organization-baseline/ADR-0101 決定8）"
+	msg := "[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否が、条件 Null aws:AssumedRoot = true で sts:AssumeRoot の特権のセッションを外していません（organization-baseline/ADR-0101 決定8）"
 }
 
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	not unused_regions_exceptions(s)
-	msg := "[PLAN-ORG-15] deny-unused-regions の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role の、アカウントの ID を持つ ARN のちょうど12ではありません"
+	msg := "[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が、1つの project の、メンバーの env（security・log-archive・sandbox・dev・stg・prd）の CI の plan と apply の role の、アカウントの ID を持つ ARN のちょうど12と、v1.0.0 までは同じ env の break-glass の role の6つではありません"
 }
 
 unused_regions_exception_projects contains m[2] if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
 	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
 }
 
-# 例外の role の project は、plan の policy の名前（<project>-deny-unused-regions）から読んだ project と一致させる。
-unused_regions_named_project := trim_suffix(name, "-deny-unused-regions") if {
-	name := after(policy_addresses["deny-unused-regions"]).name
+# 例外の role の project は、plan の policy の名前（<project>-deny-enable-region）から読んだ project と一致させる。
+unused_regions_named_project := trim_suffix(name, "-deny-enable-region") if {
+	name := after(policy_addresses["deny-enable-region"]).name
 	is_string(name)
-	endswith(name, "-deny-unused-regions")
+	endswith(name, "-deny-enable-region")
 }
 
 deny contains msg if {
-	content("deny-unused-regions")
+	count(unused_regions_statements) > 0
 	not unused_regions_named_project
-	msg := "[PLAN-ORG-15] deny-unused-regions の名前が plan で決まらないか、<project>-deny-unused-regions の形ではありません"
+	msg := "[PLAN-ORG-15] deny-enable-region の名前が plan で決まらないか、<project>-deny-enable-region の形ではありません"
 }
 
 deny contains msg if {
 	some project in unused_regions_exception_projects
 	project != unused_regions_named_project
-	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外の role の project %s が、policy の名前の project %s と違います", [project, unused_regions_named_project])
+	msg := sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外の role の project %s が、policy の名前の project %s と違います", [project, unused_regions_named_project])
 }
 
 unused_regions_exceptions(s) if {
 	c := s.Condition.ArnNotLike
 	object.keys(c) == {"aws:PrincipalArn"}
 	values := lib.as_array(c["aws:PrincipalArn"])
-	every v in values {
-		regex.match(unused_exception_pattern, v)
-	}
-	parts := {[m[2], m[3], m[4]] | some v in values; m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]}
+	ci := [v | some v in values; regex.match(unused_exception_pattern, v)]
+	parts := {[m[2], m[3], m[4]] | some v in ci; m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]}
 	count(parts) == 12
-	count(values) == 12
+	count(ci) == 12
 	count({x[0] | some x in parts}) == 1
+
+	# CI の role の形でない例外は、宣言の追加の例外とちょうど同じ集合で、件数も同じ。
+	{v | some v in values; not regex.match(unused_exception_pattern, v)} == unused_extra_exceptions
+	count(values) == 12 + count(unused_extra_exceptions)
 }
+
+# CI の role のほかの例外。v1.0.0 で但し書きの行を消すと空に戻り、例外は CI の role の 12 だけになる。
+default unused_extra_exceptions := set()
+
+# v1.0.0 までは、メンバーの env の break-glass の role の6つ（organization-baseline/ADR-0101 決定9 の但し書き）。 v1.0.0 で削除: #141
+# env ごとの宣言のアカウントの ID と、plan の break-glass の role の path と名前で組む。 v1.0.0 で削除: #141
+unused_extra_exceptions := want if { # v1.0.0 で削除: #141
+	role := after(object.get(break_glass, "role", "")) # v1.0.0 で削除: #141
+	want := {sprintf("arn:aws:iam::%s:role%s%s", [declared_account_id(env), role.path, role.name]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]} # v1.0.0 で削除: #141
+	count(want) == 6 # v1.0.0 で削除: #141
+} # v1.0.0 で削除: #141
+
+# 6つを組めないと、追加の例外は既定の空になり、CI の role の 12 だけの文も通るので、組めないことを落とす。 v1.0.0 で削除: #141
+deny contains "[PLAN-ORG-15] v1.0.0 までの break-glass の role の例外の6つを、宣言のアカウントの ID と plan の break-glass の role の path と名前から組めません" if unused_break_glass_missing # v1.0.0 で削除: #141
+
+unused_break_glass_missing if count([s | some s in unused_regions_statements]) * (6 - count(unused_extra_exceptions)) != 0 # v1.0.0 で削除: #141
 
 declared_account_id(env) := after(accounts[env].address).id
 
@@ -1522,9 +1550,9 @@ declared_account_id_is(env, id) if declared_account_id(env) == id
 # 例外の ARN のアカウントは、その env の宣言したアカウントの plan の ID でなければならない（名前だけでは、別のアカウントの
 # 同じ名前の role も外す）。
 deny contains msg if {
-	some s in statements("deny-unused-regions")
+	some s in unused_regions_statements
 	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
 	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
 	not declared_account_id_is(m[3], m[1])
-	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外 %s のアカウントが、宣言の %s のアカウントの ID ではないか、その ID が plan で決まりません", [v, m[3]])
+	msg := sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外 %s のアカウントが、宣言の %s のアカウントの ID ではないか、その ID が plan で決まりません", [v, m[3]])
 }
