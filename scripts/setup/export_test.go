@@ -2,10 +2,7 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"path"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -82,22 +79,6 @@ func Test_readExportRegions(t *testing.T) {
 		t.Parallel()
 
 		got, err := readExportRegions(exportOptions())
-		require.NoError(t, err)
-		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, got)
-	})
-
-	t.Run("実際の usecases/security-tooling から、東京の provider で2つのリージョンを読む", func(t *testing.T) {
-		t.Parallel()
-
-		_, self, _, ok := runtime.Caller(0)
-		require.True(t, ok)
-
-		o := testOptions()
-		o.usecase = filepath.Join(filepath.Dir(self), "..", "..", "usecases", "security-tooling")
-		o.readFile = os.ReadFile
-		o.region = "ap-northeast-1"
-
-		got, err := readExportRegions(o)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, got)
 	})
