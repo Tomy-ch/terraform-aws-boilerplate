@@ -287,7 +287,7 @@ run "policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
       },
       {
-        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Sid       = "DenyBaselineOutsideUsedRegions"
         Effect    = "Deny"
         Action    = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations"]
         Resource  = "*"
@@ -514,7 +514,7 @@ run "policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
       },
       {
-        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Sid       = "DenyBaselineOutsideUsedRegions"
         Effect    = "Deny"
         Action    = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration", "config:StartConfigurationRecorder"]
         Resource  = "*"
@@ -1214,7 +1214,7 @@ run "policies" {
         { Sid = "GetMetricWidgetImage", Effect = "Allow", Action = "cloudwatch:GetMetricWidgetImage", Resource = "*" },
         { Sid = "ListMetrics", Effect = "Allow", Action = "cloudwatch:ListMetrics", Resource = "*" },
       ],
-      [for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s if s.Effect == "Deny" && !contains(["DenyBoundaryRemoval", "DenyLockoutSafetyBypass", "DenyBootstrapAnomalyDetectionChange", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], s.Sid)],
+      [for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s if s.Effect == "Deny" && !contains(["DenyBoundaryRemoval", "DenyLockoutSafetyBypass", "DenyBootstrapAnomalyDetectionChange", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], s.Sid)],
     )
     error_message = "ops-notification の boundary の文書が、心拍と Chatbot の role の要る Allow と、apply の role の bootstrap の Deny になっていません。"
   }
@@ -3463,7 +3463,7 @@ run "role_arns_follow_data_sources" {
   # 集合を持たない partition では、リージョンごとの文も Deny も置かない（repository-wide/ADR-0209 決定4）。アカウントに1つの設定の文は残す。
   assert {
     condition = [for p in [aws_iam_policy.workload_2.policy, aws_iam_policy.workload_read.policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : [
-      for st in jsondecode(p).Statement : st.Sid if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)
+      for st in jsondecode(p).Statement : st.Sid if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "ReadRegistryScanningConfiguration", "PutRegistryScanningConfiguration", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], st.Sid)
     ]] == [[], [], [], []]
     error_message = "集合を持たない partition に、account-baseline のリージョンごとの文か DenyBaselineOutsideRegions があります。"
   }
@@ -3639,7 +3639,7 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"]
     error_message = "dev の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -3700,7 +3700,7 @@ run "no_governance_in_dev" {
       "DenyLockoutSafetyBypass",
       "DenyBootstrapAnomalyDetectionChange",
       "DenyBaselineOutsideRegions",
-      "DenyBaselineConfigOutsideUsedRegions",
+      "DenyBaselineOutsideUsedRegions",
     ]
     error_message = "dev の apply の role の文が、統制の構成物と break-glass の変更の Deny を含む一覧になっていません。"
   }
@@ -3870,7 +3870,7 @@ run "security_tooling_in_security" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions", "DenyFindingExportOutsideUsedRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions", "DenyFindingExportOutsideUsedRegions"]
     error_message = "security の plan の role の inline policy が、統制の構成物の読み取りを含まない固定の一覧と一致していません。"
   }
 
@@ -4174,7 +4174,7 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"]
     error_message = "log-archive の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -4229,7 +4229,7 @@ run "no_governance_in_log_archive" {
       "DenyLockoutSafetyBypass",
       "DenyBootstrapAnomalyDetectionChange",
       "DenyBaselineOutsideRegions",
-      "DenyBaselineConfigOutsideUsedRegions",
+      "DenyBaselineOutsideUsedRegions",
     ]
     error_message = "log-archive の apply の role の文が、統制の構成物と break-glass の変更の Deny を含む一覧になっていません。"
   }
@@ -5380,34 +5380,33 @@ run "baseline_arns_follow_data_sources" {
 
   # repository-wide/ADR-0301 決定11 の但し書き。
   assert {
-    condition = [for role in ["plan", "apply"] : toset(flatten([for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)]))] == [
-      toset(flatten([for st in jsondecode(aws_iam_policy.workload_read.policy).Statement : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess"], st.Sid)])),
-      toset(flatten([for st in concat(jsondecode(aws_iam_policy.workload_read.policy).Statement, jsondecode(aws_iam_policy.workload_2.policy).Statement) : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess"], st.Sid)])),
+    condition = [for role in ["plan", "apply"] : toset(flatten([for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], st.Sid)]))] == [
+      toset(flatten([for st in jsondecode(aws_iam_policy.workload_read.policy).Statement : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ReadRegistryScanningConfiguration"], st.Sid)])),
+      toset(flatten([for st in concat(jsondecode(aws_iam_policy.workload_read.policy).Statement, jsondecode(aws_iam_policy.workload_2.policy).Statement) : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ReadRegistryScanningConfiguration", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "PutRegistryScanningConfiguration"], st.Sid)])),
     ]
-    error_message = "DenyBaselineOutsideRegions と DenyBaselineConfigOutsideUsedRegions の Action を合わせたものが、plan と apply の role のリージョンごとの account-baseline の Allow の Action と一致しません。"
+    error_message = "DenyBaselineOutsideRegions と DenyBaselineOutsideUsedRegions の Action を合わせたものが、plan と apply の role のリージョンごとの account-baseline の Allow の Action と一致しません。"
   }
 
-  # Config の Action は使うリージョン（provider の region の eu-west-1 と us-east-1）の外を、ほかは集合の外を拒む（repository-wide/ADR-0209 決定4・8）。
   assert {
     condition = [for role in ["plan", "apply"] : jsonencode({ for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Sid => [
-      distinct([for a in st.Action : startswith(a, "config:")]), st.Condition.StringNotEquals["aws:RequestedRegion"]
-      ] if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid) })] == [for role in ["plan", "apply"] : jsonencode({
-      DenyBaselineConfigOutsideUsedRegions = [[true], ["eu-west-1", "us-east-1"]]
+      distinct([for a in st.Action : startswith(a, "config:") || startswith(a, "ecr:")]), st.Condition.StringNotEquals["aws:RequestedRegion"]
+      ] if contains(["DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], st.Sid) })] == [for role in ["plan", "apply"] : jsonencode({
+      DenyBaselineOutsideUsedRegions = [[true], ["eu-west-1", "us-east-1"]]
       DenyBaselineOutsideRegions = [[false], [
         "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1",
         "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2",
       ]]
     })]
-    error_message = "plan か apply の role で、Config の Action の Deny が使うリージョン（eu-west-1 と us-east-1）の外を、ほかの Action の Deny が集合の外を拒む形になっていません。"
+    error_message = "plan か apply の role で、Config と registry のスキャンの設定の Action の Deny が使うリージョン（eu-west-1 と us-east-1）の外を、ほかの Action の Deny が集合の外を拒む形になっていません。"
   }
 
   # workload-2 は account-baseline の文だけを持つ。アカウントに1つの設定の文の外に足した文は、Deny に入らなければ落ちる。
   assert {
     condition = length(setsubtract(
       toset(flatten([for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st.Action if !contains(["PutAlternateContact", "CreateConfigServiceLinkedRole", "CreateAnalyzerServiceLinkedRole", "PassConfigServiceLinkedRole", "PutAccountPublicAccessBlock", "UpdatePasswordPolicy"], st.Sid)])),
-      toset(flatten([for st in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)])),
+      toset(flatten([for st in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], st.Sid)])),
     )) == 0
-    error_message = "workload-2 のリージョンごとの文の Action に、DenyBaselineOutsideRegions にも DenyBaselineConfigOutsideUsedRegions にも無いものがあります。"
+    error_message = "workload-2 のリージョンごとの文の Action に、DenyBaselineOutsideRegions にも DenyBaselineOutsideUsedRegions にも無いものがあります。"
   }
 }
 
@@ -5445,6 +5444,84 @@ run "baseline_partition_unsupported_member" {
   assert {
     condition     = [for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st.Sid] == ["PutAlternateContact", "CreateConfigServiceLinkedRole", "CreateAnalyzerServiceLinkedRole", "PassConfigServiceLinkedRole", "PutAccountPublicAccessBlock", "UpdatePasswordPolicy"]
     error_message = "集合を持たない partition のメンバーの workload-2 が、アカウントに1つの設定の文（password policy の更新を含む）だけになっていません。"
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy],
+      [for r in values(aws_iam_role_policy.this) : r.policy],
+    ) : !strcontains(p, "RegistryScanningConfiguration")])
+    error_message = "集合を持たない partition のメンバーに、registry のスキャンの設定の Action があります（リージョンの Deny が無いので置かない）。"
+  }
+}
+
+# registry のスキャンの設定の権限は account-baseline の分として扱う（deployment-identity/ADR-0201 決定13、image-registry/ADR-0301 決定1）。
+run "registry_scanning_in_member" {
+  command = apply
+
+  variables {
+    name_prefix                  = "tabp-dev"
+    env                          = "dev"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+    log_archive_account_id       = "333333333333"
+  }
+
+  assert {
+    condition = [for p in [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy] : [
+      for st in jsondecode(p).Statement : st if anytrue([for a in flatten([st.Action]) : strcontains(a, "RegistryScanningConfiguration")])
+      ]] == [
+      [{ Sid = "ReadRegistryScanningConfiguration", Effect = "Allow", Action = "ecr:GetRegistryScanningConfiguration", Resource = "*" }],
+      [{ Sid = "PutRegistryScanningConfiguration", Effect = "Allow", Action = "ecr:PutRegistryScanningConfiguration", Resource = "*" }],
+    ]
+    error_message = "メンバーで、registry のスキャンの設定の読み取りが -workload-read に、書き込みが -workload-2 に、Resource \"*\" の1つの文としてありません。"
+  }
+
+  assert {
+    condition = [for role in ["plan", "apply"] : jsonencode({
+      for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Sid => sort([for a in st.Action : a if startswith(a, "ecr:")])
+      if contains(["DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"], st.Sid)
+      })] == [
+      jsonencode({ DenyBaselineOutsideRegions = [], DenyBaselineOutsideUsedRegions = ["ecr:GetRegistryScanningConfiguration"] }),
+      jsonencode({ DenyBaselineOutsideRegions = [], DenyBaselineOutsideUsedRegions = ["ecr:GetRegistryScanningConfiguration", "ecr:PutRegistryScanningConfiguration"] }),
+    ]
+    error_message = "registry のスキャンの設定の Action が、plan の role では読み取りだけ、apply の role では読み書きとして、使うリージョンの外を拒む Deny にだけ入っていません。"
+  }
+
+  assert {
+    condition = [for role in ["plan", "apply"] : [
+      for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : [st.Effect, st.Resource, st.Condition]
+      if st.Effect == "Deny" && anytrue([for a in flatten([try(st.Action, [])]) : startswith(a, "ecr:")])
+      ]] == [for role in ["plan", "apply"] : [
+      ["Deny", "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }],
+    ]]
+    error_message = "メンバーの plan か apply の role で、registry のスキャンの設定の Action を拒む Deny が1つではないか、使うリージョン（ap-northeast-1 と us-east-1）の外を拒む形になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for p in concat(aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy) : !strcontains(p, "RegistryScanningConfiguration")]) && length(aws_iam_policy.image_registry) == 1
+    error_message = "image-registry の policy に、registry のスキャンの設定の Action があります。"
+  }
+}
+
+# 管理アカウントを外すのは Inspector の範囲に合わせるため（security-tooling/ADR-0401 決定6）。
+run "registry_scanning_not_in_admin" {
+  command = apply
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy],
+      [for r in values(aws_iam_role_policy.this) : r.policy],
+    ) : !strcontains(p, "RegistryScanningConfiguration")])
+    error_message = "管理アカウントに、registry のスキャンの設定の Action があります。"
+  }
+
+  assert {
+    condition = [for role in ["plan", "apply"] : length([
+      for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st if st.Sid == "DenyBaselineOutsideUsedRegions" && alltrue([for a in st.Action : startswith(a, "config:")]) && length(st.Action) > 0
+    ])] == [1, 1]
+    error_message = "管理アカウントの plan か apply の role で、Config の Action を使うリージョンの外で拒む Deny が無くなっています。"
   }
 }
 
