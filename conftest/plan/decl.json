@@ -1412,7 +1412,8 @@
     },
     "audit_evidence_reader": {
       "fixed": {"audit-evidence": "222222222222"},
-      "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}
+      "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]},
+      "required_roots": ["audit-evidence", "log-archive-workload"]
     },
     "audit_evidence": {
       "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",

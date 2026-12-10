@@ -315,22 +315,26 @@ reader_decl := object.get(data.policy_plan, "audit_evidence_reader", null)
 
 reader_decl_ok if {
 	is_object(reader_decl)
-	object.keys(reader_decl) == {"fixed", "shared"}
+	object.keys(reader_decl) == {"fixed", "shared", "required_roots"}
 	is_object(reader_decl.fixed)
 	every _, v in reader_decl.fixed {
 		is_string(v)
 		regex.match(`^[0-9]{12}$`, v)
 	}
 	is_object(reader_decl.shared)
-	object.keys(reader_decl.shared) == {"address", "key"}
+	object.keys(reader_decl.shared) == {"address", "key", "roots"}
 	is_string(reader_decl.shared.address)
 	is_string(reader_decl.shared.key)
+	is_array(reader_decl.shared.roots)
+	every r in reader_decl.shared.roots { is_string(r) }
+	is_array(reader_decl.required_roots)
+	every r in reader_decl.required_roots { is_string(r) }
 }
 
 deny contains msg if {
 	reader_decl != null
 	not reader_decl_ok
-	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が、root の名前から 12 桁のアカウントの ID への fixed と、address と key を持つ shared だけを持つ object ではありません"
+	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が、root の名前から 12 桁のアカウントの ID への fixed と、address・key・roots を持つ shared と、root の名前の配列の required_roots だけを持つ object ではありません"
 }
 
 policy_root := lib.root_name(c.path) if {
@@ -343,13 +347,22 @@ expected_reader_account := v if {
 	v := reader_decl.fixed[policy_root]
 }
 
-expected_reader_account := v if {
-	reader_decl_ok
-	not reader_decl.fixed[policy_root]
+# 共有のアカウントの一覧は、宣言した root の、照らす policy と同じ plan のファイルの prior_state の data だけから、ちょうど1件を読む
+# （ADR-0402 決定11 の保管庫の読み手の例外）。ほかの plan の値へは寄らない。
+shared_records := [r |
 	some f in input
 	lib.root_name(f.path) == policy_root
 	some r in object.get(object.get(object.get(object.get(f.contents, "prior_state", {}), "values", {}), "root_module", {}), "resources", [])
 	r.address == reader_decl.shared.address
+	object.get(r, "mode", "") == "data"
+]
+
+expected_reader_account := v if {
+	reader_decl_ok
+	not reader_decl.fixed[policy_root]
+	policy_root in reader_decl.shared.roots
+	count(shared_records) == 1
+	r := shared_records[0]
 	is_string(object.get(object.get(r, "values", {}), "insecure_value", null))
 	json.is_valid(r.values.insecure_value)
 	v := json.unmarshal(r.values.insecure_value)[reader_decl.shared.key]
@@ -361,10 +374,25 @@ expected_reader_arn := sprintf("arn:%s:iam::%s:role/%s", [bucket_parts[1], expec
 	expected_reader_account != bucket_account
 }
 
+# 読み手を必ず置く root（宣言 audit_evidence_reader.required_roots）では、読み手を外す退行を落とす。
+deny contains msg if {
+	reader_decl_ok
+	policy_root in reader_decl.required_roots
+	count([s | some s in statements; reader_statement(s)]) + count(key_reader_statements) == 0
+	msg := sprintf("[PLAN-AUDIT-02] root %s は読み手を必ず置く root ですが、%s と %s に読み手の文がありません", [policy_root, address("bucket_policy"), address("key_policy")])
+}
+
 deny contains msg if {
 	count(bucket_readers) + count(key_reader_statements) > 0
 	not expected_reader_arn
 	msg := sprintf("[PLAN-AUDIT-02] %s と %s が読み手を名指しますが、期待の読み手のアカウント（宣言 audit_evidence_reader の、その root の固定値か、共有のアカウントの一覧の値）を読めないか、保管庫のアカウントと同じです", [address("bucket_policy"), address("key_policy")])
+}
+
+deny contains msg if {
+	some sid, _ in reader_shapes
+	n := count([s | some s in statements; reader_statement(s); s.Sid == sid])
+	n > 1
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %s が %d 件です（1件まで）", [address("bucket_policy"), sid, n])
 }
 
 deny contains msg if {

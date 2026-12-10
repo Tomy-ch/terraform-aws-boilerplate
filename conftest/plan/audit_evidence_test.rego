@@ -187,7 +187,7 @@ valid := [
 
 replace(rcs, rc) := array.concat([x | some x in rcs; x.address != rc.address], [rc])
 
-reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}}
+reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]}, "required_roots": []}
 
 msgs(rcs) := found if {
 	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
@@ -1517,12 +1517,70 @@ test_pass_no_reader_without_expectation if {
 test_violation_malformed_reader_declaration if {
 	every d in [
 		{},
-		{"fixed": {"p": "2222"}, "shared": reader_decl.shared},
-		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids"}},
-		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "x": 1},
+		{"fixed": {"p": "2222"}, "shared": reader_decl.shared, "required_roots": []},
+		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}, "required_roots": []},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "required_roots": [], "x": 1},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "required_roots": "p"},
 		"x",
 	] {
 		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
 		contains(m, "宣言 audit_evidence_reader が")
 	}
+}
+
+# 宣言の shared.roots の外の root は、共有の一覧を読まない（ADR-0402 決定11 の例外を宣言した root に限る）。
+test_violation_shared_outside_declared_roots if {
+	d := object.union(reader_decl, {"shared": object.union(reader_decl.shared, {"roots": ["other-workload"]})})
+	some m in p.deny with input as shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "222222222222"})) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+	contains(m, "期待の読み手のアカウント")
+}
+
+shared_plan_records(rcs, records) := [{"path": "env/log-archive-workload.json", "contents": {
+	"plan_format_version": "1.2",
+	"resource_changes": rcs,
+	"prior_state": {"values": {"root_module": {"resources": records}}},
+}}]
+
+shared_record(mode, ids) := {"address": "data.aws_ssm_parameter.account_ids", "mode": mode, "values": {"insecure_value": ids}}
+
+test_violation_shared_record_not_single_data if {
+	ids := json.marshal({"security": "222222222222"})
+	every records in [
+		[shared_record("data", ids), shared_record("data", ids)],
+		[shared_record("managed", ids)],
+		[],
+	] {
+		some m in shared_msgs(shared_plan_records(with_reader([reader_list, reader_get], [reader]), records))
+		contains(m, "期待の読み手のアカウント")
+	}
+}
+
+# 別の plan のファイルの値へは寄らない。
+test_violation_shared_from_other_plan_file if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}},
+		{"path": "env/other-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	some m in shared_msgs(files)
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 読み手を必ず置く root で、3文をすべて外すと落ちる。区別のための対: 必須でない root では落ちない。
+test_violation_required_root_without_readers if {
+	d := object.union(reader_decl, {"required_roots": ["p"]})
+	some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+	contains(m, "読み手を必ず置く root")
+	count(msgs(valid)) == 0
+}
+
+test_pass_required_root_with_readers if {
+	d := object.union(reader_decl, {"required_roots": ["p"]})
+	count(p.deny) == 0 with input as fixture.plan(with_reader([reader_list, reader_get], [reader])) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+}
+
+test_violation_bucket_reader_statement_duplicated if {
+	said(with_reader([reader_list, reader_get, reader_get], [reader]), "AuditReaderGetObjects が 2 件です")
+	said(with_reader([reader_list, reader_list, reader_get], [reader]), "AuditReaderListBucket が 2 件です")
 }

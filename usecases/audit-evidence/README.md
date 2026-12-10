@@ -24,7 +24,7 @@
 | `access_log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | サーバーアクセスログの Log Group の保持日数 |
 | `notify_topic_arn` | `string`（SNS の Topic の ARN） | 配信の途絶の alarm と複製の alarm の通知先（`ops-notification` の Topic）。Bucket と同じアカウントとリージョンでなければ plan で落ちる（[audit-evidence/ADR-0301](docs/adr/0301-delivery-stall-alarm.md)・[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | 複製の role と Batch Replication の role に付ける permissions boundary。`deployment-identity` の `permissions_boundary_arns["audit-evidence"]`（`env` が `log-archive` の identity root だけが返す）。同じアカウントの policy でなければ plan で落ちる |
-| `audit_reader_account_id` | `string`（12 桁のアカウントの ID）。既定は `null` | 証跡を読む調査用の role（`<project>-security-sec-audit-reader`。`security-tooling` の公開契約）を持つ security のアカウントの ID。role の ARN を名前から組み、保管庫の Bucket Policy に一覧と `AWSLogs/` の下の読み取りの2文を、証跡の鍵の Key Policy に S3 を経た `kms:Decrypt` の1文を、その ARN の完全一致で置く（[audit-evidence/ADR-0102](docs/adr/0102-archive-bucket-policy.md) 決定2・[ADR-0201](docs/adr/0201-archive-key-cross-account-services.md) 決定6）。`null` なら読み手を置かず、誰も証跡を読めない。Key Policy は在る主体しか名指せないので、security の workload root がその role を作った後で渡す。鍵のアカウントと同じアカウントは plan で落ちる |
+| `audit_reader_account_id` | `string`（12 桁のアカウントの ID）。既定は `null` | 証跡を読む調査用の role（`<project>-security-sec-audit-reader`。`security-tooling` の公開契約）を持つ security のアカウントの ID。role の ARN を名前から組み、保管庫の Bucket Policy に一覧と `AWSLogs/` の下の読み取りの2文を、証跡の鍵の Key Policy に S3 を経た `kms:Decrypt` の1文を、その ARN の完全一致で置く（[audit-evidence/ADR-0102](docs/adr/0102-archive-bucket-policy.md) 決定2・[ADR-0201](docs/adr/0201-archive-key-cross-account-services.md) 決定6）。`null` なら、調査用の role へのアカウントをまたぐ読み取りの許可を置かない。Key Policy は在る主体しか名指せないので、security の workload root がその role を作った後で渡す。鍵のアカウントと同じアカウントは plan で落ちる |
 
 すべての入力は既定値を持たない（`writers` の `config_source_accounts` と `guardduty` を除く）。
 
@@ -83,7 +83,7 @@ unsupported:
 
 未決:
 
-- 調査用の role で証跡を読めることと、ほかの主体が読めないことを、実際の AWS で確かめる入口。どこも見ない
+- 調査用の role で証跡を読めることと、ほかの主体が読めないことを、実際の AWS で確かめる入口。どこも見ない。組織の trail のログ（CloudTrail が鍵で暗号化した object）と、Config・GuardDuty の replica（S3 の複製が暗号化した object）は、復号の暗号化コンテキストが別々に決まるので、分けて読む
 
 ## 所有者
 

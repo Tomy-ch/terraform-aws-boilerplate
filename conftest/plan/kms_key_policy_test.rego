@@ -1908,6 +1908,7 @@ test_violation_declared_cross_account_reader_outside_its_shape if {
 		object.union(reader_statement, {"Principal": {"AWS": ["arn:aws:iam::222222222222:role/a", "arn:aws:iam::222222222222:role/b"]}}),
 		object.union(reader_statement, {"Principal": {"AWS": "arn:aws:iam::222222222222:role/*"}}),
 		object.union(reader_statement, {"Principal": {"AWS": "arn:aws:iam::222222222222:user/u"}}),
+		object.union(reader_statement, {"Principal": {"AWS": "arn:aws-cn:iam::222222222222:role/tabp-security-sec-audit-reader"}}),
 		object.union(reader_statement, {"Resource": "arn:aws:kms:ap-northeast-1:222222222222:key/x"}),
 		object.union(object.remove(reader_statement, ["Condition"]), {"Condition": {"StringLike": reader_statement.Condition.StringLike}}),
 		object.union(object.remove(reader_statement, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "sns.ap-northeast-1.amazonaws.com"}, "StringLike": reader_statement.Condition.StringLike}}),

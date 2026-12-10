@@ -395,7 +395,7 @@ deny contains msg if {
 	some a in aws_principals(s)
 	a != "*"
 	not same_account(a, acct)
-	not cross_account_reader(s, r.document.address, acct)
+	not cross_account_reader(s, r, acct)
 	msg := sprintf("[PLAN-KMS-03] %s: %s が、委任のアカウントの ARN でない %s に許可しています", [r.document.path, r.document.address, a])
 }
 
@@ -405,9 +405,9 @@ deny contains msg if {
 # Condition は StringEquals の kms:ViaService（S3 の1つ）と StringLike の kms:EncryptionContext:aws:s3:arn だけ、Not* 無し。object の値は 12 が見る。
 cross_account_readers := object.get(object.get(data.policy_plan, "kms_key_policy", {}), "cross_account_readers", [])
 
-cross_account_reader(s, address, acct) if {
+cross_account_reader(s, r, acct) if {
 	is_array(cross_account_readers)
-	address in cross_account_readers
+	r.document.address in cross_account_readers
 	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource", "Condition"}
 	s.Effect == "Allow"
 	is_object(s.Principal)
@@ -416,6 +416,7 @@ cross_account_reader(s, address, acct) if {
 	count(ps) == 1
 	parts := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):role/[A-Za-z0-9+=,.@_/-]+$`, ps[0], 1)
 	count(parts) == 1
+	parts[0][1] == partition(r.body)
 	parts[0][2] != acct
 	lib.as_array(s.Action) == ["kms:Decrypt"]
 	s.Resource == "*"
@@ -759,7 +760,7 @@ own_object_prefix(v, op, s, body) if {
 # 03 の例外に当たる別のアカウントの読み手の文は、復号だけの文でも、空でない接頭辞の pattern を受ける（読む key は配信のたびに決まる）。
 reader_object_prefix(v, op, s, r) if {
 	op == "stringlike"
-	cross_account_reader(s, r.document.address, account(r.body))
+	cross_account_reader(s, r, account(r.body))
 	is_string(v)
 	some region in s3_regions(s)
 	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)+\*$`, [partition(r.body), account(r.body), region]), v)
