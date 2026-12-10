@@ -539,15 +539,6 @@ func (n stagingNames) notificationName() string {
 	return n.decl.guardDutyNotification + stagingSuffix
 }
 
-// unusedRegion は、使うリージョン（provider のリージョンと us-east-1）の外の、既定で有効なリージョン。
-func (n stagingNames) unusedRegion() string {
-	if n.region == "us-west-2" {
-		return "us-east-2"
-	}
-
-	return "us-west-2"
-}
-
 // trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
 func (n stagingNames) trailARN() string {
 	return n.arn("cloudtrail", n.region, "trail/"+n.decl.trailName)
@@ -560,8 +551,6 @@ type stagingProbe struct {
 	action, operation string
 	resource          func(n stagingNames) string
 	args              func(n stagingNames) []string
-	// region は、要求を打つリージョン。nil なら client のリージョン。args に --region を書かない（client が付ける）。
-	region func(n stagingNames) string
 	// pre は、要求が何も変えないことの前提を読む。空でない文字列は、試さない理由。
 	pre func(c *client, n stagingNames) (string, error)
 }
@@ -791,16 +780,6 @@ var stagingProbes = []stagingProbe{
 	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
 	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
-	// 使うリージョンの外での読み取り。拒まれなくても何も変えない。
-	{
-		policy: "deny-unused-regions", sid: "DenyUnusedRegions", action: "logs:DescribeLogGroups", operation: "DescribeLogGroups",
-		resource: func(n stagingNames) string { return n.arn("logs", n.unusedRegion(), "log-group:"+n.probeName()) },
-		args: func(n stagingNames) []string {
-			return []string{"logs", "describe-log-groups", "--log-group-name-prefix", n.probeName()}
-		},
-		region: func(n stagingNames) string { return n.unusedRegion() },
-		pre:    func(*client, stagingNames) (string, error) { return "", nil },
-	},
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
@@ -1174,14 +1153,9 @@ func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) e
 	return r.result()
 }
 
-// probeLabel は、試しの要求の行の見出し。client のリージョンの外で打つ要求は、そのリージョンを添える。
+// probeLabel は、試しの要求の行の見出し。
 func probeLabel(p stagingProbe, n stagingNames) string {
-	label := p.policy + " / " + p.sid + ": aws " + op(p.args(n))
-	if p.region != nil {
-		label += "（" + p.region(n) + "）"
-	}
-
-	return label
+	return p.policy + " / " + p.sid + ": aws " + op(p.args(n))
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
@@ -1202,12 +1176,7 @@ func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error
 		return nil
 	}
 
-	region := ""
-	if p.region != nil {
-		region = p.region(n)
-	}
-
-	res, err := c.call(region, p.args(n)...)
+	res, err := c.call("", p.args(n)...)
 
 	v, err := classifyProbe(p, res, err)
 	if err != nil {

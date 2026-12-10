@@ -142,9 +142,10 @@ const ec2ImpactRunInstances = "  HttpTokens を optional と明示する起動�
 	"直近90日の分は、同じ profile で CloudTrail の Event history をリージョンごとに引ける" +
 	"（aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=RunInstances --region <region>）"
 
-// checkEc2Impact は、3.15 手順3: -env のメンバーアカウントの、使えるすべてのリージョンで、ec2-defaults が課す値を付けると
-// 変わって困る resource を読む。declarative policy はすべてのリージョンに効くので、provider のリージョンに限らない。
-// 読むのは値を課す項目の分だけで、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止める。
+// checkEc2Impact は、3.15 手順3: -env のメンバーアカウントの、使えるリージョンのうち使うリージョンで、ec2-defaults が課す値を
+// 付けると変わって困る resource を読む。使うリージョンの外は、SCP（deny-enable-region）が人の profile の要求を拒むので読まず、
+// 名指して出す（管理アカウントの ec2-report-check の要約が覆う）。読むのは値を課す項目の分だけで、読み取りが拒まれるか応答を
+// 読めなければ、範囲を縮めずにエラーで止める。
 func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 	want, err := readEc2Expectations(o.readFile, o.usecase)
 	if err != nil {
@@ -174,6 +175,15 @@ func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 	}
 
 	r.check(true, fmt.Sprintf("使えるリージョンを読んだ（%d: %s）", len(regions), strings.Join(regions, "・")))
+
+	regions, skipped := splitEc2Regions(o.region, regions)
+	printEc2Skipped(w, skipped, ec2SkippedResources)
+
+	if len(regions) == 0 {
+		r.ng("使えるリージョンのうち、読む使うリージョン（" + o.region + " と us-east-1）が1つも無い")
+
+		return r.result()
+	}
 
 	if plan == (ec2ImpactPlan{}) {
 		r.ng("ec2-defaults が、この入口が読む項目（" + strings.Join([]string{ec2SnapshotPath, ec2ImagePath, ec2EnforcedPath, ec2TokensPath}, "・") + "）に、読む値を課さない")
@@ -255,9 +265,39 @@ func requireEc2ImpactAccount(o options, c *client, w io.Writer, org organization
 		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは ACTIVE の "+want+" ではありません。そのアカウントの read-only の profile を渡してください")
 	}
 
-	fmt.Fprintf(w, "# 読む先: アカウント %s の、使えるすべてのリージョン（一覧は region %s で読む）\n", want, c.region)
+	fmt.Fprintf(w, "# 読む先: アカウント %s の、使えるリージョンのうち使うリージョン（一覧は region %s で読む）\n", want, c.region)
 
 	return want, nil
+}
+
+// splitEc2Regions は、使えるリージョンを、読む使うリージョン（-region と us-east-1。repository-wide/ADR-0209 決定8）と、
+// 読まないリージョンに分ける。どちらも整列を保つ。
+func splitEc2Regions(region string, usable []string) (read, skipped []string) {
+	for _, r := range usable {
+		if r == region || r == "us-east-1" {
+			read = append(read, r)
+		} else {
+			skipped = append(skipped, r)
+		}
+	}
+
+	return read, skipped
+}
+
+// ec2SkippedValues と ec2SkippedResources は、読まないリージョンについて、何が代わりに見るか。
+const (
+	ec2SkippedValues    = "declarative policy の値は、管理アカウントの ec2-report-check がリージョンごとの要約で見る"
+	ec2SkippedResources = "そのリージョンの、付けると変わって困る resource は未判定で、下の判定に入らない。付け先を広げるかは所有者が判断する"
+)
+
+// printEc2Skipped は、読まないリージョンを名指し、その代わりに何が見るか（covered）を添えて出す。
+func printEc2Skipped(w io.Writer, skipped []string, covered string) {
+	if len(skipped) == 0 {
+		return
+	}
+
+	fmt.Fprintf(w, "# 読まないリージョン（%d: %s）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。%s\n",
+		len(skipped), strings.Join(skipped, "・"), covered)
 }
 
 // ec2UsableRegions は、アカウントで使えるリージョン（opt-in が要らないものと、opt-in したもの）の名前を整列して返す。

@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` と `deny-unused-regions` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` と `deny-unused-regions` である
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` である
 - Inspector の有効化の policy（`inspector-scans`。型は `INSPECTOR_POLICY`）が Sandbox に付き（最終の付け先に Sandbox を含むので、PolicyStaging にも付く）、sandbox のアカウントの Inspector の EC2・ECR・Lambda standard・Lambda code の scan が、宣言のリージョンで有効である（3.16）
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
@@ -328,6 +328,8 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 
 v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`・`log-archive` のそれぞれの identity root と workload root と、`dev`・`stg`・`prd` の identity root を、昇格を待たずに手元から apply してよい。dev・stg・prd の workload root の plan と apply の入口は無く、在るのは VPC Block Public Access を state に取り込み直す入口（[`account-baseline.md`](account-baseline.md) の 3.3）だけである。dev・stg・prd の state の例外は、その identity root の取り込み（[`member-bootstrap.md`](member-bootstrap.md) の 3.3）の CI の apply が当て、入口はその後から使える。使うのは、そのアカウントの break-glass の role のセッションで、state Bucket と state の鍵はその role に2つの root の state と lock file の4つだけを許す（`state-backend` の `break_glass_role_arn`）。エージェントはこの入口を起動しない（[AGENTS.md](../../AGENTS.md) のトリップワイヤ 8）。 <!-- v1.0.0 で削除: #141 -->
 
+メンバーのアカウント（security・log-archive・dev・stg・prd・sandbox）の break-glass の role は、使うリージョンの外への要求の拒否（`deny-enable-region`）の例外である（organization-baseline/ADR-0101 決定9 の但し書き）。そのため、既定で有効な全リージョンの統制を読む手元の plan・apply と、VPC Block Public Access の取り込み直し（`account-baseline.md` の 3.3）は、この role で通る。 <!-- v1.0.0 で削除: #141 -->
+
 当てられるのは、origin のリリース線かデプロイブランチから到達できる commit（merge 済みの木）だけで、作業ツリーに commit していない変更か、git が無視する Terraform の入力（`*.tfvars`・`override.tf` など）があれば入口が落とす。古い commit も到達できれば通るが、それは実環境を戻す差分になるので、plan の要約で確かめる。手元で当てた変更は、昇格までデプロイブランチの宣言とずれるので、その間 drift の検出が issue を開くことがある。昇格の CI の apply が No changes になれば揃う。 <!-- v1.0.0 で削除: #141 -->
 
 1. 3.10 の手順1-2 のとおり、break-glass の user で `aws login` する。`source_profile` に `aws login` の profile を直接置くと terraform init が落ちるので、その profile の資格情報を AWS CLI に出させる profile `<break-glass の user の profile>-process` を1つ置く <!-- v1.0.0 で削除: #141 -->
@@ -385,7 +387,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
      make setup-organization-baseline-ec2-impact PROFILE=<そのアカウントの read-only の profile> ORG_PROFILE=<project>-ec2-report MEMBER_ENV=<env>
      ```
 
-     入口は、アカウントで使えるすべてのリージョン（opt-in が要らないものと opt-in したもの。declarative policy はすべてのリージョンに効く）で、`ec2-defaults` が課す値ごとに次を読む。値を課さない項目の分は読まない。instance と起動テンプレートは、既定で一覧から隠れる managed resource も含めて読む。使えるリージョンが1つも無ければ `❌`、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止まる。ID は `IDS=1` のときだけ出し、それ以外はリージョンごとの件数を出す
+     入口は、アカウントで使えるリージョン（opt-in が要らないものと opt-in したもの）のうち、使うリージョン（provider の region と us-east-1）で、`ec2-defaults` が課す値ごとに次を読む。値を課さない項目の分は読まない。instance と起動テンプレートは、既定で一覧から隠れる managed resource も含めて読む。使えるリージョンに使うリージョンが1つも無ければ `❌`、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止まる。使うリージョンの外は読まず、名指して出す。メンバーでは、使うリージョンの外の人の要求を SCP（`deny-enable-region`）が拒むためである。そのリージョンの、付けると変わって困る resource は未判定で、`✅` の判定に入らない（手順2 の report の要約は値だけを見て、resource を見ない）。未判定のリージョンが在るまま付け先を広げるかは、所有者が判断する。ID は `IDS=1` のときだけ出し、それ以外はリージョンごとの件数を出す
 
      | 項目と値 | 読むもの | `❌` | 注記（`❌` にしない） |
      | --- | --- | --- | --- |
@@ -412,7 +414,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    make setup-organization-baseline-ec2-defaults-check PROFILE=<そのアカウントの read-only の profile> ORG_PROFILE=<project>-ec2-report MEMBER_ENV=<env>
    ```
 
-   入口は、アカウントで使えるすべてのリージョンで、`ec2-defaults` が値を課す項目（2 と同じく、値を課さない値の項目を除く）のそれぞれについて、アカウントの設定を EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）で読み、リージョンと項目ごとに1行を出す。行は、読んだ値・期待する値・`ManagedBy` を持つ。値を課さない項目は判定せず、見出し「判定しない項目」の下に出す。最後に、判定した組の数（リージョンの数 × 課す項目の数）と `❌` の数を出す。
+   入口は、アカウントで使えるリージョンのうち使うリージョンで、`ec2-defaults` が値を課す項目（2 と同じく、値を課さない値の項目を除く）のそれぞれについて、アカウントの設定を EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）で読み、リージョンと項目ごとに1行を出す。行は、読んだ値・期待する値・`ManagedBy` を持つ。値を課さない項目は判定せず、見出し「判定しない項目」の下に出す。最後に、判定した組の数（リージョンの数 × 課す項目の数）と `❌` の数を出す。使うリージョンの外は読まず、名指して出す（手順3 と同じ）。そのリージョンの値は、管理アカウントの `ec2-report-check` の要約（リージョンごと）が見る。
 
    - `✅`: 値が `ec2-defaults` の値に対応する値と型も含めて等しく、`ManagedBy` が `declarative-policy` である。`ManagedBy` が示すのは管理主体の種類までで、どの policy かは示さない
    - 項目の `❌`: 値が違うか、`ManagedBy` が `account` である。アカウントの既定を持たないことを表す値（`HttpTokens`・`HttpTokensEnforced` の `no-preference`、`HttpPutResponseHopLimit` の `-1`）もここに入る。入口は残りの項目とリージョンも判定し、`# 判定した組: …、❌ N` の行まで出す（その後ろに、確認に通らない項目が在ることを言う `❌` の行が1つ続く）。その設定を declarative policy が課した値で管理していないことを示すので、付け先（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）と apply の結果を確かめる。付けてから反映されるまでの時間は確かめていないので、apply の直後なら時間を置いて打ち直す
