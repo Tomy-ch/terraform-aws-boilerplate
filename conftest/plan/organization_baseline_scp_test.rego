@@ -173,6 +173,7 @@ baseline_other_actions := [
 	"access-analyzer:CreateArchiveRule", "access-analyzer:DeleteAnalyzer", "access-analyzer:UpdateArchiveRule",
 	"ec2:CreateVpcBlockPublicAccessExclusion", "ec2:DisableEbsEncryptionByDefault",
 	"ec2:ModifyVpcBlockPublicAccessExclusion", "ec2:ModifyVpcBlockPublicAccessOptions",
+	"ecr:PutRegistryScanningConfiguration",
 	"elasticmapreduce:PutBlockPublicAccessConfiguration", "iam:CreateAccountAlias", "iam:DeleteAccountAlias",
 	"s3:PutAccountPublicAccessBlock",
 	"ssm:ResetServiceSetting", "ssm:UpdateServiceSetting",

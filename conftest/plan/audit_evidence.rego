@@ -650,6 +650,36 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-07] %s の規則 %v の失効が、0 byte を超える object に限られていません（folder が失効します）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
 }
 
+# S3 は、大きさの filter を持つルールの中断した multipart upload の中止を拒む（apply で InvalidRequest）。失効の規則は
+# 大きさの filter を持つので、中止を持てない。
+deny contains msg if {
+	some rule in guardduty_expiration_rules
+	count(object.get(rule, "abort_incomplete_multipart_upload", [])) > 0
+	msg := sprintf("[PLAN-AUDIT-07] %s の失効の規則 %v が、中断した multipart upload の中止を持ちます（大きさの filter と併せられません）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
+}
+
+deny contains msg if {
+	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
+	count(object.get(rule, "abort_incomplete_multipart_upload", [])) > 0
+	has_size_filter(rule)
+	msg := sprintf("[PLAN-AUDIT-07] %s の規則 %v が、中断した multipart upload の中止と大きさの filter を併せて持ちます", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
+}
+
+# provider は、書かない filter の大きさを plan でも読み戻しでも null にする（空の filter は null の list に読み戻す）。and の
+# 中の大きさは書かなくても 0 になり得るので、0 を超える値だけを数える。
+has_size_filter(rule) if {
+	some f in object.get(rule, "filter", [])
+	some k in ["object_size_greater_than", "object_size_less_than"]
+	is_number(object.get(f, k, null))
+}
+
+has_size_filter(rule) if {
+	some f in object.get(rule, "filter", [])
+	some term in object.get(f, "and", [])
+	some k in ["object_size_greater_than", "object_size_less_than"]
+	object.get(term, k, 0) > 0
+}
+
 deny contains msg if {
 	after("guardduty_replication_configuration")
 	bucket_arn

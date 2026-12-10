@@ -497,6 +497,7 @@ baseline_actions := {
 		"access-analyzer:createarchiverule", "access-analyzer:deleteanalyzer", "access-analyzer:updatearchiverule",
 		"ec2:createvpcblockpublicaccessexclusion", "ec2:disableebsencryptionbydefault",
 		"ec2:modifyvpcblockpublicaccessexclusion", "ec2:modifyvpcblockpublicaccessoptions",
+		"ecr:putregistryscanningconfiguration",
 		"elasticmapreduce:putblockpublicaccessconfiguration", "iam:createaccountalias", "iam:deleteaccountalias",
 		"s3:putaccountpublicaccessblock",
 		"ssm:resetservicesetting", "ssm:updateservicesetting",
