@@ -30,7 +30,7 @@
 //	                       ごとの状態と自動の有効化の設定を、-org-profile の管理アカウントの資格情報で、INSPECTOR_POLICY の状態と
 //	                       アカウントごとの実効の policy の有無を、判定せずに出す（-usecase）
 //	inspector-member-status -env のメンバーアカウントの資格情報で、Inspector の service-linked role の有無と、リージョンごとの registry の
-//	                       スキャンの設定の種類と規則の数を、判定せずに出す（-usecase）
+//	                       スキャンの設定の種類と規則（頻度と filter）を、判定せずに出す（-usecase）
 //	inspector-check        Inspector の有効化の policy を付けた後: policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの
 //	                       実効の policy と関連づけと scan type ごとの状態が宣言どおりで、範囲の外と管理アカウントに実効の policy が
 //	                       無いことを確かめる（-usecase、-org-profile）
