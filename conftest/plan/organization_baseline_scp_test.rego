@@ -40,7 +40,6 @@ decl := {
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
 		"inspector-scans": ["Sandbox", "PolicyStaging"],
-		"deny-unused-regions": ["PolicyStaging"],
 	},
 	"inspector": {"scan_types": ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"], "lambda_code_unavailable_regions": ["us-west-1"]},
 	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": unused_not_actions},
@@ -52,7 +51,7 @@ policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
-	"deny-detection-stop", "inspector-scans", "deny-unused-regions",
+	"deny-detection-stop", "inspector-scans",
 ]
 
 # Lambda code の除外を見るため、テストのリージョンの集合に提供の無い us-west-1 を混ぜる。
@@ -92,6 +91,8 @@ unused_exceptions := [sprintf("arn:aws:iam::%s:role/tabp-%s-ci-%s", [unused_acco
 	some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]
 	some suffix in ["plan", "apply"]
 ]
+
+enable_region_statement := {"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*"}
 
 unused_statement := {
 	"Sid": "DenyUnusedRegions", "Effect": "Deny", "NotAction": unused_not_actions, "Resource": "*",
@@ -194,12 +195,11 @@ valid_docs := {
 	"protect-governance-roles": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["iam:Put*"], "Resource": bg_pattern}]},
 	"deny-guardduty-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["guardduty:DeleteDetector"], "Resource": "*"}]},
 	"deny-baseline-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [other_statement, config_statement]},
-	"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*"}]},
+	"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [enable_region_statement, unused_statement]},
 	"protect-log-vault": {"Type": "SERVICE_CONTROL_POLICY", "Statement": vault_statements},
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
 	"data-perimeter-org-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*", "sts:AssumeRole"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 	"deny-detection-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": detection_statements},
-	"deny-unused-regions": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused_statement]},
 	"data-perimeter-prod-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"ForAllValues:StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 }
 
@@ -503,7 +503,7 @@ test_violation_not_action_outside_star_deny if {
 		"Action と並べる Deny": {"Sid": "X", "Effect": "Deny", "Action": ["s3:*"], "NotAction": ["iam:Get*"], "Resource": "*"},
 	}
 	every _, st in statements {
-		fixture.has("[PLAN-ORG-04] policy deny-unused-regions の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-unused-regions", st), valid_attachments) with data.policy_plan as pp(decl)
+		fixture.has("[PLAN-ORG-04] policy deny-enable-region の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-enable-region", st), valid_attachments) with data.policy_plan as pp(decl)
 	}
 }
 
@@ -517,14 +517,14 @@ test_violation_not_action_degenerate_shape if {
 		"文字列でない要素": {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", 1], "Resource": "*"},
 	}
 	every _, st in statements {
-		fixture.has("[PLAN-ORG-04] policy deny-unused-regions の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-unused-regions", st), valid_attachments) with data.policy_plan as pp(decl)
+		fixture.has("[PLAN-ORG-04] policy deny-enable-region の文 X が NotAction を使っています", p.deny) with input as plan_with(with_doc("deny-enable-region", st), valid_attachments) with data.policy_plan as pp(decl)
 	}
 }
 
 # 形を専用の規則が閉じない policy は、元の文を残して NotAction の文を足しても落とす（拒む範囲が黙って広がる）。
 test_violation_not_action_added_to_other_policy if {
 	extra := {"Sid": "X", "Effect": "Deny", "NotAction": ["iam:*", "s3:*", "sqs:*"], "Resource": "*"}
-	cases := {"deny-guardduty-stop", "deny-detection-stop", "deny-enable-region", "data-perimeter-org-principals"}
+	cases := {"deny-guardduty-stop", "deny-detection-stop", "deny-baseline-stop", "data-perimeter-org-principals"}
 	every key in cases {
 		docs := object.union(valid_docs, {key: {"Type": valid_docs[key].Type, "Statement": array.concat(valid_docs[key].Statement, [extra])}})
 		fixture.has(sprintf("[PLAN-ORG-04] policy %s の文 X が NotAction を使っています", [key]), p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
@@ -538,24 +538,24 @@ test_pass_unused_regions_not_action_is_not_04 if {
 # NotAction の Deny は、一覧に当たらない回復の Action を root のセッションに拒む（root のセッションを外す条件が無ければ）。
 test_violation_not_action_denies_root_task_action if {
 	docs := unused_with([{"op": "remove", "path": "/Condition/Null"}])
-	fixture.has("[PLAN-ORG-04] SCP deny-unused-regions が、sts:AssumeRoot の回復の Action s3:", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	fixture.has("[PLAN-ORG-04] SCP deny-enable-region が、sts:AssumeRoot の回復の Action s3:", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 test_pass_not_action_spares_listed_task_action if {
 	docs := unused_with([{"op": "remove", "path": "/Condition/Null"}, {"op": "replace", "path": "/NotAction", "value": ["s3:*", "sqs:*"]}])
-	not fixture.has("[PLAN-ORG-04] SCP deny-unused-regions が、sts:AssumeRoot", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	not fixture.has("[PLAN-ORG-04] SCP deny-enable-region が、sts:AssumeRoot", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
-unused_with(patch) := with_doc("deny-unused-regions", json.patch(unused_statement, patch))
+unused_with(patch) := object.union(valid_docs, {"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [enable_region_statement, json.patch(unused_statement, patch)]}})
 
 test_violation_unused_regions_shape if {
 	cases := {
-		"[PLAN-ORG-15] deny-unused-regions の文が、Sid・Effect": [{"op": "add", "path": "/Principal", "value": "*"}],
-		"[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います": [{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
-		"[PLAN-ORG-15] deny-unused-regions の条件の演算子": [{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "x"}}],
-		"[PLAN-ORG-15] deny-unused-regions の条件が、aws:RequestedRegion": [{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
-		"[PLAN-ORG-15] deny-unused-regions が、条件 Null aws:AssumedRoot": [{"op": "replace", "path": "/Condition/Null", "value": {"aws:AssumedRoot": "false"}}],
-		"[PLAN-ORG-15] deny-unused-regions の例外が": [{"op": "add", "path": "/Condition/ArnNotLike/aws:PrincipalArn/-", "value": bg_pattern}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の文が、Sid・Effect": [{"op": "add", "path": "/Principal", "value": "*"}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の NotAction が宣言の一覧と違います": [{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の条件の演算子": [{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "x"}}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の条件が、aws:RequestedRegion": [{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否が、条件 Null aws:AssumedRoot": [{"op": "replace", "path": "/Condition/Null", "value": {"aws:AssumedRoot": "false"}}],
+		"[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が": [{"op": "add", "path": "/Condition/ArnNotLike/aws:PrincipalArn/-", "value": bg_pattern}],
 	}
 	every want, patch in cases {
 		fixture.has(want, p.deny) with input as plan_with(unused_with(patch), valid_attachments) with data.policy_plan as pp(decl)
@@ -571,7 +571,7 @@ test_violation_unused_regions_exceptions if {
 		"アカウントが *": array.concat(array.slice(unused_exceptions, 1, 12), ["arn:aws:iam::*:role/tabp-security-ci-plan"]),
 	}
 	every _, v in cases {
-		fixture.has("[PLAN-ORG-15] deny-unused-regions の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as pp(decl)
+		fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外が", p.deny) with input as plan_with(unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": v}]), valid_attachments) with data.policy_plan as pp(decl)
 	}
 }
 
@@ -579,7 +579,7 @@ test_violation_unused_regions_exceptions if {
 test_violation_unused_regions_exceptions_other_project if {
 	others := [replace(v, "role/tabp-", "role/other-") | some v in unused_exceptions]
 	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": others}])
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外の role の project other が、policy の名前の project tabp と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外の role の project other が、policy の名前の project tabp と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 # 例外の ARN のアカウントが、その env のアカウントでなければ落とす（dev の role を sandbox のアカウントで名指す）。
@@ -587,7 +587,7 @@ test_violation_unused_regions_exception_other_account if {
 	swapped := [replace(v, "818181818181:role/tabp-dev", "444444444444:role/tabp-dev") | some v in unused_exceptions]
 	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": swapped}])
 	every suffix in ["plan", "apply"] {
-		fixture.has(sprintf("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::444444444444:role/tabp-dev-ci-%s のアカウントが、宣言の dev のアカウントの ID ではない", [suffix]), p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+		fixture.has(sprintf("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外 arn:aws:iam::444444444444:role/tabp-dev-ci-%s のアカウントが、宣言の dev のアカウントの ID ではない", [suffix]), p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 	}
 }
 
@@ -596,19 +596,45 @@ test_violation_unused_regions_exception_account_unknown if {
 	dev := "module.o.aws_organizations_account.this[\"dev\"]"
 	unknown := {"address": dev, "type": "aws_organizations_account", "change": {"actions": ["create"], "after": {"parent_id": "ou-exam-nonprodx"}, "after_unknown": {"id": true}}}
 	inp := fixture.plan(array.concat(array.concat([c | some c in base; c.address != dev], [unknown]), array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments)))
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::818181818181:role/tabp-dev-ci-plan のアカウントが、宣言の dev のアカウントの ID ではないか、その ID が plan で決まりません", p.deny) with input as inp with data.policy_plan as pp(decl)
+	fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の例外 arn:aws:iam::818181818181:role/tabp-dev-ci-plan のアカウントが、宣言の dev のアカウントの ID ではないか、その ID が plan で決まりません", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
 # 宣言と文の両方に同じ重複を入れても、件数と集合の要素数の違いで落とす。
 test_violation_unused_regions_not_action_duplicate_both if {
 	docs := unused_with([{"op": "add", "path": "/NotAction/-", "value": "iam:*"}])
 	d := json.patch(decl, [{"op": "add", "path": "/unused_regions/not_actions/-", "value": "iam:*"}])
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(d)
+	fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(d)
 }
 
+enable_region_with(statements) := object.union(valid_docs, {"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": statements}})
+
+unused_count_message := "[PLAN-ORG-15] deny-enable-region の、使うリージョンの外への要求の拒否の文（NotAction の文）が1つではありません"
+
+statement_count_message := "[PLAN-ORG-15] deny-enable-region の文が、opt-in のリージョンの有効化の拒否と、使うリージョンの外への要求の拒否の2つではありません"
+
 test_violation_unused_regions_two_statements if {
-	docs := object.union(valid_docs, {"deny-unused-regions": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused_statement, object.union(unused_statement, {"Sid": "Y"})]}})
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の文が1つではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	docs := enable_region_with([enable_region_statement, unused_statement, object.union(unused_statement, {"Sid": "Y"})])
+	fixture.has(unused_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	fixture.has(statement_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+}
+
+# 使うリージョンの外への要求の拒否の文が無い deny-enable-region（opt-in の有効化の拒否だけ）は落とす。
+test_violation_unused_regions_statement_missing if {
+	docs := enable_region_with([enable_region_statement])
+	fixture.has(unused_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	fixture.has(statement_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+}
+
+# NotAction でない文を3つ目に足しても落とす。
+test_violation_enable_region_third_statement if {
+	docs := enable_region_with([enable_region_statement, unused_statement, {"Sid": "Z", "Effect": "Deny", "Action": "s3:*", "Resource": "*"}])
+	fixture.has(statement_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	not fixture.has(unused_count_message, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+}
+
+test_pass_enable_region_two_statements if {
+	not fixture.has("[PLAN-ORG-15]", p.deny) with input as valid with data.policy_plan as pp(decl)
+	not fixture.has("[PLAN-ORG-09]", p.deny) with input as valid with data.policy_plan as pp(decl)
 }
 
 test_violation_unused_regions_declaration if {
@@ -638,22 +664,22 @@ test_violation_unused_regions_declaration_shape if {
 # 集合が同じでも、重複した要素で件数が宣言と違えば落とす。
 test_violation_unused_regions_not_action_duplicate if {
 	docs := unused_with([{"op": "add", "path": "/NotAction/-", "value": "iam:*"}])
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+	fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
 }
 
 # 宣言だけに重複を入れても落とす（宣言の並びの件数と集合の要素数を比べる）。
 test_violation_unused_regions_not_action_duplicate_declaration if {
 	d := json.patch(decl, [{"op": "add", "path": "/unused_regions/not_actions/-", "value": "iam:*"}])
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as valid with data.policy_plan as pp(d)
+	fixture.has("[PLAN-ORG-15] deny-enable-region の使うリージョンの外への要求の拒否の NotAction が宣言の一覧と違います", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_unused_regions_undeclared if {
-	d := json.patch(decl, [{"op": "remove", "path": "/policies/deny-unused-regions"}])
-	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-unused-regions がありません", p.deny) with input as valid with data.policy_plan as pp(d)
+	d := json.patch(decl, [{"op": "remove", "path": "/policies/deny-enable-region"}])
+	fixture.has("[PLAN-ORG-00] 宣言の policies に deny-enable-region がありません", p.deny) with input as valid with data.policy_plan as pp(d)
 }
 
 test_violation_unused_regions_policy_missing if {
-	inp := plan_with(object.remove(valid_docs, ["deny-unused-regions"]), valid_attachments)
+	inp := plan_with(object.remove(valid_docs, ["deny-enable-region"]), valid_attachments)
 	fixture.has("[PLAN-ORG-00]", p.deny) with input as inp with data.policy_plan as pp(decl)
 }
 
@@ -912,9 +938,9 @@ test_pass_baseline_stop_exception_order if {
 
 test_pass_baseline_stop_follows_sandbox_id if {
 	statements := swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), ["arn:aws:iam::555555555555:role/tabp-sandbox-ci-integration-config"])))
-	# deny-unused-regions の例外も sandbox のアカウントの ID で名指すので、同じ ID に揃える。
+	# deny-enable-region の使うリージョンの外への要求の拒否の例外も sandbox のアカウントの ID で名指すので、同じ ID に揃える。
 	unused := json.patch(unused_statement, [{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": [replace(v, "444444444444:", "555555555555:") | some v in unused_exceptions]}])
-	rcs := replace_rc(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})), policy("deny-unused-regions", {"Type": "SERVICE_CONTROL_POLICY", "Statement": [unused]}))
+	rcs := replace_rc(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})), policy("deny-enable-region", {"Type": "SERVICE_CONTROL_POLICY", "Statement": [enable_region_statement, unused]}))
 	baseline_clean(rcs)
 }
 
