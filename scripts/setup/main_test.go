@@ -434,7 +434,7 @@ func Test_entries(t *testing.T) {
 	readsCaller := map[string]bool{
 		"inspector-preflight-check": true, "inspector-member-status": true,
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "account-baseline-deny-probe": true,
-		"sectool-aggregator-check": true,
+		"sectool-aggregator-check": true, "member-accounts-check": true,
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
@@ -1193,6 +1193,38 @@ func Test_run(t *testing.T) {
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
+
+	for name, value := range map[string]func(t *testing.T) awsResult{
+		"名前と role が合っても、共有の parameter の sandbox が別のアカウントなら、errPrecondition": func(*testing.T) awsResult {
+			return sandboxIDReads(auditLA)[accountIDsParam]
+		},
+		"名前と role が合っても、共有の parameter を読めなければ、読み取りの失敗": func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")
+		},
+	} {
+		t.Run("staging-probe は、"+name+"で、試しの要求を打たない", func(t *testing.T) {
+			t.Parallel()
+
+			f := stagingWorld(t, scpDenied(t))
+			f.responses[accountIDsParam] = value(t)
+			d := testDeps(f, "tabp\n", nil)
+			d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
+
+			args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
+			err := run(args, &bytes.Buffer{}, d)
+			require.Error(t, err)
+
+			if f.responses[accountIDsParam].err == nil {
+				require.ErrorIs(t, err, errPrecondition)
+			} else {
+				require.ErrorIs(t, err, errAWSFailed)
+				assert.NotErrorIs(t, err, errPrecondition)
+			}
+
+			assert.Empty(t, f.writes())
+			assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information", describeOrg, accountIDsParam}, f.joined())
+		})
+	}
 
 	for entry, args := range map[string][]string{
 		"ec2-report":        {"ec2-report", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "security"},
