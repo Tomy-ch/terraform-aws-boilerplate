@@ -2319,6 +2319,20 @@ func Test_reportNothingStaged(t *testing.T) {
 		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: "+nothingStagedPlan.untestedPolicies[0].reason+"\n")
 	})
 
+	t.Run("アカウントの情報と ID の両方を読めなければ、2行を ❌ にし、アカウントの情報の失敗をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		accountErr := xerrors.Wrap(errAWSFailed, "aws account get-account-information: AccessDenied（GetAccountInformation）")
+		idErr := xerrors.Wrap(errAWSFailed, "aws ssm get-parameter: AccessDeniedException（GetParameter）")
+		err := reportNothingStaged(&out, "p", decl, nothingStagedPlan, sandboxSession{role: true, want: "tabp-sandbox", accountErr: accountErr, idErr: idErr})
+		require.ErrorIs(t, err, accountErr)
+		assert.NotErrorIs(t, err, idErr)
+		assert.Contains(t, out.String(), "❌ profile p のアカウントが ACTIVE の tabp-sandbox である（読めない: "+accountErr.Error()+"）\n")
+		assert.Contains(t, out.String(), "❌ profile p のアカウントが、共有の parameter の sandbox のアカウントである（読めない: "+idErr.Error()+"）\n")
+	})
+
 	t.Run("ID を読めなければ、ID の行を読めない ❌ にし、読み取りの失敗をそのまま返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -2620,6 +2634,54 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		assert.Contains(t, err.Error(), "共有の parameter の sandbox のアカウントではありません")
 		assert.Empty(t, f.writes())
 		assert.NotContains(t, out.String(), "# 試す先")
+		assert.NotRegexp(t, `[0-9]{12}`, out.String()+err.Error())
+	})
+
+	t.Run("実行のリージョンが違っても、共有の parameter は管理アカウントの identity root のリージョンで、その ARN を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": ok(sandbox)}))
+		c := stagingClient(f)
+		c.region = "us-east-1"
+		require.NoError(t, requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), fixturePlan, c, "p", &bytes.Buffer{}))
+
+		var param []string
+		for _, call := range f.calls {
+			if call[0] == "ssm" {
+				param = call
+			}
+		}
+
+		require.NotNil(t, param)
+		assert.Contains(t, strings.Join(param, " "), "arn:aws:ssm:"+testRegion+":"+auditAdmin+":parameter/tabp/organization-baseline/account-ids")
+		assert.Equal(t, []string{"--region", testRegion}, param[len(param)-2:])
+	})
+
+	t.Run("試す要求が0件で、アカウントの情報も parameter も読めなければ、2行を ❌ にし、アカウントの情報の失敗をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		m := withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
+			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: x")})
+		m[accountIDsParam] = fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")
+		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingStagedPlan, stagingClient(newFakeAWS(t, m)), "p", &out)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "GetAccountInformation")
+		assert.NotContains(t, err.Error(), "GetParameter")
+		assert.Equal(t, 2, strings.Count(out.String(), "（読めない: "))
+	})
+
+	t.Run("試す要求が0件で、共有の parameter の拒否の本文にアカウント ID があっても、失敗の行と返すエラーに12桁を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		m := withSandboxIDs(map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": ok(sandbox)})
+		m[accountIDsParam] = fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: User: arn:aws:sts::"+
+			stagingAccount+":assumed-role/tabp-break-glass/alice is not authorized on resource: arn:aws:ssm:"+testRegion+":"+auditAdmin+":parameter/x")
+		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingStagedPlan, stagingClient(newFakeAWS(t, m)), "p", &out)
+		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotRegexp(t, `[0-9]{12}`, out.String()+err.Error())
 	})
 
@@ -3454,6 +3516,17 @@ func Test_sandboxSession_require(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.text)
 		})
 	}
+
+	t.Run("アカウントの情報と ID の両方を読めなければ、アカウントの情報の失敗をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		s := good
+		s.account, s.accountErr = false, accountErr
+		s.id, s.idErr = false, readErr
+		err := s.require("p", "tabp-break-glass")
+		require.ErrorIs(t, err, accountErr)
+		assert.NotErrorIs(t, err, readErr)
+	})
 
 	t.Run("読めなかった失敗は、前提の不成立に化けない", func(t *testing.T) {
 		t.Parallel()

@@ -748,6 +748,9 @@ func Test_checkMemberAccounts(t *testing.T) {
 		"env の名前の形に当たらない key": {accountIDsParam, func(t *testing.T) awsResult {
 			return accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","arn:aws:ssm:x":"444444444444"}`)
 		}},
+		"資格情報に Account が無い": {"sts get-caller-identity", func(*testing.T) awsResult {
+			return ok(`{"Arn":"arn:aws:sts::` + auditAdmin + `:assumed-role/tabp-read-only/alice"}`)
+		}},
 		"値が JSON でない": {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `not json`) }},
 		"値が null":     {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `null`) }},
 		"ID が12桁でない":  {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `{"security":"2222"}`) }},
@@ -769,6 +772,18 @@ func Test_checkMemberAccounts(t *testing.T) {
 			assert.NotContains(t, out, "を指す")
 		})
 	}
+
+	t.Run("parameter の拒否の本文にアカウント ID があっても、-ids でなければ出力に12桁を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		f.responses[accountIDsParam] = fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: User: arn:aws:sts::"+
+			auditAdmin+":assumed-role/tabp-read-only/alice is not authorized on resource: arn:aws:ssm:"+testRegion+":"+auditAdmin+":parameter/x")
+		out, err := check(t, f, testOptions(), testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 共有の parameter のメンバーアカウントの ID を読める（読めない: ")
+		assert.NotRegexp(t, `[0-9]{12}`, out)
+	})
 
 	t.Run("組織に無いアカウントの env は、parameter の行も ❌ にする", func(t *testing.T) {
 		t.Parallel()
@@ -1024,6 +1039,29 @@ func Test_readSharedMemberIDs(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotRegexp(t, `[0-9]{12}`, err.Error())
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("資格情報に有効な ARN があっても Account が無ければ、組織も parameter も読まずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses["sts get-caller-identity"] = ok(`{"Arn":"arn:aws:sts::` + auditAdmin + `:assumed-role/tabp-read-only/alice"}`)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("別の partition の、管理アカウントでない資格情報でも、組織の管理アカウントを所有者とする ARN を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + auditLA + `","Arn":"arn:aws-cn:sts::` + auditLA + `:assumed-role/r/alice"}`)
+		f.responses[strings.Replace(accountIDsParam, "arn:aws:", "arn:aws-cn:", 1)] = f.responses[accountIDsParam]
+		delete(f.responses, accountIDsParam)
+		got, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.NoError(t, err)
+		assert.Equal(t, "222222222222", got["security"])
+		assert.Contains(t, f.joined(), "ssm get-parameter --name arn:aws-cn:ssm:"+testRegion+":"+auditAdmin+":parameter/tabp/organization-baseline/account-ids")
 	})
 
 	t.Run("組織を読めなければ、parameter を読まずに失敗を返す", func(t *testing.T) {

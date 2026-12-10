@@ -187,6 +187,8 @@ func Test_readAccountIDsParameter(t *testing.T) {
 		"値が null":       `null`,
 		"ID が12桁でない":    `{"log-archive":"2222"}`,
 		"env が空":        `{"":"` + auditLA + `"}`,
+		"ID が11桁":       `{"log-archive":"22222222222"}`,
+		"ID が13桁":       `{"log-archive":"2222222222222"}`,
 		"同じ env が2回現れる": `{"log-archive":"` + auditAdmin + `","log-archive":"` + auditLA + `"}`,
 		"env が ARN の形":  `{"arn:aws:ssm:x:` + auditAdmin + `:parameter/p":"` + auditLA + `"}`,
 		"env が大文字を含む":   `{"Dev":"` + auditLA + `"}`,

@@ -1194,6 +1194,38 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
+	for name, value := range map[string]func(t *testing.T) awsResult{
+		"名前と role が合っても、共有の parameter の sandbox が別のアカウントなら、errPrecondition": func(*testing.T) awsResult {
+			return sandboxIDReads(auditLA)[accountIDsParam]
+		},
+		"名前と role が合っても、共有の parameter を読めなければ、読み取りの失敗": func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")
+		},
+	} {
+		t.Run("staging-probe は、"+name+"で、試しの要求を打たない", func(t *testing.T) {
+			t.Parallel()
+
+			f := stagingWorld(t, scpDenied(t))
+			f.responses[accountIDsParam] = value(t)
+			d := testDeps(f, "tabp\n", nil)
+			d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
+
+			args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
+			err := run(args, &bytes.Buffer{}, d)
+			require.Error(t, err)
+
+			if f.responses[accountIDsParam].err == nil {
+				require.ErrorIs(t, err, errPrecondition)
+			} else {
+				require.ErrorIs(t, err, errAWSFailed)
+				assert.NotErrorIs(t, err, errPrecondition)
+			}
+
+			assert.Empty(t, f.writes())
+			assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information", describeOrg, accountIDsParam}, f.joined())
+		})
+	}
+
 	for entry, args := range map[string][]string{
 		"ec2-report":        {"ec2-report", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "security"},
 		"ec2-report-cancel": {"ec2-report-cancel", "-project", testProject, "-region", testRegion},
