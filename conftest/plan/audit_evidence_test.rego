@@ -187,7 +187,7 @@ valid := [
 
 replace(rcs, rc) := array.concat([x | some x in rcs; x.address != rc.address], [rc])
 
-reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]}, "required_roots": []}
+reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]}, "optional_roots": ["p", "log-archive-workload"]}
 
 msgs(rcs) := found if {
 	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
@@ -1517,11 +1517,11 @@ test_pass_no_reader_without_expectation if {
 test_violation_malformed_reader_declaration if {
 	every d in [
 		{},
-		{"fixed": {"p": "2222"}, "shared": reader_decl.shared, "required_roots": []},
-		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}, "required_roots": []},
-		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "required_roots": [], "x": 1},
+		{"fixed": {"p": "2222"}, "shared": reader_decl.shared, "optional_roots": ["p"]},
+		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}, "optional_roots": ["p"]},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "optional_roots": ["p"], "x": 1},
 		{"fixed": reader_decl.fixed, "shared": reader_decl.shared},
-		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "required_roots": "p"},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "optional_roots": "p"},
 		"x",
 	] {
 		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
@@ -1567,20 +1567,49 @@ test_violation_shared_from_other_plan_file if {
 	contains(m, "期待の読み手のアカウント")
 }
 
-# 読み手を必ず置く root で、3文をすべて外すと落ちる。区別のための対: 必須でない root では落ちない。
+# 保管庫を持つ root は optional_roots に無ければ読み手を必ず置く。区別のための対: 同じ読み手なしの plan が、optional_roots に
+# その root が在れば通り、その root を含まない空でない一覧では落ちる。
 test_violation_required_root_without_readers if {
-	d := object.union(reader_decl, {"required_roots": ["p"]})
-	some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
-	contains(m, "読み手を必ず置く root")
+	every opt in [[], ["q"]] {
+		d := object.union(reader_decl, {"optional_roots": opt})
+		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+		contains(m, "読み手を必ず置く root")
+	}
 	count(msgs(valid)) == 0
 }
 
 test_pass_required_root_with_readers if {
-	d := object.union(reader_decl, {"required_roots": ["p"]})
+	d := object.union(reader_decl, {"optional_roots": []})
 	count(p.deny) == 0 with input as fixture.plan(with_reader([reader_list, reader_get], [reader])) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+}
+
+test_violation_reader_declaration_absent if {
+	some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl}
+	contains(m, "宣言 audit_evidence_reader が無いか")
 }
 
 test_violation_bucket_reader_statement_duplicated if {
 	said(with_reader([reader_list, reader_get, reader_get], [reader]), "AuditReaderGetObjects が 2 件です")
 	said(with_reader([reader_list, reader_list, reader_get], [reader]), "AuditReaderListBucket が 2 件です")
+}
+
+# 同じ basename の別のパスのファイルの値へは寄らない（照らす policy と同じファイルだけを読む）。
+test_violation_shared_from_same_basename_other_path if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "a/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}},
+		{"path": "b/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	some m in shared_msgs(files)
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 区別のための対: 同じファイルの値は読み、別のパスに同じ basename の data が在っても2件と数えない。
+test_pass_shared_ignores_same_basename_other_path if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "a/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader]), "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+		{"path": "b/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	count(shared_msgs(files)) == 0
 }

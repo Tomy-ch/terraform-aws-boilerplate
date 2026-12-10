@@ -315,7 +315,7 @@ reader_decl := object.get(data.policy_plan, "audit_evidence_reader", null)
 
 reader_decl_ok if {
 	is_object(reader_decl)
-	object.keys(reader_decl) == {"fixed", "shared", "required_roots"}
+	object.keys(reader_decl) == {"fixed", "shared", "optional_roots"}
 	is_object(reader_decl.fixed)
 	every _, v in reader_decl.fixed {
 		is_string(v)
@@ -327,20 +327,24 @@ reader_decl_ok if {
 	is_string(reader_decl.shared.key)
 	is_array(reader_decl.shared.roots)
 	every r in reader_decl.shared.roots { is_string(r) }
-	is_array(reader_decl.required_roots)
-	every r in reader_decl.required_roots { is_string(r) }
+	is_array(reader_decl.optional_roots)
+	every r in reader_decl.optional_roots { is_string(r) }
 }
 
+# 宣言が無いことも形の誤りとして落とす。保管庫を持つ root は、既定で読み手を必ず置く（宣言を縮めると検査が強まる向き）。
 deny contains msg if {
-	reader_decl != null
+	after("bucket_policy")
 	not reader_decl_ok
-	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が、root の名前から 12 桁のアカウントの ID への fixed と、address・key・roots を持つ shared と、root の名前の配列の required_roots だけを持つ object ではありません"
+	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が無いか、root の名前から 12 桁のアカウントの ID への fixed と、address・key・roots を持つ shared と、root の名前の配列の optional_roots だけを持つ object ではありません"
 }
 
-policy_root := lib.root_name(c.path) if {
+# 照らす Bucket Policy の入力のファイル（パスそのもの）と、その root の名前。
+policy_path := c.path if {
 	some c in lib.changes
 	c.rc.address == address("bucket_policy")
 }
+
+policy_root := lib.root_name(policy_path)
 
 expected_reader_account := v if {
 	reader_decl_ok
@@ -351,7 +355,7 @@ expected_reader_account := v if {
 # （ADR-0402 決定11 の保管庫の読み手の例外）。ほかの plan の値へは寄らない。
 shared_records := [r |
 	some f in input
-	lib.root_name(f.path) == policy_root
+	f.path == policy_path
 	some r in object.get(object.get(object.get(object.get(f.contents, "prior_state", {}), "values", {}), "root_module", {}), "resources", [])
 	r.address == reader_decl.shared.address
 	object.get(r, "mode", "") == "data"
@@ -374,12 +378,12 @@ expected_reader_arn := sprintf("arn:%s:iam::%s:role/%s", [bucket_parts[1], expec
 	expected_reader_account != bucket_account
 }
 
-# 読み手を必ず置く root（宣言 audit_evidence_reader.required_roots）では、読み手を外す退行を落とす。
+# 保管庫を持つ root は、宣言 audit_evidence_reader.optional_roots に名指さない限り、読み手を必ず置く。読み手を外す退行を落とす。
 deny contains msg if {
 	reader_decl_ok
-	policy_root in reader_decl.required_roots
+	not policy_root in reader_decl.optional_roots
 	count([s | some s in statements; reader_statement(s)]) + count(key_reader_statements) == 0
-	msg := sprintf("[PLAN-AUDIT-02] root %s は読み手を必ず置く root ですが、%s と %s に読み手の文がありません", [policy_root, address("bucket_policy"), address("key_policy")])
+	msg := sprintf("[PLAN-AUDIT-02] root %s は optional_roots に無い、読み手を必ず置く root ですが、%s と %s に読み手の文がありません", [policy_root, address("bucket_policy"), address("key_policy")])
 }
 
 deny contains msg if {
