@@ -125,9 +125,9 @@ func newFake(t *testing.T, override map[string]awsResult) *fakeAWS {
 }
 
 func accountDeps(f *fakeAWS) deps {
-	glob, read := fakeTree(tree(cleanMain, cleanProviders))
+	list, read := fakeTree(tree(cleanMain, cleanProviders))
 
-	return deps{aws: f.fn, glob: glob, readFile: read, getenv: func(k string) string {
+	return deps{aws: f.fn, listDir: list, readFile: read, getenv: func(k string) string {
 		if k == "AWS_PROFILE" {
 			return "tabp-bootstrap"
 		}
@@ -900,7 +900,7 @@ func Test_checkAccount(t *testing.T) {
 		t.Parallel()
 
 		d := accountDeps(newFake(t, nil))
-		d.glob, d.readFile = fakeTree(map[string]string{
+		d.listDir, d.readFile = fakeTree(map[string]string{
 			identityDir + "/main.tf":                cleanMain,
 			"base/" + identityDir + "/main.tf":      cleanMain,
 			"base/" + identityDir + "/providers.tf": memberProvider,
@@ -918,7 +918,7 @@ func Test_checkAccount(t *testing.T) {
 		t.Parallel()
 
 		d := accountDeps(newFake(t, nil))
-		d.glob, d.readFile = fakeTree(tree(cleanMain, memberProvider))
+		d.listDir, d.readFile = fakeTree(tree(cleanMain, memberProvider))
 
 		var out bytes.Buffer
 

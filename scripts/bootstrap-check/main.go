@@ -35,7 +35,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -68,7 +67,7 @@ type deps struct {
 	expected    string
 	conditional string
 	readFile    func(string) ([]byte, error)
-	glob        func(string) ([]string, error)
+	listDir     func(string) ([]string, error)
 	stdin       io.Reader
 	aws         awsFunc
 	getenv      func(string) string
@@ -77,7 +76,7 @@ type deps struct {
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, glob: filepath.Glob, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
 	}))
 }
 

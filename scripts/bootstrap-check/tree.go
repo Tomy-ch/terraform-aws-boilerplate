@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -24,10 +26,25 @@ const (
 // treeCheck は、新しいリポジトリの段2-4 を行える木かを確かめる（ADR-0602 決定8）。aws は起動しない。
 // 立ち上げの間の木では、メンバーの provider の引き受け先が、段4 の apply が作るアカウントの ID に依る。
 // base は、段2 の plan が読む木の根（make の TF_BASE）。
-func treeCheck(base string, glob func(string) ([]string, error), readFile func(string) ([]byte, error)) check {
+func treeCheck(base string, listDir func(string) ([]string, error), readFile func(string) ([]byte, error)) check {
 	return check{desc: treeCheckDesc, eval: func(*query) (verdict, error) {
-		return bootstrapFreeTree(base, glob, readFile), nil
+		return bootstrapFreeTree(base, listDir, readFile), nil
 	}}
+}
+
+// readDirNames は、dir の直下の項目の名前。base を glob の pattern として読まないために、名前で絞る。
+func readDirNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names, nil
 }
 
 // treeFile は、読んだ1つの .tf。
@@ -40,22 +57,22 @@ type treeFile struct {
 // bootstrapping が空のリストの直書き（省けば既定の []）であり、どの provider の block も module の出力を（local を
 // 経由しても）参照しないときに ok とする。この検査が読まない形（.tf.json と override のファイル）が在るか、読めない
 // ものが在れば、検査を縮めずに NG にして理由を添える。
-func bootstrapFreeTree(base string, glob func(string) ([]string, error), readFile func(string) ([]byte, error)) verdict {
+func bootstrapFreeTree(base string, listDir func(string) ([]string, error), readFile func(string) ([]byte, error)) verdict {
 	dir := path.Join(base, identityDir)
 
-	files, err := glob(path.Join(dir, "*.tf"))
+	names, err := listDir(dir)
 	if err != nil {
-		return verdict{reason: dir + " の .tf を列挙できない: " + err.Error()}
+		return verdict{reason: dir + " を列挙できない: " + err.Error()}
 	}
 
-	others, err := glob(path.Join(dir, "*.tf.json"))
-	if err != nil {
-		return verdict{reason: dir + " の .tf.json を列挙できない: " + err.Error()}
-	}
+	var files, others []string
 
-	for _, f := range files {
-		if b := path.Base(f); b == "override.tf" || strings.HasSuffix(b, "_override.tf") {
-			others = append(others, f)
+	for _, n := range names {
+		switch {
+		case strings.HasSuffix(n, ".tf.json"), n == "override.tf", strings.HasSuffix(n, "_override.tf"):
+			others = append(others, path.Join(dir, n))
+		case strings.HasSuffix(n, ".tf"):
+			files = append(files, path.Join(dir, n))
 		}
 	}
 
@@ -98,6 +115,10 @@ func bootstrapFreeTree(base string, glob func(string) ([]string, error), readFil
 			}
 
 			for name, attr := range b.Body.Attributes {
+				if _, dup := locals[name]; dup {
+					return verdict{reason: f + ": local " + name + " が2か所で定義されている"}
+				}
+
 				locals[name] = attr.Expr
 			}
 		}
@@ -112,7 +133,7 @@ func bootstrapFreeTree(base string, glob func(string) ([]string, error), readFil
 		for _, b := range f.body.Blocks {
 			switch b.Type {
 			case "module":
-				if !isOrgBaseline(moduleSource(b)) {
+				if !isOrgBaseline(base, moduleSource(b)) {
 					continue
 				}
 
@@ -130,7 +151,12 @@ func bootstrapFreeTree(base string, glob func(string) ([]string, error), readFil
 	}
 
 	if len(orgModules) != 1 {
-		problems = append([]string{fmt.Sprintf("source が %s を指す module が1つではない（%d 個）", orgBaselineDir, len(orgModules))}, problems...)
+		found := "無い"
+		if len(orgModules) > 0 {
+			found = strings.Join(orgModules, "・")
+		}
+
+		problems = append([]string{fmt.Sprintf("source が %s を指す module が1つではない（%d 個: %s）", orgBaselineDir, len(orgModules), found)}, problems...)
 	}
 
 	if len(problems) > 0 {
@@ -140,13 +166,24 @@ func bootstrapFreeTree(base string, glob func(string) ([]string, error), readFil
 	return verdict{ok: true}
 }
 
-// isOrgBaseline は、identity root から見た source が orgBaselineDir を指すか。
-func isOrgBaseline(source string) bool {
+// isOrgBaseline は、base の下の identity root から見た source が、base の下の orgBaselineDir を指すか。木の外へ出て
+// 戻る書き方も同じ場所として比べるため、絶対の path で比べる。
+func isOrgBaseline(base, source string) bool {
 	if !strings.HasPrefix(source, "./") && !strings.HasPrefix(source, "../") {
 		return false
 	}
 
-	return path.Clean(path.Join(identityDir, source)) == orgBaselineDir
+	got, err := filepath.Abs(filepath.Join(base, identityDir, filepath.FromSlash(source)))
+	if err != nil {
+		return false
+	}
+
+	want, err := filepath.Abs(filepath.Join(base, orgBaselineDir))
+	if err != nil {
+		return false
+	}
+
+	return got == want
 }
 
 // moduleSource は、module の block の source の文字列。直書きでなければ空。
