@@ -585,7 +585,8 @@
           "DenyLockoutSafetyBypass",
           "DenyBootstrapAnomalyDetectionChange",
           "DenyBaselineOutsideRegions",
-          "DenyBaselineConfigOutsideUsedRegions"
+          "DenyBaselineConfigOutsideUsedRegions",
+          "DenyFindingExportOutsideUsedRegions"
         ],
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",

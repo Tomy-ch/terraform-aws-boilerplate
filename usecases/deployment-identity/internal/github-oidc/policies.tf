@@ -586,7 +586,8 @@ locals {
     # ListDetectors は resource 型を持たない（Service Authorization Reference）。
     { Sid = "GuarddutyListDetectors", Effect = "Allow", Action = "guardduty:ListDetectors", Resource = "*" },
   ] : s if local.baseline_supported]
-  # 書き出し先の Action は、使うリージョンの外を拒む（repository-wide/ADR-0209 決定4）。plan と apply の role の inline policy に置く。
+  # 書き出し先の Action は、使うリージョンの外を拒む（repository-wide/ADR-0209 決定4）。plan と apply の role の inline policy に置き、
+  # boundary へ写さない（決定5 が boundary にも置くと名指す Deny の外。DenyBaseline* と同じ）。
   finding_export_region_deny = { for role, statements in {
     plan  = local.security_tooling_finding_export_read_statements
     apply = concat(local.security_tooling_finding_export_read_statements, local.security_tooling_finding_export_manage_statements)
