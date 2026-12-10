@@ -196,13 +196,17 @@ func run(args []string, out io.Writer, d deps) error {
 	}
 
 	if o.memberProfile != "" && len(found.members) > 0 {
-		more, err := keyEvents(d, o.memberProfile, regions, start, found.members)
+		// メンバーでは、使うリージョンの外の人の要求を SCP（deny-enable-region）が拒むので、使うリージョンだけを引く。
+		memberRegions := regionList(o.rootRegion, nil)
+
+		more, err := keyEvents(d, o.memberProfile, memberRegions, start, found.members)
 		if err != nil {
 			return err
 		}
 
 		found.failed = append(found.failed, more.failed...)
 		found.unread += more.unread
+		found.memberSkipped = slices.DeleteFunc(slices.Clone(regions), func(r string) bool { return slices.Contains(memberRegions, r) })
 		sortEvents(found.failed)
 	}
 
@@ -423,6 +427,8 @@ type keyFindings struct {
 	// seen は読めた event の数、unread は読めなかった event の数。
 	seen   int
 	unread int
+	// memberSkipped は、メンバーの key を引かなかったリージョン（使うリージョンの外）。
+	memberSkipped []string
 }
 
 // keyEvents は、key ごと・リージョンごとに event を引きます。
@@ -484,6 +490,11 @@ func report(out io.Writer, f keyFindings, keys int, memberChecked, raw bool) err
 
 	if f.unread > 0 {
 		fmt.Fprintf(out, "⚠️ 形の読めない event %d 件は数えていません\n", f.unread)
+	}
+
+	if len(f.memberSkipped) > 0 {
+		fmt.Fprintf(out, "⚠️ メンバーの key は、使うリージョンの外の %d リージョン（%s）で引いていません。SCP が人の要求を拒むためです。"+
+			"例外の CI の role のそこでの失敗は、組織の trail（log-archive の Bucket）で読みます\n", len(f.memberSkipped), strings.Join(f.memberSkipped, "・"))
 	}
 
 	_, err := fmt.Fprintf(out, "CloudTrail: session の key %d 件、メンバーの key %d 件、読めた event %d 件、失敗した event %d 件\n",

@@ -18,7 +18,7 @@ const (
 	ec2SnapshotGood = `{"State":"block-all-sharing","ManagedBy":"declarative-policy"}`
 	ec2MetadataGood = `{"AccountLevel":{"HttpTokens":"required","HttpPutResponseHopLimit":2,"HttpTokensEnforced":"enabled","ManagedBy":"declarative-policy","ManagedExceptionMessage":"managed by a declarative policy"}}`
 
-	ec2DefaultsHead = "# 読む先: アカウント tabp-security の、使えるすべてのリージョン（一覧は region ap-northeast-1 で読む）\n" +
+	ec2DefaultsHead = "# 読む先: アカウント tabp-security の、使えるリージョンのうち使うリージョン（一覧は region ap-northeast-1 で読む）\n" +
 		"# env security のアカウントの、ec2-defaults が課す値と管理主体（3.15 手順5）\n" +
 		"✅ 資格情報のアカウントが、組織の tabp-security と同じ ID である\n"
 	ec2DefaultsUnjudged = "# 判定しない項目（ec2-defaults が値を課さない）\n" +
@@ -365,6 +365,28 @@ func Test_checkEc2Defaults(t *testing.T) {
 	t.Parallel()
 
 	identity := []string{at(testRegion, ec2OrgArgs), at(testRegion, ec2CallerArgs), at(testRegion, ec2AccountArgs)}
+
+	t.Run("使うリージョンの外の使えるリージョンは読まずに名指し、使うリージョンだけを判定する", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2DefaultsWorld(t, testRegion, "eu-west-1", "us-east-1")
+		out, err := runEc2Defaults(t, f, ec2PoliciesTF)
+		require.NoError(t, err)
+		assert.Contains(t, out, "# 読まないリージョン（1: eu-west-1）: 使うリージョンの外の要求は、SCP（deny-enable-region）が人の profile に拒む。")
+
+		for _, c := range f.calls {
+			assert.NotContains(t, c, "eu-west-1", c)
+		}
+	})
+
+	t.Run("使えるリージョンに使うリージョンが1つも無ければ errAWSResponse で、設定を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2DefaultsWorld(t, "eu-west-1")
+		_, err := runEc2Defaults(t, f, ec2PoliciesTF)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Len(t, f.calls, 4)
+	})
 
 	t.Run("policy に対応の表に無い項目が在れば errDeclShape で、aws を1つも起動しない", func(t *testing.T) {
 		t.Parallel()

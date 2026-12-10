@@ -357,7 +357,36 @@ func Test_run(t *testing.T) {
 		assert.Contains(t, strings.Join(calls, "\n"), "member cloudtrail lookup-events --region ap-northeast-1 --lookup-attributes AttributeKey=AccessKeyId,AttributeValue="+memberKey)
 		assert.Contains(t, out.String(), "メンバーの key 1 件")
 		assert.Less(t, strings.Index(out.String(), "region=ap-northeast-1"), strings.Index(out.String(), "time=2026-11-27T05:00:00Z"))
-		assert.NotContains(t, out.String(), "引いていません")
+		assert.NotContains(t, out.String(), "-member-profile が無いので引いていません")
+	})
+
+	// メンバーでは、使うリージョンの外の人の要求を SCP が拒むので、使うリージョン（root の region と us-east-1）だけを引く。
+	t.Run("メンバーの key は使うリージョンだけで引き、引かなかったリージョンを名指す", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			calls []string
+			out   bytes.Buffer
+		)
+
+		responses := sessionFound(t, map[string]any{"eventName": "AssumeRole", "responseElements": credentials(memberKey)})
+		responses["member cloudtrail"] = trailJSON(t)
+
+		require.NoError(t, run(baseArgs(t, "-member-profile", "member"), &out, testDeps(t, responses, &calls)))
+
+		var member []string
+
+		for _, c := range calls {
+			if strings.HasPrefix(c, "member cloudtrail") {
+				member = append(member, c)
+			}
+		}
+
+		require.Len(t, member, 2)
+		assert.Contains(t, member[0], "--region ap-northeast-1 ")
+		assert.Contains(t, member[1], "--region us-east-1 ")
+		assert.Contains(t, strings.Join(calls, "\n"), "cloudtrail lookup-events --region us-west-2", "session の key は、既定で有効なリージョンのすべてで引く")
+		assert.Contains(t, out.String(), "⚠️ メンバーの key は、使うリージョンの外の 1 リージョン（us-west-2）で引いていません。SCP が人の要求を拒むためです。")
 	})
 
 	t.Run("member-profile が無ければメンバーの key を引かず、引いていないことを出す", func(t *testing.T) {
