@@ -110,6 +110,9 @@ var kinds = []Kind{
 	{Name: "chatbot-slack-channel", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, Place: "us-west-2"},
 	{Name: "sns-subscription", Identity: ByParent, Deletes: []string{DeleteNone}, EmptyOK: true, Parent: topicKind},
 	{Name: "ecr-repository", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: repositoryNamePattern},
+	// Config の recorder と delivery channel は、region ごとに1つずつで、どの region でも同じ名前を持つ。
+	{Name: "config-recorder", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
+	{Name: "config-delivery-channel", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
 }
 
 const topicKind = "sns-topic"

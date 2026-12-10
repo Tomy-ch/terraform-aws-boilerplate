@@ -287,8 +287,8 @@ func (o options) invalid() string {
 		return "-out は絶対パスにします"
 	case o.repo != "" && !filepath.IsAbs(o.repo):
 		return "-repo は絶対パスにします"
-	case o.roleARN != "" && !replica.IntegrationRolePattern.MatchString(o.roleARN):
-		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
+	case o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, ""):
+		return "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません"
 	case o.resident != "" && !residentPattern.MatchString(o.resident):
 		return "-resident が常駐の project の形に当たりません"
 	case o.expect != "" && o.expect != expectNotEmpty && o.expect != expectClean:
@@ -408,6 +408,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, nil
 	}
 
+	if roleMismatch(decl, o) {
+		return o, xerrors.Wrap(errUsage, "-role-arn が、宣言の usecase の検証の role の ARN でない")
+	}
+
 	if roleMissing(decl, o) {
 		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（宣言の fixture_vars の値を、検証の role の ARN から組みます）")
 	}
@@ -428,6 +432,12 @@ func undeclared(d declaration, o options) bool {
 	}
 
 	return false
+}
+
+// roleMismatch は、入口 o の -role-arn が、宣言 d の usecase の検証の role（登録簿が割り当てる role）の ARN でないかを返します。
+// -role-arn を渡さない入口は false。
+func roleMismatch(d declaration, o options) bool {
+	return o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, d.Usecase)
 }
 
 // roleMissing は、入口 o が fixture へ -var を渡す入口で、宣言 d の fixture_vars が検証の role の ARN から組む値を要るのに、

@@ -23,24 +23,28 @@ const (
 	account = "111111111111"
 	tail    = " --output json"
 
-	keyID   = "11111111-1111-4111-8111-111111111111"
-	keyARN  = "arn:aws:kms:" + home + ":" + account + ":key/" + keyID
-	name    = thisRun + "-sandbox"
-	bucket  = name + "-config-" + account + "-" + home + "-an"
-	slrARN  = "arn:aws:iam::" + account + ":role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
-	prefix  = "AWSLogs/" + account + "/Config/"
-	objKey  = prefix + "ConfigWritabilityCheckFile"
-	regions = home + " " + other
+	keyID  = "11111111-1111-4111-8111-111111111111"
+	keyARN = "arn:aws:kms:" + home + ":" + account + ":key/" + keyID
+	name   = thisRun + "-sandbox"
+	bucket = name + "-config-" + account + "-" + home + "-an"
+	slrARN = "arn:aws:iam::" + account + ":role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+	prefix = "AWSLogs/" + account + "/Config/"
+	objKey = prefix + "ConfigWritabilityCheckFile"
 )
 
-// declJSON は、Config の資源の種類を持たない形の宣言（段の枠が記録を読むのに要る、配信先の Bucket・鍵・alias だけ）。
+// declJSON は、期待残存の宣言（scripts/replica-test/expected/account-baseline.json）と同じ形の宣言。recorder と delivery channel
+// は、run の region と us-east-1 に1つずつ在る。
 const declJSON = `{"usecase":"account-baseline","name_prefix":"itab","project_max_length":17,"fixture_vars":[],
 "kinds":{
 "s3-bucket":{"names":[{"name":"sandbox-config","output":"bucket_name"}],"delete":"none"},
 "kms-key":{"keys":[{"arn_output":"kms_key_arn","id_output":"kms_key_id"}],"delete":"none"},
-"kms-alias":{"names":[{"name":"sandbox-config","output":"kms_alias_name"}],"delete":"none"}},
+"kms-alias":{"names":[{"name":"sandbox-config","output":"kms_alias_name"}],"delete":"none"},
+"config-recorder":{"names":[{"name":"sandbox","output":"recorder_name"},{"name":"sandbox","output":"recorder_name_us_east_1","region":"us-east-1"}],"delete":"none"},
+"config-delivery-channel":{"names":[{"name":"sandbox","output":"delivery_channel_name"},{"name":"sandbox","output":"delivery_channel_name_us_east_1","region":"us-east-1"}],"delete":"none"}},
 "residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"pre_probes":["preflight"],
 "probes":["recording","delivery"],
+"post_probes":["removed"],
 "destroy":["clean"]}`
 
 func toJSON(t *testing.T, v any) string {
@@ -61,13 +65,55 @@ func assertPublic(t *testing.T, out string) {
 	replicatest.AssertPublic(t, out, forbidden...)
 }
 
-// testRecord は、宣言の種類の記録。recorder を置いた region の集合（regions）は、宣言が資源に結ばないので持たない。
+// testRecord は、宣言の種類の記録。
 func testRecord() replica.Record {
 	return replica.Record{
 		Project: thisRun, Region: home,
-		Resources: map[string][]string{"s3-bucket": {bucket}, "kms-key": {keyARN}, "kms-alias": {"alias/" + name + "-config"}},
-		Outputs:   map[string]string{"bucket_name": bucket, "kms_key_arn": keyARN, "kms_key_id": keyID, "kms_alias_name": "alias/" + name + "-config"},
+		Resources: map[string][]string{
+			"s3-bucket": {bucket}, "kms-key": {keyARN}, "kms-alias": {"alias/" + name + "-config"},
+			"config-recorder": {name, name}, "config-delivery-channel": {name, name},
+		},
+		Outputs: map[string]string{
+			"bucket_name": bucket, "kms_key_arn": keyARN, "kms_key_id": keyID, "kms_alias_name": "alias/" + name + "-config",
+			"recorder_name": name, "recorder_name_us_east_1": name, "delivery_channel_name": name, "delivery_channel_name_us_east_1": name,
+		},
 	}
+}
+
+// testDecl は、declJSON を読んだ宣言。
+func testDecl(t *testing.T) replica.Declaration {
+	t.Helper()
+
+	d, err := replica.ReadDeclaration(func(string) ([]byte, error) { return []byte(declJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
+// homeOnly は、s の宣言と h の記録から、us-east-1 の recorder と delivery channel を外す（記録は宣言に照らして読める）。
+func homeOnly(t *testing.T, s *replica.Stage, h *harness) {
+	t.Helper()
+
+	rec := testRecord()
+
+	for _, kind := range []string{"config-recorder", "config-delivery-channel"} {
+		kd := s.Decl.Kinds[kind]
+		kd.Names = kd.Names[:1]
+		s.Decl.Kinds[kind] = kd
+		rec.Resources[kind] = rec.Resources[kind][:1]
+	}
+
+	delete(rec.Outputs, "recorder_name_us_east_1")
+	delete(rec.Outputs, "delivery_channel_name_us_east_1")
+	h.withRecord(t, rec)
+
+	_, err := s.Record()
+	require.NoError(t, err)
+}
+
+// cliError は、aws CLI が code で拒んだ応答。
+func cliError(code, operation string) replicatest.Result {
+	return replicatest.CLIFailure("\nAn error occurred (" + code + ") when calling the " + operation + " operation: x\n")
 }
 
 // testTarget は、home と us-east-1 に recorder を置いた run の target。
