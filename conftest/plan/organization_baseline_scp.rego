@@ -162,7 +162,7 @@ deny contains msg if {
 deny contains msg if {
 	is_object(object.get(data.policy_plan, "organization_baseline", null))
 	not guardduty_decl_valid
-	msg := "[PLAN-ORG-00] 宣言 organization_baseline.guardduty の features か runtime_agents（どちらも空でない文字列の並び）が無いか、形が違います"
+	msg := "[PLAN-ORG-00] 宣言 organization_baseline.guardduty の features（foundational を含む空でない文字列の並び）か runtime_agents（空でない文字列の並び）が無いか、形が違います"
 }
 
 strings_nonempty(xs) if {
@@ -182,8 +182,11 @@ inspector_decl_valid if {
 	strings(inspector_decl.lambda_code_unavailable_regions)
 }
 
+# runtime_monitoring を常に有効にするので、同じブロックに foundational が要る（Organizations User Guide の GuardDuty
+# policy syntax の "Within any block, foundational must be enabled if any other feature in that same block is enabled."）。
 guardduty_decl_valid if {
 	strings_nonempty(guardduty_decl.features)
+	"foundational" in guardduty_decl.features
 	strings_nonempty(guardduty_decl.runtime_agents)
 }
 

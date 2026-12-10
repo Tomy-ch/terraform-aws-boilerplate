@@ -2454,6 +2454,7 @@ test_violation_guardduty_declaration_shape if {
 		with_key(decl, "guardduty", {"features": [], "runtime_agents": guardduty_agents}),
 		with_key(decl, "guardduty", {"features": guardduty_features}),
 		with_key(decl, "guardduty", {"features": "foundational", "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": [f | some f in guardduty_features; f != "foundational"], "runtime_agents": guardduty_agents}),
 	] {
 		fixture.has("[PLAN-ORG-00] 宣言 organization_baseline.guardduty", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
 	}
