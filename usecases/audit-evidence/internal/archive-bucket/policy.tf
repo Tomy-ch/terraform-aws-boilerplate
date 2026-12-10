@@ -140,6 +140,7 @@ resource "aws_s3_bucket_policy" "this" {
     Statement = concat(local.deny_statements, local.cloudtrail_statements)
   })
 
-  # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
-  depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
+  # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。既定の保持の後に置くのは
+  # audit-evidence/ADR-0101 決定2 による。
+  depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this, aws_s3_bucket_object_lock_configuration.this]
 }

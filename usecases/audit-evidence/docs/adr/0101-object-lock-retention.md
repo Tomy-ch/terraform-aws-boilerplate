@@ -14,7 +14,7 @@ COMPLIANCE の object は保持が切れるまでアカウントを閉じる以�
 ## Decision
 
 1. Bucket は Object Lock を有効にして作り、版管理を `Enabled` にする。
-2. Bucket の既定の保持を必ず置く。mode は `env` から導く: `log-archive` は `COMPLIANCE`、`sandbox` は `GOVERNANCE`。mode を入力にしない。
+2. Bucket の既定の保持を必ず置く。mode は `env` から導く: `log-archive` は `COMPLIANCE`、`sandbox` は `GOVERNANCE`。mode を入力にしない。保管の Bucket Policy は既定の保持の設定の後に置き、Bucket の名前の出力は Bucket Policy の値から取る。同じ apply でその値を受ける書き手（受けの Bucket の複製のルールを含む）が、既定の保持の前に保管庫へ書き始めないためである。
 3. 保持の日数は入力 `retention_days` で受け、365 以上 3653 以下の整数に限る。下限は監査の証跡を短く保持する誤りを、上限は打ち間違いで取り消せない長期の保持を掛ける誤りを防ぐ。`sandbox` は入力を使わず1日にする。
 4. lifecycle は、現行版を保持と同じ日数で失効させ、上書きされた版を1日で、版の無い delete marker と中断した multipart upload を消す。保持中の版は lifecycle でも消えないので、失効は保持の切れた版にだけ効く。
 5. `sandbox` だけ `force_destroy` を有効にする。
@@ -58,6 +58,7 @@ SRA と Security Hub の S3.15 が COMPLIANCE を求める本番の保管で、G
 
 - Unit Test: `tests/derivation.tftest.hcl` が env からの mode・日数・`force_destroy` の導出を、`internal/archive-bucket/tests/bucket.tftest.hcl` と `lifecycle.tftest.hcl` が既定の保持と lifecycle の値を、`tests/validation.tftest.hcl` が日数の範囲を確かめる
 - Policy Test: `PLAN-AUDIT-01`（既定の保持があり、失効の日数と一致する）、`PLAN-AUDIT-04`（Object Lock が有効）。保持の日数の短縮は、同じ日数を持つ lifecycle の短縮として `PLAN-STATE` が CI の plan で拒む
+- Static Analysis（`make resource-order-check`）: 保管の Bucket Policy の resource が、既定の保持の設定の resource を `depends_on` に持つこと（決定2。宣言は `conftest/hcl/resource_order/decl.json`）。Bucket の名前の出力が Bucket Policy の値を経ることと、実際の AWS での作成の順は見ない
 - 配信された object の保持は実環境で `GetObjectRetention` を引いて確かめる。どのテストも見ない
 
 ## 影響
