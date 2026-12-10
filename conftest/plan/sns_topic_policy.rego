@@ -141,3 +141,35 @@ deny contains msg if {
 	not arn in topic_arns
 	msg := sprintf("[PLAN-SNS-05] %s: %s が、入力に無い Topic %s を指します", [r.document.path, r.document.address, arn])
 }
+
+# CloudWatch の Allow を持つ Topic Policy は、名前が接頭辞で始まらない alarm からの publish を拒む Deny を持つ（modules/sns、
+# #956）。Allow は固定値のまま（SNS.4）、名前の限定は Deny が持つ。接頭辞は英数字・_・- だけで - で終わり、ARN の
+# partition・リージョン・アカウントは Topic と同じにする。
+cloudwatch_allowed(body) if {
+	some s in allows(body)
+	"cloudwatch.amazonaws.com" in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+}
+
+alarm_arn_head(arn) := sprintf("arn:%s:cloudwatch:%s:%s:alarm:", [split(arn, ":")[1], split(arn, ":")[3], account_of(arn)])
+
+alarm_deny(s, arn) if {
+	s.Effect == "Deny"
+	s.Principal == {"Service": "cloudwatch.amazonaws.com"}
+	publish_only(s)
+	lib.as_array(s.Resource) == [arn]
+	object.keys(s.Condition) == {"ArnNotLike"}
+	object.keys(s.Condition.ArnNotLike) == {"aws:SourceArn"}
+	v := s.Condition.ArnNotLike["aws:SourceArn"]
+	is_string(v)
+	head := alarm_arn_head(arn)
+	startswith(v, head)
+	regex.match(`^[A-Za-z0-9_-]*-\*$`, substring(v, count(head), -1))
+}
+
+deny contains msg if {
+	some r in topic_policies
+	arn := topic_arn(r)
+	cloudwatch_allowed(r.body)
+	count([s | some s in lib.statements(r.body); alarm_deny(s, arn)]) == 0
+	msg := sprintf("[PLAN-SNS-06] %s: %s が CloudWatch の publish を許すのに、名前が接頭辞で始まらない alarm を拒む Deny（ArnNotLike aws:SourceArn = %s<接頭辞>-*）を持ちません", [r.document.path, r.document.address, alarm_arn_head(arn)])
+}

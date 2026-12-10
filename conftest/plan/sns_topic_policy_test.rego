@@ -26,7 +26,16 @@ allow(service) := {
 	"Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}},
 }
 
-good := [tls_statement, allow("budgets"), allow("cloudwatch"), allow("costalerts"), allow("events")]
+alarm_deny := {
+	"Sid": "DenyCloudWatchPublishFromOtherAlarms",
+	"Effect": "Deny",
+	"Principal": {"Service": "cloudwatch.amazonaws.com"},
+	"Action": "sns:Publish",
+	"Resource": arn,
+	"Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}},
+}
+
+good := [tls_statement, alarm_deny, allow("budgets"), allow("cloudwatch"), allow("costalerts"), allow("events")]
 
 topic := {"address": topic_address, "type": "aws_sns_topic", "change": {"actions": ["create"], "after": {"arn": arn, "policy": null}, "after_unknown": {}}}
 
@@ -164,4 +173,48 @@ test_pass_forgotten_policy_is_not_read if {
 	rc := {"address": policy_address, "type": "aws_sns_topic_policy", "change": {"actions": ["forget"], "before": {"arn": arn}, "after": null}}
 	msgs := messages([topic, policy("module.x.module.sns.aws_sns_topic_policy.next", good), rc])
 	count(msgs) == 0
+}
+
+sns06 := "[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が CloudWatch の publish を許すのに"
+
+test_pass_no_alarm_deny_without_cloudwatch if {
+	count(with_statements([tls_statement, allow("budgets"), allow("events")])) == 0
+}
+
+test_violation_cloudwatch_without_alarm_deny if {
+	fixture.has(sns06, with_statements([tls_statement, allow("cloudwatch")]))
+}
+
+test_violation_cloudwatch_in_service_list_without_alarm_deny if {
+	s := object.union(allow("events"), {"Principal": {"Service": ["events.amazonaws.com", "cloudwatch.amazonaws.com"]}})
+	fixture.has(sns06, with_statements([tls_statement, s]))
+}
+
+test_violation_malformed_alarm_deny if {
+	every c in [
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:ta*bp-*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:us-east-1:123456789012:alarm:tabp-*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:210987654321:alarm:tabp-*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws-us-gov:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}},
+		{"ArnNotLike": {"aws:SourceArn": ["arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"]}},
+		{"StringNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}},
+		{"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}, "Null": {"aws:SourceArn": "false"}},
+	] {
+		fixture.has(sns06, with_statements([tls_statement, object.union(alarm_deny, {"Condition": c}), allow("cloudwatch")]))
+	}
+}
+
+test_violation_alarm_deny_wrong_shape if {
+	every patch in [
+		{"Effect": "Allow"},
+		{"Principal": "*"},
+		{"Principal": {"Service": "events.amazonaws.com"}},
+		{"Action": ["sns:Publish", "sns:Subscribe"]},
+		{"Resource": "*"},
+	] {
+		fixture.has(sns06, with_statements([tls_statement, object.union(alarm_deny, patch), allow("cloudwatch")]))
+	}
 }
