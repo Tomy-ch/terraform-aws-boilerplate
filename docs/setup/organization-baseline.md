@@ -446,7 +446,7 @@ Inspector の有効化の policy（`inspector-scans`）は、サービスの有�
    ```
 
    - `inspector-status` は、Root での `INSPECTOR_POLICY` の状態、型が有効ならアカウントごとの実効の policy の有無、委任管理者から読んだリージョンごとの自動の有効化の設定、関連づけと scan type ごとの状態を出す。状態をアカウントごとに読めなかったときは「状態を読めない」と出し、無効とは読まない。自動の有効化に `true` が在れば、誰が置いたかを所有者に訊く
-   - `inspector-member-status` は、`AWSServiceRoleForAmazonInspector2` の有無と、リージョンごとの registry のスキャンの設定の種類と規則の数を出す。資格情報が `MEMBER_ENV` の ACTIVE のアカウントでなければ、何も読まずに止まる
+   - `inspector-member-status` は、`AWSServiceRoleForAmazonInspector2` の有無と、リージョンごとの registry のスキャンの設定の種類と、規則ごとの頻度と filter を出す。規則の頻度か filter の値か種類が欠けた応答では止まる。資格情報が `MEMBER_ENV` の ACTIVE のアカウントでなければ、何も読まずに止まる
    - sandbox が既に有効でも止めない。前から有効だった組として記録する。状態を読めなかった組は、「前から有効だった」にも「有効に変わった」にも数えない
 3. 付ける変更を昇格する。admin の identity の apply が権限で落ちたら止め、CloudTrail で拒まれた操作を確かめる。apply の終わりの時刻を記録する
 4. 付けた後に確かめる。`❌` なら時間を置いて打ち直す

@@ -263,8 +263,8 @@ locals {
   chatbot_slr_read_statements = [for s in [
     { Sid = "ReadChatbotServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = local.chatbot_slr_arn },
   ] : s if data.aws_partition.current.partition == "aws"]
-  # account-baseline の構成物（決定13）。リージョンごとの構成物は、Config が使うリージョンに、ほかが repository-wide/ADR-0209 の
-  # 集合のすべてに在る。ARN の region を `*` にして、region の Deny で限る（ADR-0209 決定4、repository-wide/ADR-0301 決定11 の但し書き）。
+  # account-baseline の構成物（決定13）。リージョンごとの構成物は、Config と registry のスキャンの設定が使うリージョンに、ほかが
+  # repository-wide/ADR-0209 の集合のすべてに在る。ARN の region を `*` にして、region の Deny で限る（ADR-0209 決定4、repository-wide/ADR-0301 決定11 の但し書き）。
   # 集合を持たない partition では account-baseline を plan できないので、リージョンごとの文と Deny を置かない（account-baseline/ADR-0101 決定2）。
   baseline_regions   = sort(tolist(lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([]))))
   baseline_supported = length(local.baseline_regions) > 0
@@ -293,7 +293,11 @@ locals {
     # account alias は sandbox だけに置く（account-baseline/ADR-0104）。
     for s in [{ Sid = "ListAccountAliases", Effect = "Allow", Action = "iam:ListAccountAliases", Resource = "*" }] : s if var.env == "sandbox"
   ])
-  baseline_regional_read_statements = [
+  # registry のスキャンの設定で管理アカウントを外すのは、Inspector の範囲に合わせるため（security-tooling/ADR-0401 決定6）。
+  # resource-level 権限を持たず、削除も同じ PutRegistryScanningConfiguration で BASIC に戻す。
+  registry_scanning_read_statements   = local.management ? [] : [{ Sid = "ReadRegistryScanningConfiguration", Effect = "Allow", Action = "ecr:GetRegistryScanningConfiguration", Resource = "*" }]
+  registry_scanning_manage_statements = local.management ? [] : [{ Sid = "PutRegistryScanningConfiguration", Effect = "Allow", Action = "ecr:PutRegistryScanningConfiguration", Resource = "*" }]
+  baseline_regional_read_statements = concat([
     { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = local.config_recorder_arn },
     { Sid = "ReadAnalyzers", Effect = "Allow", Action = "access-analyzer:GetAnalyzer", Resource = local.analyzer_arn },
     { Sid = "ReadSsmServiceSettings", Effect = "Allow", Action = "ssm:GetServiceSetting", Resource = local.ssm_service_setting_arns },
@@ -303,7 +307,7 @@ locals {
     { Sid = "DescribeRegions", Effect = "Allow", Action = "ec2:DescribeRegions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "ReadVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:DescribeVpcBlockPublicAccessOptions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "ReadEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:GetBlockPublicAccessConfiguration", Resource = "*" },
-  ]
+  ], local.registry_scanning_read_statements)
   baseline_read_statements       = concat(local.baseline_account_read_statements, [for s in local.baseline_regional_read_statements : s if local.baseline_supported])
   security_contact_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${local.regional_arn_suffix}:parameter/${trimsuffix(var.name_prefix, "-${var.env}")}/account-baseline/security-contact"
   workload_read_2_statements = concat(
@@ -403,11 +407,11 @@ locals {
     { Sid = "EnableEbsEncryptionByDefault", Effect = "Allow", Action = "ec2:EnableEbsEncryptionByDefault", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "ModifyVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:ModifyVpcBlockPublicAccessOptions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "PutEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:PutBlockPublicAccessConfiguration", Resource = "*" },
-  ])
+  ], local.registry_scanning_manage_statements)
   baseline_manage_statements = concat(local.baseline_account_manage_statements, [for s in local.baseline_regional_manage_statements : s if local.baseline_supported])
   # aws:RequestedRegion は要求が呼んだ endpoint の region で、常に要求の文脈に在る（IAM User Guide）。StringNotEquals は key が
   # 無い要求も拒む。
-  # Config の Action は使うリージョンの外を、ほかのリージョンごとの Action は集合の外を拒む（repository-wide/ADR-0209 決定4）。
+  used_region_action_prefixes = ["config:", "ecr:"]
   baseline_region_deny = { for role, statements in {
     plan  = local.baseline_regional_read_statements
     apply = concat(local.baseline_regional_read_statements, local.baseline_regional_manage_statements)
@@ -415,14 +419,14 @@ locals {
       {
         Sid       = "DenyBaselineOutsideRegions"
         Effect    = "Deny"
-        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if !startswith(a, "config:")]))
+        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if !anytrue([for p in local.used_region_action_prefixes : startswith(a, p)])]))
         Resource  = "*"
         Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
       },
       {
-        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Sid       = "DenyBaselineOutsideUsedRegions"
         Effect    = "Deny"
-        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if startswith(a, "config:")]))
+        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if anytrue([for p in local.used_region_action_prefixes : startswith(a, p)])]))
         Resource  = "*"
         Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
       },

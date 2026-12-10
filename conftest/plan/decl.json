@@ -45,6 +45,8 @@
       "ec2:ModifyVpcBlockPublicAccessOptions",
       "ec2:StartDeclarativePoliciesReport",
       "ecr:GetAuthorizationToken",
+      "ecr:GetRegistryScanningConfiguration",
+      "ecr:PutRegistryScanningConfiguration",
       "elasticmapreduce:GetBlockPublicAccessConfiguration",
       "elasticmapreduce:PutBlockPublicAccessConfiguration",
       "guardduty:CreatePublishingDestination",
@@ -157,6 +159,7 @@
       "module": "module.deployment_identity.",
       "used_region_services": [
         "config",
+        "ecr",
         "guardduty",
         "inspector2",
         "securityhub"
@@ -585,7 +588,7 @@
           "DenyLockoutSafetyBypass",
           "DenyBootstrapAnomalyDetectionChange",
           "DenyBaselineOutsideRegions",
-          "DenyBaselineConfigOutsideUsedRegions"
+          "DenyBaselineOutsideUsedRegions"
         ],
         "env_only_apply_denies": {
           "security": [
