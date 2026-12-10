@@ -257,19 +257,59 @@ func Test_showInspectorMemberStatus(t *testing.T) {
 		assert.NotContains(t, out, "  規則 1")
 	})
 
-	t.Run("規則の頻度か、filter の値か種類が欠けた応答は errAWSResponse", func(t *testing.T) {
+	t.Run("2つ目の規則の2つ目の filter が欠けていれば、リージョンと規則の番号を添えて止まり、そのリージョンの行を出さない", func(t *testing.T) {
 		t.Parallel()
 
-		for _, rules := range []string{
-			`[{"repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]`,
-			`[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filterType":"WILDCARD"}]}]`,
-			`[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*"}]}]`,
-		} {
+		f := imsWorld(t)
+		f.responses[imsScanConfig] = ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[` +
+			`{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]},` +
+			`{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"app","filterType":"WILDCARD"},{"filter":"x"}]}]}}`)
+		out, err := runMemberStatus(t, f)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Contains(t, err.Error(), "（ap-northeast-1）の規則 2")
+		assert.NotContains(t, out, "registry のスキャンの設定: ap-northeast-1")
+		assert.NotContains(t, out, "  規則 1")
+	})
+
+	for name, rules := range map[string]string{
+		"規則の頻度が欠けた応答は errAWSResponse":      `[{"repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]`,
+		"filter の値が欠けた応答は errAWSResponse":  `[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filterType":"WILDCARD"}]}]`,
+		"filter の種類が欠けた応答は errAWSResponse": `[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*"}]}]`,
+		"filter の欄が無い応答は errAWSResponse":   `[{"scanFrequency":"CONTINUOUS_SCAN"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			f := imsWorld(t)
 			f.responses[imsScanConfig] = ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":` + rules + `}}`)
 			_, err := runMemberStatus(t, f)
-			require.ErrorIs(t, err, errAWSResponse, rules)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("リージョンごとの応答を、そのリージョンの見出しの下に出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := imsWorld(t)
+		f.seq = map[string][]awsResult{imsScanConfig: {
+			ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}}`),
+			ok(`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"app","filterType":"WILDCARD"}]}]}}`),
+		}}
+		out, err := runMemberStatus(t, f)
+		require.NoError(t, err)
+		assert.Contains(t, out, "registry のスキャンの設定: ap-northeast-1: ENHANCED、規則 1\n  規則 1: 頻度 CONTINUOUS_SCAN、filter * (WILDCARD)\n"+
+			"registry のスキャンの設定: us-east-1: ENHANCED、規則 1\n  規則 1: 頻度 SCAN_ON_PUSH、filter app (WILDCARD)\n")
+		var regions []string
+		for _, c := range f.calls {
+			if strings.Contains(strings.Join(c, " "), imsScanConfig) {
+				for i, a := range c {
+					if a == "--region" && i+1 < len(c) {
+						regions = append(regions, c[i+1])
+					}
+				}
+			}
 		}
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, regions)
 	})
 
 	t.Run("scanType の無い応答は errAWSResponse", func(t *testing.T) {
@@ -311,13 +351,20 @@ func Test_scanningRule_describe(t *testing.T) {
 		assert.Equal(t, "頻度 CONTINUOUS_SCAN、filter * (WILDCARD)、app (WILDCARD)", got)
 	})
 
-	t.Run("filter が空か欄が無ければ「filter なし」", func(t *testing.T) {
+	t.Run("filter の欄が空の配列なら「filter なし」", func(t *testing.T) {
 		t.Parallel()
 
-		for _, body := range []string{`{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[]}`, `{"scanFrequency":"SCAN_ON_PUSH"}`} {
-			got, err := rule(t, body).describe()
-			require.NoError(t, err, body)
-			assert.Equal(t, "頻度 SCAN_ON_PUSH、filter なし", got, body)
+		got, err := rule(t, `{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[]}`).describe()
+		require.NoError(t, err)
+		assert.Equal(t, "頻度 SCAN_ON_PUSH、filter なし", got)
+	})
+
+	t.Run("filter の欄が無いか null なら、「filter なし」と読まず errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for _, body := range []string{`{"scanFrequency":"SCAN_ON_PUSH"}`, `{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":null}`} {
+			_, err := rule(t, body).describe()
+			require.ErrorIs(t, err, errAWSResponse, body)
 		}
 	})
 

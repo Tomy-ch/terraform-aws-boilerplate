@@ -238,7 +238,6 @@ func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 	return nil
 }
 
-// scanningRule は、registry のスキャンの設定の規則の1つ。
 type scanningRule struct {
 	ScanFrequency     string `json:"scanFrequency"`
 	RepositoryFilters []struct {
@@ -247,11 +246,15 @@ type scanningRule struct {
 	} `json:"repositoryFilters"`
 }
 
-// describe は、規則を「頻度 <頻度>、filter <値> (<種類>)、…」の1行にする。filter が無ければ「filter なし」。頻度か、filter の
-// 値か種類が空なら errAWSResponse。
+// describe は、規則を「頻度 <頻度>、filter <値> (<種類>)、…」の1行にする。filter の欄が空の配列なら「filter なし」。頻度が
+// 空か、filter の欄が無いか null か、filter の値か種類が空なら errAWSResponse（読めなかったことを「filter なし」と区別する）。
 func (r scanningRule) describe() (string, error) {
 	if r.ScanFrequency == "" {
 		return "", xerrors.Wrap(errAWSResponse, "scanFrequency がありません")
+	}
+
+	if r.RepositoryFilters == nil {
+		return "", xerrors.Wrap(errAWSResponse, "repositoryFilters がありません")
 	}
 
 	filters := make([]string, 0, len(r.RepositoryFilters))
