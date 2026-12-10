@@ -375,51 +375,6 @@ jobs:
             securityhub.us-east-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
             sso.ap-northeast-1.amazonaws.com
-            guardduty.ap-northeast-2.amazonaws.com
-            guardduty.ap-northeast-3.amazonaws.com
-            guardduty.ap-south-1.amazonaws.com
-            guardduty.ap-southeast-1.amazonaws.com
-            guardduty.ap-southeast-2.amazonaws.com
-            guardduty.ca-central-1.amazonaws.com
-            guardduty.eu-central-1.amazonaws.com
-            guardduty.eu-north-1.amazonaws.com
-            guardduty.eu-west-1.amazonaws.com
-            guardduty.eu-west-2.amazonaws.com
-            guardduty.eu-west-3.amazonaws.com
-            guardduty.sa-east-1.amazonaws.com
-            guardduty.us-east-2.amazonaws.com
-            guardduty.us-west-1.amazonaws.com
-            guardduty.us-west-2.amazonaws.com
-            inspector2.ap-northeast-2.amazonaws.com
-            inspector2.ap-northeast-3.amazonaws.com
-            inspector2.ap-south-1.amazonaws.com
-            inspector2.ap-southeast-1.amazonaws.com
-            inspector2.ap-southeast-2.amazonaws.com
-            inspector2.ca-central-1.amazonaws.com
-            inspector2.eu-central-1.amazonaws.com
-            inspector2.eu-north-1.amazonaws.com
-            inspector2.eu-west-1.amazonaws.com
-            inspector2.eu-west-2.amazonaws.com
-            inspector2.eu-west-3.amazonaws.com
-            inspector2.sa-east-1.amazonaws.com
-            inspector2.us-east-2.amazonaws.com
-            inspector2.us-west-1.amazonaws.com
-            inspector2.us-west-2.amazonaws.com
-            securityhub.ap-northeast-2.amazonaws.com
-            securityhub.ap-northeast-3.amazonaws.com
-            securityhub.ap-south-1.amazonaws.com
-            securityhub.ap-southeast-1.amazonaws.com
-            securityhub.ap-southeast-2.amazonaws.com
-            securityhub.ca-central-1.amazonaws.com
-            securityhub.eu-central-1.amazonaws.com
-            securityhub.eu-north-1.amazonaws.com
-            securityhub.eu-west-1.amazonaws.com
-            securityhub.eu-west-2.amazonaws.com
-            securityhub.eu-west-3.amazonaws.com
-            securityhub.sa-east-1.amazonaws.com
-            securityhub.us-east-2.amazonaws.com
-            securityhub.us-west-1.amazonaws.com
-            securityhub.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -505,51 +460,6 @@ jobs:
             securityhub.us-east-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
             sso.ap-northeast-1.amazonaws.com
-            guardduty.ap-northeast-2.amazonaws.com
-            guardduty.ap-northeast-3.amazonaws.com
-            guardduty.ap-south-1.amazonaws.com
-            guardduty.ap-southeast-1.amazonaws.com
-            guardduty.ap-southeast-2.amazonaws.com
-            guardduty.ca-central-1.amazonaws.com
-            guardduty.eu-central-1.amazonaws.com
-            guardduty.eu-north-1.amazonaws.com
-            guardduty.eu-west-1.amazonaws.com
-            guardduty.eu-west-2.amazonaws.com
-            guardduty.eu-west-3.amazonaws.com
-            guardduty.sa-east-1.amazonaws.com
-            guardduty.us-east-2.amazonaws.com
-            guardduty.us-west-1.amazonaws.com
-            guardduty.us-west-2.amazonaws.com
-            inspector2.ap-northeast-2.amazonaws.com
-            inspector2.ap-northeast-3.amazonaws.com
-            inspector2.ap-south-1.amazonaws.com
-            inspector2.ap-southeast-1.amazonaws.com
-            inspector2.ap-southeast-2.amazonaws.com
-            inspector2.ca-central-1.amazonaws.com
-            inspector2.eu-central-1.amazonaws.com
-            inspector2.eu-north-1.amazonaws.com
-            inspector2.eu-west-1.amazonaws.com
-            inspector2.eu-west-2.amazonaws.com
-            inspector2.eu-west-3.amazonaws.com
-            inspector2.sa-east-1.amazonaws.com
-            inspector2.us-east-2.amazonaws.com
-            inspector2.us-west-1.amazonaws.com
-            inspector2.us-west-2.amazonaws.com
-            securityhub.ap-northeast-2.amazonaws.com
-            securityhub.ap-northeast-3.amazonaws.com
-            securityhub.ap-south-1.amazonaws.com
-            securityhub.ap-southeast-1.amazonaws.com
-            securityhub.ap-southeast-2.amazonaws.com
-            securityhub.ca-central-1.amazonaws.com
-            securityhub.eu-central-1.amazonaws.com
-            securityhub.eu-north-1.amazonaws.com
-            securityhub.eu-west-1.amazonaws.com
-            securityhub.eu-west-2.amazonaws.com
-            securityhub.eu-west-3.amazonaws.com
-            securityhub.sa-east-1.amazonaws.com
-            securityhub.us-east-2.amazonaws.com
-            securityhub.us-west-1.amazonaws.com
-            securityhub.us-west-2.amazonaws.com
 
       # skip ではなく失敗にする（ADR-0602 決定14）。fork と Dependabot の run は secret を受けない。
       - name: Refuse untrusted Pull Requests
@@ -733,21 +643,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -903,21 +798,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
@@ -1288,21 +1168,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -1463,21 +1328,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
@@ -1845,21 +1695,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -2017,21 +1852,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
@@ -2397,21 +2217,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -2567,21 +2372,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
@@ -2947,21 +2737,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -3117,21 +2892,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
@@ -3497,21 +3257,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -3667,21 +3412,6 @@ jobs:
             ssm.us-west-1.amazonaws.com
             ssm.us-west-2.amazonaws.com
             account.us-east-1.amazonaws.com
-            config.ap-northeast-2.amazonaws.com
-            config.ap-northeast-3.amazonaws.com
-            config.ap-south-1.amazonaws.com
-            config.ap-southeast-1.amazonaws.com
-            config.ap-southeast-2.amazonaws.com
-            config.ca-central-1.amazonaws.com
-            config.eu-central-1.amazonaws.com
-            config.eu-north-1.amazonaws.com
-            config.eu-west-1.amazonaws.com
-            config.eu-west-2.amazonaws.com
-            config.eu-west-3.amazonaws.com
-            config.sa-east-1.amazonaws.com
-            config.us-east-2.amazonaws.com
-            config.us-west-1.amazonaws.com
-            config.us-west-2.amazonaws.com
 
       # 失敗にする理由は plan-admin-identity の Refuse untrusted Pull Requests と同じ。
       - name: Refuse untrusted Pull Requests
