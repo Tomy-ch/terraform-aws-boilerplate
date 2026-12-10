@@ -1286,3 +1286,20 @@ test_violation_vault_replication_prefix_from_source_account if {
 	rcs := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [location, write])))
 	replication_deny_said(rcs)
 }
+
+test_violation_guardduty_allow_condition_shape if {
+	every c in [
+		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector]}, "StringLike": {"aws:SourceAccount": "555555555555"}},
+		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector, "invalid"]}},
+		{"StringEquals": {"aws:SourceArn": [detector]}},
+		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector], "aws:SourceOrgID": "o-x"}},
+	] {
+		broken := json.patch(guardduty_write([detector]), [{"op": "replace", "path": "/Condition", "value": c}])
+		said07(replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector]), broken]))), sprintf("%s の GuardDuty の Allow AWSGuardDutyWrite の条件が", [decl.guardduty_landing_bucket_policy]))
+	}
+}
+
+test_violation_guardduty_expiration_size_in_and_and_outer if {
+	rule := {"id": "both", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": 0, "prefix": "AWSLogs/"}], "object_size_greater_than": 1, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]}
+	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]})), sprintf("%s の規則 both の失効が", [decl.guardduty_lifecycle_configuration]))
+}

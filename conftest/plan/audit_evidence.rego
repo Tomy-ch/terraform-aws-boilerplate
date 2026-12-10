@@ -483,6 +483,24 @@ deny contains msg if {
 
 # folder を書く role の例外（audit-evidence/ADR-0106 決定6・9）。例外は、サービスでない主体の書き込みの Deny から1つの role を
 # 外す形と、その role の書き込みを folder の key に限る Deny の対だけで、role は受けの Bucket のアカウントの CI の apply の role。
+# GuardDuty の Allow の条件は、StringEquals の aws:SourceAccount と aws:SourceArn の2つだけで、aws:SourceArn は detector の
+# ARN であること（GuardDuty User Guide「Exporting generated findings to Amazon S3」の例の形）。演算子を分けると、要求元の値が
+# どの条件を満たすかを集合の比較で読めない。
+guardduty_allow_condition_ok(s) if {
+	object.keys(object.get(s, "Condition", {})) == {"StringEquals"}
+	object.keys(s.Condition.StringEquals) == {"aws:SourceAccount", "aws:SourceArn"}
+	every d in lib.as_array(s.Condition.StringEquals["aws:SourceArn"]) {
+		is_string(d)
+		regex.match(`^arn:aws[a-z-]*:guardduty:[a-z0-9-]+:[0-9]{12}:detector/[A-Za-z0-9]{1,300}$`, d)
+	}
+}
+
+deny contains msg if {
+	some s in guardduty_allows(guardduty_body)
+	not guardduty_allow_condition_ok(s)
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の条件が、StringEquals の aws:SourceAccount と detector の ARN の aws:SourceArn の2つだけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+}
+
 # GuardDuty の Allow の要求元のアカウントは、その文が名指す detector の ARN のアカウントと同じであること（違えば、
 # GuardDuty の要求は2つの条件を同時に満たせない）。
 deny contains msg if {
@@ -596,6 +614,7 @@ guardduty_expiration_keeps_folders(rule) if {
 guardduty_expiration_keeps_folders(rule) if {
 	filters := object.get(rule, "filter", [])
 	count(filters) == 1
+	object.get(filters[0], "object_size_greater_than", null) == null
 	ands := object.get(filters[0], "and", [])
 	count(ands) == 1
 	ands[0].object_size_greater_than == 0
