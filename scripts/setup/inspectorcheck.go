@@ -703,8 +703,17 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return r.result()
 	}
 
-	if err := checkInspectorAssociation(o, c, r, d, world, inScope); err != nil {
+	associated, err := checkInspectorAssociation(o, c, r, d, world, inScope)
+	if err != nil {
 		return err
+	}
+
+	// 関連づいていないメンバーの状態は、委任管理者から読めない（ACCESS_DENIED）。付け先を広げた直後の反映の途中を、
+	// 判定できずに止まる形にせず ❌ で返す。
+	if !associated {
+		fmt.Fprintln(w, "# 範囲に委任管理者に関連づいていないアカウントが在るので、scan type の状態は読まない（関連づいてから打ち直す）")
+
+		return r.result()
 	}
 
 	return checkInspectorStates(c, w, r, d, world, inScope)
@@ -712,7 +721,8 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 
 // checkInspectorAssociation は、範囲の一般のメンバーが宣言のリージョンのすべてで委任管理者に関連づくこと（ENABLED）と、
 // 範囲に委任管理者本人が在れば、そのリージョンのすべてで委任管理者の指定が本人だけで ENABLED であることを見る。
-func checkInspectorAssociation(o options, c *client, r *report, d inspectorDecl, world inspectorOrg, inScope map[string]bool) error {
+// 範囲のアカウントのすべてが満たすときだけ true。
+func checkInspectorAssociation(o options, c *client, r *report, d inspectorDecl, world inspectorOrg, inScope map[string]bool) (bool, error) {
 	unassociated := map[string][]string{}
 
 	var adminID string
@@ -726,7 +736,7 @@ func checkInspectorAssociation(o options, c *client, r *report, d inspectorDecl,
 	for _, region := range world.regions {
 		members, err := readInspectorMembers(c, region)
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		for _, a := range world.accounts {
@@ -738,7 +748,7 @@ func checkInspectorAssociation(o options, c *client, r *report, d inspectorDecl,
 		if inScope[adminID] {
 			admins, err := inspectorAdmins(o.orgAWS, region)
 			if err != nil {
-				return err
+				return false, err
 			}
 
 			if len(admins) != 1 || admins[0].AccountID != adminID || admins[0].Status != "ENABLED" {
@@ -760,7 +770,7 @@ func checkInspectorAssociation(o options, c *client, r *report, d inspectorDecl,
 		r.check(len(unassociated[a.ID]) == 0, what+map[bool]string{true: "", false: "（欠け: " + strings.Join(unassociated[a.ID], "・") + "）"}[len(unassociated[a.ID]) == 0])
 	}
 
-	return nil
+	return len(unassociated) == 0, nil
 }
 
 // checkInspectorStates は、範囲のアカウントの scan type ごとの状態を、コントロールごとに1行で判定する。範囲のアカウントの
