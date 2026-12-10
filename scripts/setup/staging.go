@@ -28,8 +28,8 @@ const (
 	// 集約の ID。
 	stagingDetectorID   = "00000000000000000000000000000000"
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
-	// stagingFindingsFilterID は、試しの要求が名指す Macie の findings filter の ID。ID は Macie が作成のときに決めるので、
-	// この値の filter は在りえない。
+	// stagingFindingsFilterID は、試しの要求が名指す Macie の findings filter の ID。要求の直前に、同じ ID の filter が
+	// 無いことを読む。
 	stagingFindingsFilterID = "00000000000000000000000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
@@ -556,9 +556,6 @@ type stagingProbe struct {
 	args              func(n stagingNames) []string
 	// pre は、要求が何も変えないことの前提を読む。空でない文字列は、試さない理由。
 	pre func(c *client, n stagingNames) (string, error)
-	// noPre は、前提を読まない理由。要求の名指す資源が在りえない（ID を AWS が決め、呼び手が選べない）ときだけ置き、
-	// そのときは pre を持たない。
-	noPre string
 }
 
 // deleteRolePolicyProbe は、role の、存在しない inline policy の削除。role が在って同じ名前の inline policy を持てば試さない。
@@ -734,7 +731,7 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
-	{
+	absentProbe(stagingProbe{
 		policy: "deny-detection-stop", sid: "DenyMacieChange", action: "macie2:UpdateFindingsFilter", operation: "UpdateFindingsFilter",
 		resource: func(n stagingNames) string {
 			return n.arn("macie2", n.region, "findings-filter/"+stagingFindingsFilterID)
@@ -742,8 +739,9 @@ var stagingProbes = []stagingProbe{
 		args: func(stagingNames) []string {
 			return []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}
 		},
-		noPre: "findings filter の ID は Macie が作成のときに決め、呼び手は選べないので、全桁 0 の ID の filter は在りえない",
-	},
+	}, "ResourceNotFoundException", "GetFindingsFilter", func(stagingNames) []string {
+		return []string{"macie2", "get-findings-filter", "--id", stagingFindingsFilterID}
+	}, func(stagingNames) string { return "Macie の findings filter " + stagingFindingsFilterID }),
 	{
 		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
 		resource: findingAggregatorARN,
@@ -1230,10 +1228,7 @@ func probeLabel(p stagingProbe, n stagingNames) string {
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
 	label := probeLabel(p, n)
 
-	skip, err := "", error(nil)
-	if p.noPre == "" {
-		skip, err = p.pre(c, n)
-	}
+	skip, err := p.pre(c, n)
 
 	switch {
 	case xerrors.Is(err, errAWSFailed):

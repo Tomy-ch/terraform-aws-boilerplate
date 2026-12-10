@@ -330,6 +330,8 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 			"detector " + stagingDetectorID + " が在る"},
 		"DenyInspectorChange": {"inspector2 list-filters --arns " + stagingFilterARN, ok(`{"filters":[{}]}`), ok(`{"filters":[]}`),
 			"Inspector の filter tabp-staging-probe が在る"},
+		"DenyMacieChange": {"macie2 get-findings-filter --id " + stagingFindingsFilterID, ok(`{}`),
+			notFound("ResourceNotFoundException", "GetFindingsFilter"), "Macie の findings filter " + stagingFindingsFilterID + " が在る"},
 		"DenySecurityHubChange": {"securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator, ok(`{}`),
 			notFound("ResourceNotFoundException", "GetFindingAggregator"), "Security Hub の集約 " + stagingAggregatorID + " が在る"},
 		"DenyConfigAggregatorChange": {"configservice describe-configuration-aggregators --configuration-aggregator-names tabp-staging-probe",
@@ -1586,22 +1588,22 @@ func Test_stagingProbes(t *testing.T) {
 	n := stagingNamesOf(t)
 	pres := stagingPres(t)
 
-	// 前提を読まない理由と前提の読み取りの両方が無い要求は、runStagingProbe で nil の関数を呼ぶ。
-	t.Run("試しの要求のすべてが、前提の読み取りと前提を読まない理由のちょうど一方を持つ", func(t *testing.T) {
+	// 前提の読み取りの無い要求は、runStagingProbe で nil の関数を呼ぶ。
+	t.Run("試しの要求のすべてが、前提の読み取りを持つ", func(t *testing.T) {
 		t.Parallel()
 
 		for _, p := range stagingProbes {
-			assert.NotEqual(t, p.pre == nil, p.noPre == "", p.sid)
+			assert.NotNil(t, p.pre, p.sid)
 		}
 	})
 
-	t.Run("前提の表が、前提を読む書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
+	t.Run("前提の表が、書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
 		var sids []string
 
 		for _, p := range stagingProbes {
-			if p.noPre == "" && !isRead(entries["staging-probe"].namedReads, p.args(n)) {
+			if !isRead(entries["staging-probe"].namedReads, p.args(n)) {
 				sids = append(sids, p.sid)
 			}
 		}
@@ -1610,18 +1612,6 @@ func Test_stagingProbes(t *testing.T) {
 	})
 
 	for _, p := range fixturePlan.probes {
-		// 在りえない資源を名指す要求は、前提を読まない。理由を持ち、前提の読み取りを持たないことを見る。
-		if p.noPre != "" {
-			t.Run(p.sid+" は前提を読まない理由を持ち、前提の読み取りを持たない", func(t *testing.T) {
-				t.Parallel()
-
-				assert.Nil(t, p.pre)
-				assert.NotEmpty(t, strings.TrimSpace(p.noPre))
-			})
-
-			continue
-		}
-
 		// 読み取りの要求は、拒まれなくても何も変えないので、前提を読まない。
 		if isRead(entries["staging-probe"].namedReads, p.args(n)) {
 			t.Run(p.sid+" は読み取りなので、前提で aws を起動しない", func(t *testing.T) {
