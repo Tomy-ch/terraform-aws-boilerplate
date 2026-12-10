@@ -4086,12 +4086,21 @@ run "security_tooling_in_security" {
           { Sid = "ListAWSServiceAccessForOrganization", Effect = "Allow", Action = "organizations:ListAWSServiceAccessForOrganization", Resource = "*" },
           { Sid = "ListAccounts", Effect = "Allow", Action = "organizations:ListAccounts", Resource = "*" },
           { Sid = "ListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
+          { Sid = "ReadArchiveBucket", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = "arn:aws:s3:::tabp-log-archive-audit-333333333333-ap-northeast-1-an" },
+          { Sid = "ReadArchiveObjects", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "arn:aws:s3:::tabp-log-archive-audit-333333333333-ap-northeast-1-an/AWSLogs/*" },
+          {
+            Sid       = "DecryptArchiveViaS3"
+            Effect    = "Allow"
+            Action    = "kms:Decrypt"
+            Resource  = "arn:aws:kms:ap-northeast-1:333333333333:key/*"
+            Condition = { StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" } }
+          },
         ],
         [for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st if st.Effect == "Deny"],
       ) &&
       output.permissions_boundary_arns == { "ops-notification" = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-ops-notification", "security-tooling" = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling" }
     )
-    error_message = "security の security-tooling の boundary が、provider の region の security-tooling の Log Group への配送と、CloudWatch Logs を経た鍵の利用と、組織の4つの読み取り（Action ごとの文）と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
+    error_message = "security の security-tooling の boundary が、provider の region の security-tooling の Log Group への配送と、CloudWatch Logs を経た鍵の利用と、組織の4つの読み取り（Action ごとの文）と、log-archive の保管庫の読み取りと S3 を経た復号と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
   }
 
   assert {
@@ -4134,6 +4143,28 @@ run "security_tooling_in_security" {
       !strcontains(aws_iam_role_policy.apply_identity.policy, "image-registry")
     )
     error_message = "security に、image-registry の policy か boundary か付与が在るか、apply-identity が付けてよい policy に image-registry の policy が載っています（dev・stg・prd・sandbox にだけ置く）。"
+  }
+}
+
+# log-archive のアカウントの ID が無いと保管庫の名前を組めないので、調査用の role の読み取りの上限を置かない。
+run "security_tooling_without_log_archive" {
+  command = apply
+
+  variables {
+    name_prefix                  = "tabp-security"
+    env                          = "security"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+    log_archive_account_id       = null
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_policy.boundary["security-tooling"].policy).Statement : st.Sid if st.Effect == "Allow"] == ["WriteTrailLogs", "UseKeysViaLogs", "DescribeOrganization", "ListAWSServiceAccessForOrganization", "ListAccounts", "ListDelegatedAdministrators"] &&
+      [for st in jsondecode(aws_iam_policy.boundary["security-tooling"].policy).Statement : st if st.Effect == "Deny"] == [for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st if st.Effect == "Deny"]
+    )
+    error_message = "log-archive のアカウントの ID が無い security の security-tooling の boundary が、保管庫の読み取りと復号の文を持つか、Allow の並びか Deny が変わっています。"
   }
 }
 
