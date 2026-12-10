@@ -286,25 +286,59 @@ test_pass_apply_identity_other_service_wildcard_not_checked if {
 	count(messages_for(rcs, di, regions)) == 0
 }
 
-# 別の customer managed policy の Allow も、同じ role に付く policy の Deny が覆う。
+# 別の customer managed policy の Allow も、同じ role に付く policy の Deny が覆う。Allow は read_gov にだけ、Deny は
+# governance_address にだけ置く。
+read_gov := "module.x.aws_iam_policy.governance_read[0]"
+
+read_gov_world(deny) := array.concat(
+	[d | some d in valid_world; d.address != governance_address],
+	[
+		fixture.doc("aws_iam_policy", governance_address, "policy", {"Statement": [region_deny(delegated_actions, regions) | deny]}),
+		fixture.doc("aws_iam_policy", read_gov, "policy", {"Statement": [{"Effect": "Allow", "Action": "securityhub:EnableOrganizationAdminAccount", "Resource": hub}]}),
+	],
+)
+
+read_gov_di := json.patch(di, [{"op": "add", "path": "/apply_identity_role/managed_policies/-", "value": read_gov}])
+
 test_pass_deny_in_other_managed_policy_of_same_role if {
-	read_gov := "module.x.aws_iam_policy.governance_read[0]"
-	d := json.patch(di, [{"op": "add", "path": "/apply_identity_role/managed_policies/-", "value": read_gov}])
-	rcs := array.concat(governance_world([regions]), [fixture.doc("aws_iam_policy", read_gov, "policy", {"Statement": [{"Effect": "Allow", "Action": "securityhub:EnableOrganizationAdminAccount", "Resource": hub}]})])
-	count(messages_for(rcs, d, regions)) == 0
+	count(messages_for(read_gov_world(true), read_gov_di, regions)) == 0
 }
 
-# ほかの role に付く policy の Deny は、覆いと数えない。
+test_violation_allow_in_other_managed_policy_without_deny if {
+	msgs := messages_for(read_gov_world(false), read_gov_di, regions)
+	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして securityhub:enableorganizationadminaccount を許していますが、apply_identity の role", [read_gov]), msgs)
+}
+
+# ほかの role に付く policy の Deny は、覆いと数えない（inline も managed も）。
 test_violation_deny_on_other_role_does_not_cover if {
-	rcs := array.concat(
+	other_inline := array.concat(
 		[d | some d in governance_world([]); d.address != apply_address],
 		[fixture.doc("aws_iam_role_policy", apply_address, "policy", {"Statement": [
 			region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions),
 			region_deny(delegated_actions, regions),
 		]})],
 	)
+	other_managed := array.concat(
+		[d | some d in governance_world([]); d.address != manage_address],
+		[fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow, region_deny(delegated_actions, regions)]})],
+	)
+	every rcs in [other_inline, other_managed] {
+		fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして securityhub:enableorganizationadminaccount を許していますが、apply_identity の role", [governance_address]), messages_for(rcs, di, regions))
+	}
+}
+
+# plan と apply の role の Deny は inline policy に置く（deployment-identity/ADR-0201 決定13）。managed policy にだけ在る Deny は
+# 覆いと数えない。
+test_violation_plan_apply_deny_only_in_managed if {
+	rcs := array.concat(
+		[d | some d in valid_world; not d.address in {apply_address, manage_address}],
+		[
+			fixture.doc("aws_iam_role_policy", apply_address, "policy", {"Statement": []}),
+			fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow, region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)]}),
+		],
+	)
 	msgs := messages_for(rcs, di, regions)
-	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして securityhub:enableorganizationadminaccount を許していますが、apply_identity の role", [governance_address]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして config:putconfigurationrecorder を許していますが、apply の role", [manage_address]), msgs)
 }
 
 # --- PLAN-REGION-03 ---
