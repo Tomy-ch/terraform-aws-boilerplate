@@ -58,27 +58,41 @@ func Test_steps(t *testing.T) {
 	}
 
 	// 成功の経路。枠が宣言と記録を読み、段が宣言の置き場（run の region と us-east-1）を回って、結果に 0 を置く。
-	success := map[string]map[string]replicatest.Result{
-		"recording": func() map[string]replicatest.Result {
-			r := map[string]replicatest.Result{"iam get-role AWSServiceRoleForConfig": {Out: slrTagged}}
-			maps.Copy(r, regionResponses(home, true))
-			maps.Copy(r, regionResponses(other, false))
+	// 段の枠は、呼び出しが足りなくても、確かめの行が1つ在れば 0 にしうる。呼び出しの列まで見る（recording と removed は宣言の
+	// 置き場の2つの region、delivery は home の配信先だけ）。
+	success := map[string]struct {
+		responses map[string]replicatest.Result
+		calls     []string
+		record    bool
+	}{
+		"recording": {
+			responses: func() map[string]replicatest.Result {
+				r := map[string]replicatest.Result{slrCall: {Out: slrTagged}}
+				maps.Copy(r, regionResponses(home, true))
+				maps.Copy(r, regionResponses(other, false))
 
-			return r
-		}(),
-		"delivery": deliveryResponses(),
+				return r
+			}(),
+			calls:  slices.Concat([]string{slrCall}, regionCalls(home), regionCalls(other)),
+			record: true,
+		},
+		"delivery": {responses: deliveryResponses(), record: true},
 		"removed": {
-			"configservice describe-retention-configurations --region " + home + tail:  {Out: noRetention},
-			"configservice describe-retention-configurations --region " + other + tail: {Out: noRetention},
-			"iam get-role AWSServiceRoleForConfig":                                     cliError("NoSuchEntity", "GetRole"),
+			responses: map[string]replicatest.Result{
+				retentionCall(home): {Out: noRetention}, retentionCall(other): {Out: noRetention}, slrCall: cliError("NoSuchEntity", "GetRole"),
+			},
+			calls: []string{retentionCall(home), retentionCall(other), slrCall},
 		},
 	}
 
-	for name, responses := range success {
-		t.Run("枠を通して "+name+" を呼ぶと、宣言どおりの応答なら結果に 0 を置く", func(t *testing.T) {
+	for name, c := range success {
+		t.Run("枠を通して "+name+" を呼ぶと、宣言どおりの応答なら、置き場を回って結果に 0 を置く", func(t *testing.T) {
 			t.Parallel()
 
-			h := newHarness(t, responses).withRecord(t, testRecord())
+			h := newHarness(t, c.responses)
+			if c.record {
+				h.withRecord(t, testRecord())
+			}
 
 			var out bytes.Buffer
 
@@ -88,6 +102,18 @@ func Test_steps(t *testing.T) {
 			assert.Equal(t, "0\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
 			assert.NotContains(t, out.String(), "❌")
 			assertPublic(t, out.String())
+
+			if name == "delivery" {
+				assert.Equal(t, []string{"s3api list-objects-v2", "s3api list-objects-v2", "s3api list-objects-v2", "s3api head-object"}, firstWords(h.aws.CallArgs))
+
+				for _, args := range h.aws.CallArgs {
+					assert.Contains(t, args, home, "home の配信先だけを読む")
+				}
+
+				return
+			}
+
+			assert.Equal(t, c.calls, h.aws.Calls)
 		})
 	}
 }
@@ -185,12 +211,31 @@ func Test_recorderRegions(t *testing.T) {
 		assert.Equal(t, []string{other}, got)
 	})
 
-	t.Run("置き場が使うリージョンと違えば、読めない記録にする", func(t *testing.T) {
+	t.Run("home が辞書順で us-east-1 より後でも、辞書順に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := recorderRegions(testDecl(t), "us-west-2")
+		require.NoError(t, err)
+		assert.Equal(t, []string{other, "us-west-2"}, got)
+	})
+
+	t.Run("置き場が使うリージョンより少なければ、読めない記録にする", func(t *testing.T) {
 		t.Parallel()
 
 		d := testDecl(t)
 		delete(d.Kinds, "config-recorder")
 		delete(d.Kinds, "config-delivery-channel")
+
+		_, err := recorderRegions(d, home)
+		require.ErrorIs(t, err, replica.ErrRecord)
+	})
+
+	t.Run("置き場が使うリージョンより多ければ（置き場の決まった種類が3つ目を足す）、読めない記録にする", func(t *testing.T) {
+		t.Parallel()
+
+		d := testDecl(t)
+		d.Kinds["chatbot-slack-channel"] = replica.KindDecl{Names: []replica.Name{{Name: "sandbox-chat", Output: "chat_name"}}, Delete: replica.DeleteNone}
+		require.Len(t, d.Places(home), 3)
 
 		_, err := recorderRegions(d, home)
 		require.ErrorIs(t, err, replica.ErrRecord)

@@ -966,6 +966,32 @@ func Test_run(t *testing.T) {
 	})
 }
 
+func Test_roleMismatch(t *testing.T) {
+	t.Parallel()
+
+	const configRole = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"
+
+	t.Run("宣言の usecase に割り当てた検証の role なら false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, roleMismatch(testDecl(t), options{roleARN: roleARN}))
+		assert.False(t, roleMismatch(configDecl(t), options{roleARN: configRole}))
+	})
+
+	t.Run("ほかの usecase に割り当てた検証の role なら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, roleMismatch(testDecl(t), options{roleARN: configRole}))
+		assert.True(t, roleMismatch(configDecl(t), options{roleARN: roleARN}))
+	})
+
+	t.Run("-role-arn を渡さなければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, roleMismatch(configDecl(t), options{}))
+	})
+}
+
 func Test_roleMissing(t *testing.T) {
 	t.Parallel()
 

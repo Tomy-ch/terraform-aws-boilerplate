@@ -70,8 +70,6 @@ func Test_recording(t *testing.T) {
 	t.Run("service-linked role を読み、宣言の置き場の region を順に確かめ、home でだけグローバルな resource の記録を求める", func(t *testing.T) {
 		t.Parallel()
 
-		const slrCall = "iam get-role --role-name AWSServiceRoleForConfig" + tail
-
 		responses := map[string]replicatest.Result{slrCall: {Out: slrTagged}}
 		maps.Copy(responses, regionResponses(home, true))
 		maps.Copy(responses, regionResponses(other, false))
@@ -83,6 +81,17 @@ func Test_recording(t *testing.T) {
 		require.NoError(t, s.Report.Result())
 		assert.Equal(t, slices.Concat([]string{slrCall}, regionCalls(home), regionCalls(other)), h.aws.Calls)
 		assertPublic(t, out.String())
+	})
+
+	t.Run("記録は読めても宣言の置き場が us-east-1 を欠けば、何も起動せず読めない記録を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		s, _ := newStage(t, h)
+		homeOnly(t, s, h)
+
+		require.ErrorIs(t, recording(s), replica.ErrRecord)
+		assert.Empty(t, h.aws.Calls)
 	})
 
 	t.Run("us-east-1 の recorder がグローバルな resource を記録していれば、不合格にする", func(t *testing.T) {

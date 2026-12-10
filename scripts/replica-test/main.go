@@ -408,7 +408,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, nil
 	}
 
-	if o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, decl.Usecase) {
+	if roleMismatch(decl, o) {
 		return o, xerrors.Wrap(errUsage, "-role-arn が、宣言の usecase の検証の role の ARN でない")
 	}
 
@@ -432,6 +432,12 @@ func undeclared(d declaration, o options) bool {
 	}
 
 	return false
+}
+
+// roleMismatch は、入口 o の -role-arn が、宣言 d の usecase の検証の role（登録簿が割り当てる role）の ARN でないかを返します。
+// -role-arn を渡さない入口は false。
+func roleMismatch(d declaration, o options) bool {
+	return o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, d.Usecase)
 }
 
 // roleMissing は、入口 o が fixture へ -var を渡す入口で、宣言 d の fixture_vars が検証の role の ARN から組む値を要るのに、

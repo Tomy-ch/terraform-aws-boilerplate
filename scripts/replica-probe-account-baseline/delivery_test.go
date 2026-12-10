@@ -51,6 +51,17 @@ func Test_delivery(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
+	t.Run("記録は読めても宣言の置き場が us-east-1 を欠けば、何も起動せず読めない記録を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		s, _ := newStage(t, h)
+		homeOnly(t, s, h)
+
+		require.ErrorIs(t, delivery((&fakeClock{}).clock())(s), replica.ErrRecord)
+		assert.Empty(t, h.aws.Calls)
+	})
+
 	t.Run("記録が無ければ、何も起動せず前提が無いことを返す", func(t *testing.T) {
 		t.Parallel()
 

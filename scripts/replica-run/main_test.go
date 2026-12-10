@@ -487,6 +487,28 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
+	t.Run("account-baseline の宣言は、Config の専用の検証の role の profile で前提を通る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(versionsDecl, versionsSteps)
+		h.decls["scripts/replica-test/expected/account-baseline.json"] = strings.Replace(versionsDecl, `"usecase":"state-backend"`, `"usecase":"account-baseline"`, 1)
+		h.files["/repo/usecases/account-baseline/tests/integration/replica"] = true
+		h.files["/repo/usecases/account-baseline/tests/integration/backend-write"] = true
+		h.files[bin+"/replica-probe-account-baseline"] = false
+		args := slices.Clone(validArgs)
+		args[slices.Index(args, "-usecase")+1] = "account-baseline"
+		args[slices.Index(args, "-profile")+1] = "tabp-sandbox-ci-integration-config"
+
+		p, err := prepare(args, h.deps())
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config", p.roleARN)
+
+		args[slices.Index(args, "-profile")+1] = profile
+
+		_, err = prepare(args, h.deps())
+		require.ErrorIs(t, err, errPrecond, "汎用の検証の role は受けない")
+	})
+
 	// account-baseline の Config は専用の role（integration-config）で、ほかの usecase はその role を取らない。
 	for name, profile := range map[string]string{
 		"掃除の role": "tabp-sandbox-ci-cleanup",

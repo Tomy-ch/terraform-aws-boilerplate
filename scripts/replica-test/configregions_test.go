@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 )
 
@@ -223,6 +224,37 @@ func Test_job_checkConfigRegions(t *testing.T) {
 
 		h := configRepo(t)
 		h.fs.FailRead = map[string]bool{configFixtureMain: true}
+
+		assert.Equal(t, unreadableFixture, checkRegions(h, configDecl(t)))
+	})
+
+	// 読めない file を読み飛ばすと、同居する正しい file だけで一致と数える。
+	t.Run("正しい main.tf と構文の誤った extra.tf が同居すれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := configRepo(t)
+		h.fs.Files[filepath.Join(filepath.Dir(configFixtureMain), "extra.tf")] = []byte("locals {{")
+
+		assert.Equal(t, unreadableFixture, checkRegions(h, configDecl(t)))
+	})
+
+	t.Run("正しい main.tf と読めない extra.tf が同居すれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := configRepo(t)
+		extra := filepath.Join(filepath.Dir(configRootMain), "extra.tf")
+		h.fs.Files[extra] = []byte("locals {}\n")
+		h.fs.FailRead = map[string]bool{extra: true}
+
+		assert.Equal(t, unreadableRoot, checkRegions(h, configDecl(t)))
+	})
+
+	t.Run("module が local.regions を渡しても、local の regions が無ければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := configRepo(t)
+		h.fs.Files[configFixtureMain] = []byte(strings.Replace(configFixtureTF, "\tregions = toset([local.region, \"us-east-1\"])\n", "", 1))
+		require.NotContains(t, string(h.fs.Files[configFixtureMain]), "toset(")
 
 		assert.Equal(t, unreadableFixture, checkRegions(h, configDecl(t)))
 	})
@@ -445,5 +477,53 @@ func Test_moduleSource(t *testing.T) {
 
 		f := parsedTF(t, "module \"config_recorder\" {\n\tsource = \"./internal/${local.x}\"\n}\n")
 		assert.False(t, moduleSource(f, "config_recorder", "./internal/config-recorder"))
+	})
+}
+
+// withConfig は、Config の種類を宣言する usecase（account-baseline）の宣言・fixture・root・Policy Test の宣言・入口を足す。
+func withConfig(h *harness) {
+	fixtureDir := filepath.Dir(configFixtureMain)
+
+	h.fs.Files[filepath.Join(repo, declarationsDir, configUsecase+".json")] = []byte(configJSON)
+	h.fs.Files[configFixtureMain] = []byte(configFixtureTF)
+	h.fs.Files[filepath.Join(fixtureDir, "outputs.tf")] = outputsTF(
+		"region", "recorder_name", "recorder_name_us_east_1", "delivery_channel_name", "delivery_channel_name_us_east_1",
+	)
+	h.fs.Files[filepath.Join(fixtureDir, "variables.tf")] = variablesTF("project")
+	h.fs.Files[configRootMain] = []byte(configRootTF)
+	h.fs.Files[defaultRegionsOut] = []byte(defaultRegionsTF)
+	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(
+		`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"account-baseline":{"prefix":"itab"}}}}}`)
+	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: configUsecase}), nil
+	}
+	h.fs.Files[probeMain(configUsecase)] = []byte("package main\n")
+}
+
+// 照合は宣言の検査の入口（declarations）から走る。入口から外れた照合は、単体のテストが通っても何も見ない。
+func Test_job_declarations_configRegions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Config の region の集合が揃えば 0", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withConfig(h)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "✅ 期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: account-baseline state-backend\n", out)
+	})
+
+	t.Run("root の集合にだけ region を足せば、入口が 1 にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withConfig(h)
+		h.fs.Files[defaultRegionsOut] = []byte(strings.Replace(defaultRegionsTF, `"us-east-1"]`, `"us-east-1", "us-west-2"]`, 1))
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Equal(t, mismatch+replica.ErrNG.Error()+"\n", out)
 	})
 }

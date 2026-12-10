@@ -772,11 +772,13 @@ func Test_enumerate_config(t *testing.T) {
 		{channels, "DeliveryChannels", recorders, `{"ConfigurationRecorderSummaries":[]}`},
 	} {
 		for name, out := range map[string]string{
-			"list の欄が無い":    `{}`,
-			"list の欄が null": `{"` + c.list + `":null}`,
-			"名前の欄が無い要素":     `{"` + c.list + `":[{"arn":"x"}]}`,
-			"続きの頁が在る":       `{"` + c.list + `":[],"NextToken":"t"}`,
-			"JSON でない":      `<html>`,
+			"list の欄が無い":          `{}`,
+			"list の欄が null":       `{"` + c.list + `":null}`,
+			"名前の欄が無い要素":           `{"` + c.list + `":[{"arn":"x"}]}`,
+			"続きの頁が在る":             `{"` + c.list + `":[],"NextToken":"t"}`,
+			"空の一覧で頁の欄が null":      `{"` + c.list + `":[],"NextToken":null}`,
+			"同じ一覧の key の後勝ちで空にする": `{"` + c.list + `":[{"name":"itab1a2b3c-sandbox"}],"` + c.list + `":[]}`,
+			"JSON でない":            `<html>`,
 		} {
 			t.Run(c.call+" の応答が、"+name+"なら replica.ErrResponse", func(t *testing.T) {
 				t.Parallel()

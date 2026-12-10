@@ -40,6 +40,27 @@ func Test_removed(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
+	t.Run("home に retention が残っても、次の region と role を確かめ、NG の行に region と数を添える", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{
+			retentionCall(home): {Out: retention}, retentionCall(other): {Out: noRetention}, slrCall: cliError("NoSuchEntity", "GetRole"),
+		})
+		s, out := newStage(t, h)
+
+		require.NoError(t, removed((&fakeClock{}).clock())(s))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		assert.Equal(t, []string{retentionCall(home), retentionCall(other), slrCall}, h.aws.Calls)
+
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		require.Len(t, lines, 5, out.String())
+		assert.Equal(t, "❌ region に retention configuration が destroy の後に残っている", lines[0])
+		assert.Contains(t, lines[1], "region="+home)
+		assert.Contains(t, lines[1], "count=1")
+		assert.Equal(t, "✅ Config の service-linked role が残っていない", lines[4], "role の行は region を持たない")
+		assertPublic(t, out.String())
+	})
+
 	t.Run("us-east-1 にだけ retention が残っていれば、不合格にする", func(t *testing.T) {
 		t.Parallel()
 

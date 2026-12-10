@@ -89,6 +89,27 @@ func testDecl(t *testing.T) replica.Declaration {
 	return d
 }
 
+// homeOnly は、s の宣言と h の記録から、us-east-1 の recorder と delivery channel を外す（記録は宣言に照らして読める）。
+func homeOnly(t *testing.T, s *replica.Stage, h *harness) {
+	t.Helper()
+
+	rec := testRecord()
+
+	for _, kind := range []string{"config-recorder", "config-delivery-channel"} {
+		kd := s.Decl.Kinds[kind]
+		kd.Names = kd.Names[:1]
+		s.Decl.Kinds[kind] = kd
+		rec.Resources[kind] = rec.Resources[kind][:1]
+	}
+
+	delete(rec.Outputs, "recorder_name_us_east_1")
+	delete(rec.Outputs, "delivery_channel_name_us_east_1")
+	h.withRecord(t, rec)
+
+	_, err := s.Record()
+	require.NoError(t, err)
+}
+
 // cliError は、aws CLI が code で拒んだ応答。
 func cliError(code, operation string) replicatest.Result {
 	return replicatest.CLIFailure("\nAn error occurred (" + code + ") when calling the " + operation + " operation: x\n")
