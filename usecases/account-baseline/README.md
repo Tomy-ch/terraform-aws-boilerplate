@@ -115,7 +115,7 @@ unsupported:
 | Static | 層の規則（アカウントかリージョンに1つの型を、ほかのユースケース・env・一般 module が宣言しないこと（`LY401`）を含む）、型の分類 | `make layer-check`、`make infra-code-gate` |
 | Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | `internal/config-recorder` の作成と破棄は、`terraform-test-sandbox.yaml` の `test-sandbox-account-baseline`（`make ci-test-sandbox-account-baseline`）が、検証の fixture（`tests/integration/replica/`）を Config の検証の role で作り、検証の中身（`scripts/replica-probe-account-baseline/`）で確かめ、消し、期待残存の宣言（`scripts/replica-test/expected/account-baseline.json`）と照らす。作る前の段は、使うリージョンに利用者の recorder（サービスが作る recorder は数えない）・delivery channel・retention configuration とアカウントに service-linked role が無いことを読み取りで確かめ、在れば何も作らずに止まる（前の run の残りは人が消す）。destroy の後の段は、retention configuration と service-linked role が残っていないことを見る。sandbox に常駐の Config が無いことを前提にする。拒まれるべき操作と drift 0 は未実施で、sandbox の workload root（`env/sandbox/`）の最初の apply の後に行う |
 
-KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `internal/account-controls/main.tf` と `internal/config-recorder/main.tf` で抑止する。KICS はファイルごとに analyzer の宣言を求める。理由と撤回の条件は各ファイルの先頭が持つ。
+KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `internal/account-controls/main.tf` と `internal/config-recorder/main.tf` と `internal/registry-scanning/main.tf` で抑止する。KICS はファイルごとに analyzer の宣言を求める。理由と撤回の条件は各ファイルの先頭が持つ。
 
 破棄しない形と mock で検出できない故障モード（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定17）:
 
