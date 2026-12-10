@@ -96,7 +96,7 @@ func Test_entries(t *testing.T) {
 			"account-baseline-deny-probe": {
 				"configservice stop-configuration-recorder", "configservice delete-configuration-recorder", "configservice delete-delivery-channel",
 				"configservice delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
-				"ssm update-service-setting", "iam delete-account-alias",
+				"ecr put-registry-scanning-configuration", "ssm update-service-setting", "iam delete-account-alias",
 			},
 			"finops-preflight-check":            nil,
 			"account-baseline-security-contact": {"ssm put-parameter"},
