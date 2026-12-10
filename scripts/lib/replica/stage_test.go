@@ -934,8 +934,45 @@ func Test_Main(t *testing.T) {
 			assert.Equal(t, "2\n", string(s.fs.Files[resultPath(step)]), step)
 		}
 
-		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+		assert.Contains(t, s.out.String(), "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 	})
+
+	// 区分は、起動する段だけでなく登録の全体で照らす。名前の揃った登録でも、区分だけ違えば、どの段も呼ばずに 2。
+	withPre := strings.Replace(declJSON, `"probes":["backend-write","e2e","deny"],`, `"pre_probes":["before"],"probes":["backend-write","e2e","deny"],`, 1)
+
+	for name, c := range map[string]struct {
+		mutate func(map[string]replica.Step)
+		step   string
+	}{
+		"作る前の段を区分なしで登録":  {func(m map[string]replica.Step) { s := m["before"]; s.When = replica.WhenProbe; m["before"] = s }, "e2e"},
+		"通常の段を作る前の区分で登録": {func(m map[string]replica.Step) { s := m["e2e"]; s.When = replica.WhenPre; m["e2e"] = s }, "before"},
+	} {
+		t.Run(name+"した binary は、別の段も呼ばずに、結果に 2 を置いて 2", func(t *testing.T) {
+			t.Parallel()
+
+			require.NotEqual(t, declJSON, withPre)
+
+			s := newStage(t, nil)
+			s.fs.Files["decl.json"] = []byte(withPre)
+
+			called := 0
+			counting := func(st *replica.Stage) error { called++; return ok(st) }
+
+			steps := probes("e2e", nil, counting)
+			steps["before"] = replica.Step{When: replica.WhenPre, Tool: replica.ToolAWS, Run: counting}
+
+			require.Equal(t, 0, replica.Main(tool, steps, commonArgs("before"), s.env), "区分の揃った登録は通る")
+			require.Equal(t, 1, called)
+
+			called = 0
+			c.mutate(steps)
+
+			assert.Equal(t, 2, replica.Main(tool, steps, commonArgs(c.step), s.env))
+			assert.Equal(t, "2\n", string(s.fs.Files[resultPath(c.step)]))
+			assert.Zero(t, called)
+			assert.Contains(t, s.out.String(), "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
+		})
+	}
 
 	t.Run("destroy の後の段を宣言する usecase の binary は、probes と post_probes の和の段を持つ", func(t *testing.T) {
 		t.Parallel()
@@ -947,10 +984,14 @@ func Test_Main(t *testing.T) {
 		s.fs.Files["decl.json"] = []byte(withPost)
 
 		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, ok), commonArgs("e2e"), s.env), "後の段を持たない binary")
-		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+		assert.Contains(t, s.out.String(), "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 
 		steps := probes("e2e", nil, ok)
 		steps["after"] = replica.Step{Tool: replica.ToolAWS, Run: ok}
+
+		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("after"), s.env), "後の段を、apply と destroy の間の区分で登録した binary")
+
+		steps["after"] = replica.Step{When: replica.WhenPost, Tool: replica.ToolAWS, Run: ok}
 
 		for _, step := range []string{"e2e", "after"} {
 			assert.Equal(t, 0, replica.Main(tool, steps, commonArgs(step), s.env), step)
@@ -1271,6 +1312,54 @@ func TestArgs_invalid(t *testing.T) {
 			c.edit(&a)
 
 			assert.True(t, strings.HasPrefix(a.Invalid(), c.want), a.Invalid())
+		})
+	}
+}
+
+func TestIntegrationRoleARN(t *testing.T) {
+	t.Parallel()
+
+	const (
+		integration = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
+		config      = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"
+	)
+
+	t.Run("usecase の検証の role の ARN を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, replica.IntegrationRoleARN(integration, "state-backend"))
+		assert.True(t, replica.IntegrationRoleARN("arn:aws-cn:iam::111111111111:role/tabp-sandbox-ci-integration", "image-registry"))
+		assert.True(t, replica.IntegrationRoleARN(config, "account-baseline"))
+	})
+
+	t.Run("ほかの usecase に割り当てた検証の role の ARN は受けない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, replica.IntegrationRoleARN(integration, "account-baseline"))
+		assert.False(t, replica.IntegrationRoleARN(config, "state-backend"))
+	})
+
+	t.Run("usecase が空なら、検証の入口が割り当てるどれかの role を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, replica.IntegrationRoleARN(integration, ""))
+		assert.True(t, replica.IntegrationRoleARN(config, ""))
+		assert.False(t, replica.IntegrationRoleARN("arn:aws:iam::111111111111:role/tabp-sandbox-ci-cleanup", ""))
+	})
+
+	for name, arn := range map[string]string{
+		"path を持つ":        "arn:aws:iam::111111111111:role/x/tabp-sandbox-ci-integration",
+		"アカウントが12桁でない":    "arn:aws:iam::1111:role/tabp-sandbox-ci-integration",
+		"sandbox の外の env": "arn:aws:iam::111111111111:role/tabp-dev-ci-integration",
+		"role の語が - で終わる": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-",
+		"role の語が無い":      "arn:aws:iam::111111111111:role/tabp-sandbox-ci-",
+		"iam でない":         "arn:aws:sts::111111111111:role/tabp-sandbox-ci-integration",
+	} {
+		t.Run(name+"の ARN は受けない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, replica.IntegrationRoleARN(arn, ""))
+			assert.False(t, replica.IntegrationRoleARN(arn, "state-backend"))
 		})
 	}
 }

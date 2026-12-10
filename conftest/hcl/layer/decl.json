@@ -832,16 +832,6 @@
         "parent_arguments": {},
         "whole_document": false
       },
-      "aws_guardduty_publishing_destination": {
-        "parents": {
-          "detector_id": [
-            "aws_guardduty_detector"
-          ]
-        },
-        "optional": false,
-        "parent_arguments": {},
-        "whole_document": false
-      },
       "aws_iam_group_membership": {
         "parents": {
           "group": [
@@ -2294,6 +2284,7 @@
       "aws_glue_partition": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_glue_resource_policy": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_guardduty_detector": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_guardduty_publishing_destination": "親の GuardDuty の detector を Terraform が作らない（組織の設定が作る。security-tooling/ADR-0104）",
       "aws_iam_account_alias": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_iam_account_password_policy": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_iam_group": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",

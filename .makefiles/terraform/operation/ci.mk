@@ -568,6 +568,11 @@ ci-test-sandbox-image-registry: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,in
 ci-test-sandbox-image-registry:
 	@$(call CI_TEST,sandbox,image-registry)
 
+.PHONY: ci-test-sandbox-account-baseline ## [CI] sandbox アカウントで account-baseline の実環境テストの複製（Config）を作り、照らし、消す
+ci-test-sandbox-account-baseline: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration-config)
+ci-test-sandbox-account-baseline:
+	@$(call CI_TEST,sandbox,account-baseline)
+
 .PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)
 ci-cleanup-sandbox-state-backend:
