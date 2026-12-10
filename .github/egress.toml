@@ -185,14 +185,12 @@ hosts = [
   "sso.ap-northeast-1.amazonaws.com",
 ]
 
-# workload root のアカウントとリージョンの安全側の設定（account-baseline）の型の宛先。リージョンごとの設定は
-# repository-wide/ADR-0209 の集合の各リージョンに、Config の記録は使うリージョンの各リージョンに置き、代替の連絡先は
-# us-east-1 の Account の endpoint を呼ぶ。
-# identity root の job には持たせない。
+# account-baseline を持つ workload root 用。identity root の job には持たせない（.github/workflows/README.md の egress クラス表）。
 [class.aws-baseline]
 includes = ["aws"]
 hosts = [
   "access-analyzer.{default-regions}.amazonaws.com",
+  "api.ecr.{used-regions}.amazonaws.com",
   "config.{used-regions}.amazonaws.com",
   "ec2.{default-regions}.amazonaws.com",
   "elasticmapreduce.{default-regions}.amazonaws.com",
@@ -314,6 +312,10 @@ hosts = ["guardduty.{used-regions}.amazonaws.com"]
 
 [type.aws_ecr_]
 hosts = ["api.ecr.ap-northeast-1.amazonaws.com"]
+
+# aws_ecr_ の東京固定の宛先を流用できないため、型名で分ける。
+[type.aws_ecr_registry_scanning_configuration]
+hosts = ["api.ecr.{used-regions}.amazonaws.com"]
 
 [type.aws_iam_]
 hosts = ["iam.amazonaws.com"]

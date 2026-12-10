@@ -19,8 +19,6 @@
 - 発火側が所有する状態の検査（[0601](docs/adr/0601-change-delivery-path.md) 決定20-23 の検証方法）—— `lifecycle.ignore_changes`
   を決定20 の一覧に限る HCL の検査、発火側の role の PassRole と Service の更新の Policy Test、元にする revision の
   Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
-- registry のスキャンの設定（image-registry/ADR-0301 決定1）—— `aws_ecr_registry_scanning_configuration` を置くユースケースが無い。
-  `account-baseline` に足す変更が配線する
 - Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— 実環境テストの複製のテストは、どのユースケースのものも
   `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
 

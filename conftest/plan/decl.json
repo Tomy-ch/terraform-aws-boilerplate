@@ -1397,6 +1397,18 @@
       "public_access_block": "aws_s3_account_public_access_block",
       "password_policy_keys": ["minimum_password_length", "password_reuse_prevention", "require_lowercase_characters", "require_uppercase_characters", "require_numbers", "require_symbols", "allow_users_to_change_password", "max_password_age", "hard_expiry"]
     },
+    "registry_scanning": {
+      "type": "aws_ecr_registry_scanning_configuration",
+      "excluded_envs": ["admin"],
+      "reference": {
+        "root": "account-baseline",
+        "instances": {
+          "module.account_baseline_dev": "dev",
+          "module.account_baseline_sandbox": "sandbox",
+          "module.account_baseline_admin": "admin"
+        }
+      }
+    },
     "audit_evidence": {
       "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",
       "bucket_policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this",
