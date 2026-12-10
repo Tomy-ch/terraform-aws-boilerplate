@@ -145,6 +145,13 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			files: tree(cleanMain, "locals {\n\troles = { dev = local.ids[\"dev\"] }\n\tids   = module.organization_baseline.account_ids\n}\n\nprovider \"aws\" {\n\talias = \"dev\"\n\n\tassume_role {\n\t\trole_arn = local.roles.dev\n\t}\n}\n"),
 			want:  verdict{reason: "env/admin/identity/providers.tf: provider aws.dev が module の出力（module.organization_baseline）を参照する"},
 		},
+		"別のファイルの local を経由して、別の名前の module を読む provider も NG": {
+			files: map[string]string{
+				identityDir + "/main.tf":      cleanMain + "\nlocals {\n\tmember_ids = module.members.ids\n}\n",
+				identityDir + "/providers.tf": "provider \"google\" {\n\talias   = \"m\"\n\tproject = local.member_ids[0]\n}\n",
+			},
+			want: verdict{reason: "env/admin/identity/providers.tf: provider google.m が module の出力（module.members）を参照する"},
+		},
 		"local が互いを参照しても、たどり終えて判定する": {
 			files: tree(cleanMain, "locals {\n\ta = local.b\n\tb = local.a\n}\n\nprovider \"aws\" {\n\tregion = local.a\n}\n"),
 			want:  verdict{ok: true},
@@ -175,6 +182,10 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			files: map[string]string{},
 			want:  verdict{reason: "env/admin/identity に .tf が無い"},
 		},
+		".tf でないファイルだけが在っても .tf が無いとして NG": {
+			files: map[string]string{identityDir + "/README.md": "x", identityDir + "/main.tftest.hcl": "run \"x\" {}\n"},
+			want:  verdict{reason: "env/admin/identity に .tf が無い"},
+		},
 		"HCL として読めなければ NG": {
 			files: tree(cleanMain, "provider \"aws\" {\n"),
 			want:  verdict{reason: "env/admin/identity/providers.tf を HCL として読めない: "},
@@ -191,7 +202,8 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			assert.Equal(t, tc.want.ok, got.ok)
 
 			if name == "HCL として読めなければ NG" {
-				assert.Contains(t, got.reason, tc.want.reason)
+				assert.True(t, strings.HasPrefix(got.reason, tc.want.reason), got.reason)
+				assert.Greater(t, len(got.reason), len(tc.want.reason), "HCL の診断の本文を添える")
 
 				return
 			}
@@ -220,6 +232,34 @@ func Test_bootstrapFreeTree(t *testing.T) {
 		}
 
 		assert.Equal(t, verdict{reason: "env/admin/identity の .tf.json を列挙できない: boom"}, bootstrapFreeTree(".", glob, nil))
+	})
+
+	t.Run("列挙の順に依らず、読まない形のファイルを名前の順に出す", func(t *testing.T) {
+		t.Parallel()
+
+		files := map[string]string{
+			identityDir + "/z.tf":          "",
+			identityDir + "/main.tf":       cleanMain,
+			identityDir + "/b_override.tf": "",
+			identityDir + "/c_override.tf": "",
+			identityDir + "/a.tf.json":     "{}",
+		}
+		_, read := fakeTree(files)
+		reversed := func(p string) ([]string, error) {
+			var out []string
+
+			for name := range files {
+				if ok, _ := path.Match(p, name); ok {
+					out = append(out, name)
+				}
+			}
+
+			sort.Sort(sort.Reverse(sort.StringSlice(out)))
+
+			return out, nil
+		}
+
+		assert.Equal(t, verdict{reason: "この確認が読まない形のファイルが在る（env/admin/identity/a.tf.json・env/admin/identity/b_override.tf・env/admin/identity/c_override.tf）"}, bootstrapFreeTree(".", reversed, read))
 	})
 
 	t.Run("-tf-base の下の木を読み、理由もその path で出す", func(t *testing.T) {
@@ -275,6 +315,7 @@ func Test_moduleSource(t *testing.T) {
 		"直書きの source を返す": {"module \"a\" {\n  source = \"../../usecases/x\"\n}\n", "../../usecases/x"},
 		"source が無ければ空":   {"module \"a\" {\n}\n", ""},
 		"直書きでなければ空":       {"module \"a\" {\n  source = local.s\n}\n", ""},
+		"null なら空":        {"module \"a\" {\n  source = null\n}\n", ""},
 		"文字列でなければ空":       {"module \"a\" {\n  source = 1\n}\n", ""},
 	}
 
@@ -316,6 +357,7 @@ func Test_moduleRefs(t *testing.T) {
 		src  string
 		want []string
 	}{
+		"1つの式の中の参照も名前の順に出す": {"provider \"aws\" {\n\tregion = [module.b.x, module.a.y]\n}\n", []string{"module.a", "module.b"}},
 		"module を参照しなければ空":  {cleanProviders, nil},
 		"入れ子の block の参照も拾う": {memberProvider, []string{"module.organization_baseline"}},
 		"同じ module は1回、別の module は別に出す": {
@@ -364,6 +406,7 @@ func Test_isOrgBaseline(t *testing.T) {
 		"2段の相対は usecases の外を指すので指さない":    {"../../usecases/organization-baseline", false},
 		"別のユースケースは指さない":                  {"../../../usecases/state-backend", false},
 		"相対でない source（registry の形）は指さない": {"usecases/organization-baseline", false},
+		"./ で始まる別の書き方も、解いた先で比べる":         {"./../../../usecases/organization-baseline", true},
 		"空は指さない": {"", false},
 	}
 
@@ -383,9 +426,11 @@ func Test_providerName(t *testing.T) {
 		src  string
 		want string
 	}{
-		"alias が無ければ名前だけ":     {cleanProviders, "aws"},
-		"alias の直書きを足す":       {memberProvider, "aws.security"},
-		"alias が直書きでなければ名前だけ": {"provider \"aws\" {\n  alias = local.a\n}\n", "aws"},
+		"alias が無ければ名前だけ":         {cleanProviders, "aws"},
+		"alias の直書きを足す":           {memberProvider, "aws.security"},
+		"aws でない provider の名前も出す": {"provider \"google\" {\n  alias = \"g\"\n}\n", "google.g"},
+		"alias が数なら名前だけ":          {"provider \"aws\" {\n  alias = 1\n}\n", "aws"},
+		"alias が直書きでなければ名前だけ":     {"provider \"aws\" {\n  alias = local.a\n}\n", "aws"},
 	}
 
 	for name, tc := range cases {

@@ -896,6 +896,24 @@ func Test_checkAccount(t *testing.T) {
 		assert.Equal(t, want, lines)
 	})
 
+	t.Run("-tf-base の木を読む（既定の . の木が ok でも、渡した根の木の NG を出す）", func(t *testing.T) {
+		t.Parallel()
+
+		d := accountDeps(newFake(t, nil))
+		d.glob, d.readFile = fakeTree(map[string]string{
+			identityDir + "/main.tf":                cleanMain,
+			"base/" + identityDir + "/main.tf":      cleanMain,
+			"base/" + identityDir + "/providers.tf": memberProvider,
+		})
+
+		var stdout bytes.Buffer
+
+		code := execute([]string{"account", "-project", testProject, "-region", testRegion, "-tf-base", "base"}, &stdout, d)
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stdout.String(), "NG  "+treeCheckDesc+"（base/env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する）\n")
+	})
+
 	t.Run("木が立ち上げの中のアカウントを持てば、aws の確認がすべて ok でも NG にする", func(t *testing.T) {
 		t.Parallel()
 
