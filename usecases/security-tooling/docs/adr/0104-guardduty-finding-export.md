@@ -73,7 +73,7 @@ us-east-1 の委任管理者の finding とメンバーの finding が、90 日�
 
 | 決定 | Unit Test（`terraform test`、mock の plan） | plan の外 |
 | --- | --- | --- |
-| 1 | `internal/finding-export/tests/`: regions の各リージョンに書き出し先と detector の読みが1つずつ。空の集合とリージョンの名前でない値を拒む。`tests/export.tftest.hcl`: 集合が使うリージョン、`used_by_partition` の外の partition で止まる。`tests/notification_us_east_1.tftest.hcl`: provider の region が us-east-1 なら1つ | 書き出し先を、親の detector と同じ module に置かない分類は、層の宣言（`conftest/hcl/layer/decl.json` の `not_attachments`）が持つ。detector を Terraform で作る変更を止める検査は無い |
+| 1 | `internal/finding-export/tests/`: regions の各リージョンに書き出し先と detector の読みが1つずつ。空の集合とリージョンの名前でない値を拒む。usecase が使うリージョンを渡すことと、`used_by_partition` の外の partition で止めることは、書き出し先を root から呼ぶ間、usecase の Unit Test が見る | 書き出し先を、親の detector と同じ module に置かない分類は、層の宣言（`conftest/hcl/layer/decl.json` の `not_attachments`）が持つ。detector を Terraform で作る変更を止める検査は無い |
 | 2 | 書き出し先の region・detector・宛先・鍵・種類・tag の完全一致。alias の鍵・別の partition の鍵を拒む | log-archive の root が GuardDuty の書き手を渡すことは `env/log-archive/tests/wiring.tftest.hcl` が、渡した書き手の Bucket Policy と Key Policy の文は audit-evidence の Unit Test が見る。`PLAN-AUDIT-03`・`05` が見るのは、文が在るときの detector の集合と Deny 2文の形の整合で、文が無いことは見ない |
 | 3 | — | 保管庫の保持は audit-evidence が持つ |
 | 4 | deployment-identity の `tests/permissions.tftest.hcl` が、security-tooling の2つの policy の全文と、plan と apply の role の使うリージョンの外の Deny（provider の region が us-east-1 のときも）を見る | `PLAN-REGION-01`・`02` が、region を `*` にした Allow が使うリージョンの Deny で限られることを reference の plan で見る |
