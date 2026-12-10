@@ -709,9 +709,9 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 	}
 
 	// 関連づいていないメンバーの状態は、委任管理者から読めない（ACCESS_DENIED）。付け先を広げた直後の反映の途中を、
-	// 判定できずに止まる形にせず ❌ で返す。
+	// 判定できずに止まる形にせず、上の ❌ の行で返す。
 	if !associated {
-		fmt.Fprintln(w, "# 範囲に委任管理者に関連づいていないアカウントが在るので、scan type の状態は読まない（関連づいてから打ち直す）")
+		fmt.Fprintln(w, "# 範囲のアカウントの関連づけか委任管理者の指定が宣言どおりでないので、scan type の状態は読まない（宣言どおりでない行は上に在る）")
 
 		return r.result()
 	}

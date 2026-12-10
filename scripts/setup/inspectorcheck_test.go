@@ -381,9 +381,11 @@ func Test_checkInspector(t *testing.T) {
 			`],"failedAccounts":[{"accountId":"333333333333","errorCode":"ACCESS_DENIED","errorMessage":"x"}]}`)
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "# 範囲に委任管理者に関連づいていないアカウントが在るので、scan type の状態は読まない")
+		assert.Contains(t, out, "# 範囲のアカウントの関連づけか委任管理者の指定が宣言どおりでないので、scan type の状態は読まない")
 		assert.NotContains(t, out, "Inspector.1")
+		assert.NotContains(t, f.ops(), "inspector2 batch-get-account-status")
 		assert.Equal(t, 1, strings.Count(out, "❌"))
+		assert.Contains(t, out, "❌ sandbox が、宣言のリージョン 2 のすべてで委任管理者に関連づく（欠け: ap-northeast-1・us-east-1）")
 	})
 
 	t.Run("範囲のアカウントの EC2 が無効なら Inspector.1 だけ errNG", func(t *testing.T) {
