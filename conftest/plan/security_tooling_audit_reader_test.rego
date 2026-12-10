@@ -267,3 +267,24 @@ test_pass_grant_to_other_known_role if {
 	x := rc("module.x.aws_iam_role_policy.other", "aws_iam_role_policy", {"role": "tabp-security-sec-other", "name": "x", "policy": "{}"})
 	count(msgs(array.concat(valid, [x]))) == 0
 }
+
+# project の上限（35文字）の対。35文字の project から組んだ名前は通り、36文字の project の trail の名前は形の違反になる。
+project_35 := "abcdefghijklmnopqrstuvwxyz012345678"
+
+renamed(project) := [
+	with_after(role, "name", sprintf("%s-security-sec-audit-reader", [project])),
+	with_after(role_policy, "role", sprintf("%s-security-sec-audit-reader", [project])),
+	with_after(policies_exclusive, "role_name", sprintf("%s-security-sec-audit-reader", [project])),
+	with_after(attachments_exclusive, "role_name", sprintf("%s-security-sec-audit-reader", [project])),
+	with_after(trail, "name", sprintf("%s-organization", [project])),
+]
+
+test_pass_longest_project if {
+	count(project_35) == 35
+	count(msgs(renamed(project_35))) == 0
+}
+
+test_violation_project_over_limit if {
+	project_36 := concat("", [project_35, "9"])
+	fixture.has(sprintf("[PLAN-SECTOOL-16] 組織の trail の名前 %s-organization が", [project_36]), msgs(renamed(project_36)))
+}
