@@ -357,7 +357,8 @@ run "config_role_without_region_set" {
   }
 }
 
-# Config の検証の role の inline policy が、入力の境界（33文字の project、8文字の接頭辞、aws の partition の最も長い region）でも、
+# Config の検証の role の inline policy が、入力の境界（33文字の project、8文字の接頭辞、aws の partition の既定で有効な集合の内で
+# 最も長い region。opt-in の region では使うリージョンが us-east-1 だけになり、Deny が短くなる）でも、
 # 上限の 90% に収まる。リージョンごとの文と Deny は、集合を持つ partition（aws）でだけ入る。
 run "config_policy_length" {
   command = apply
@@ -366,8 +367,8 @@ run "config_policy_length" {
     name_prefix             = "abcdefghijklmnopqrstuvwxyz0123456-sandbox"
     replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itabitab", private-aws-access = "itpaitpa", image-registry = "itiritir", ops-notification = "itoniton" }
     state_bucket_arn        = format("arn:aws:s3:::%063d", 1)
-    state_key_arn           = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-    output_key_arn          = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn           = "arn:aws:kms:ap-southeast-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws:kms:ap-southeast-2:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn  = format("arn:aws:s3:::%063d", 2)
     apply_output_bucket_arn = format("arn:aws:s3:::%063d", 3)
     break_glass_arns        = [for i in range(4) : format("arn:aws:iam::123456789012:group/break-glass/%0128d", i)]
@@ -379,7 +380,7 @@ run "config_policy_length" {
   }
   override_data {
     target = data.aws_region.current
-    values = { region = "ap-southeast-5" }
+    values = { region = "ap-southeast-2" }
   }
   override_resource {
     target = aws_iam_openid_connect_provider.github
@@ -389,12 +390,6 @@ run "config_policy_length" {
   assert {
     condition     = length([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s if s.Sid == "DenyConfigOutsideRegions" || s.Sid == "ManageConfigRecorders"]) == 2
     error_message = "境界の入力の policy に、リージョンごとの文か集合の外の Deny が入っていません。測る対象が欠けています。"
-  }
-
-  # opt-in のリージョン（repository-wide/ADR-0209 の意図的に捨てるもの）は、provider の region でも使うリージョンに入れない。
-  assert {
-    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Condition if s.Sid == "DenyConfigOutsideRegions"]) == jsonencode([{ StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }])
-    error_message = "opt-in の provider の region（ap-southeast-5）が、Config の Deny の使うリージョンに入っています。"
   }
 
   assert {
@@ -411,5 +406,29 @@ run "config_policy_length" {
   assert {
     condition     = length(aws_iam_role_policy.apply_identity.policy) <= 10240
     error_message = "境界の入力で、sandbox の apply-identity の role の inline policy が 10,240 文字を超えています: ${length(aws_iam_role_policy.apply_identity.policy)}"
+  }
+}
+
+# opt-in のリージョン（repository-wide/ADR-0209 の意図的に捨てるもの）は、provider の region でも使うリージョンに入れない。
+run "config_deny_excludes_opt_in_region" {
+  command = apply
+
+  variables {
+    state_key_arn  = "arn:aws:kms:ap-southeast-5:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn = "arn:aws:kms:ap-southeast-5:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "ap-southeast-5" }
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Condition if s.Sid == "DenyConfigOutsideRegions"]) == jsonencode([{ StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }])
+    error_message = "opt-in の provider の region（ap-southeast-5）が、Config の Deny の使うリージョンに入っています。"
   }
 }

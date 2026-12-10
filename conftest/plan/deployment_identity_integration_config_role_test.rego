@@ -456,30 +456,32 @@ test_violation_prefix_and_region_follow_inputs if {
 	not fixture.has(outside_message("ManageConfigRecorders"), other_region)
 }
 
+# valid の region に依る部分（Bucket・鍵・鍵の作成の Deny）を、ほかの region の instance の形にする。Config の Deny は deny_regions。
+in_region(r, deny_regions) := array.concat(
+	[s | some s in json.unmarshal(replace(json.marshal(valid), "ap-northeast-1", r)); s.Sid != "DenyConfigOutsideRegions"],
+	[object.union(region_denial, {"Condition": {"StringNotEquals": {"aws:RequestedRegion": deny_regions}}})],
+)
+
+region_plan(r) := plan_policy_with([sprintf("arn:aws:kms:%s:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab", [r])])
+
+region_input(r, deny_regions) := fixture.plan([role, policy(in_region(r, deny_regions)), exclusive(role_name, []), inline_exclusive, region_plan(r)])
+
+config_deny_12 := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid DenyConfigOutsideRegions）が、決定25 の文の一覧にありません", [policy_address])
+
 # Config の Deny の使うリージョンは、instance の region と us-east-1 から組む。
 test_region_deny_follows_instance_region if {
-	west_plan := plan_policy_with(["arn:aws:kms:us-west-2:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
-	tokyo := messages_for(fixture.plan([role, policy(valid), exclusive(role_name, []), inline_exclusive, west_plan]))
+	count(messages_for(region_input("us-west-2", ["us-east-1", "us-west-2"]))) == 0
+	tokyo := messages_for(region_input("us-west-2", ["ap-northeast-1", "us-east-1"]))
 	fixture.has(region_message("config:PutDeliveryChannel"), tokyo)
-	fixture.has(sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid DenyConfigOutsideRegions）が、決定25 の文の一覧にありません", [policy_address]), tokyo)
-
-	west_deny := object.union(region_denial, {"Condition": {"StringNotEquals": {"aws:RequestedRegion": ["us-east-1", "us-west-2"]}}})
-	west := messages_for(fixture.plan([role, policy(array.concat([s | some s in valid; s.Sid != "DenyConfigOutsideRegions"], [west_deny])), exclusive(role_name, []), inline_exclusive, west_plan]))
-	count({m | some m in west; startswith(m, sprintf("[PLAN-INTCFG-09] %s", [policy_address]))}) == 0
-	not fixture.has(sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid DenyConfigOutsideRegions）", [policy_address]), west)
+	fixture.has(config_deny_12, tokyo)
 }
 
 # opt-in のリージョンの instance では、使うリージョンは us-east-1 だけになる。
 test_region_deny_excludes_opt_in_instance_region if {
-	opt_in_plan := plan_policy_with(["arn:aws:kms:ap-southeast-5:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
-	with_opt_in := object.union(region_denial, {"Condition": {"StringNotEquals": {"aws:RequestedRegion": ["ap-southeast-5", "us-east-1"]}}})
-	wide := messages_for(fixture.plan([role, policy(array.concat([s | some s in valid; s.Sid != "DenyConfigOutsideRegions"], [with_opt_in])), exclusive(role_name, []), inline_exclusive, opt_in_plan]))
+	count(messages_for(region_input("ap-southeast-5", ["us-east-1"]))) == 0
+	wide := messages_for(region_input("ap-southeast-5", ["ap-southeast-5", "us-east-1"]))
 	fixture.has(region_message("config:PutDeliveryChannel"), wide)
-
-	east_only := object.union(region_denial, {"Condition": {"StringNotEquals": {"aws:RequestedRegion": ["us-east-1"]}}})
-	narrow := messages_for(fixture.plan([role, policy(array.concat([s | some s in valid; s.Sid != "DenyConfigOutsideRegions"], [east_only])), exclusive(role_name, []), inline_exclusive, opt_in_plan]))
-	count({m | some m in narrow; startswith(m, sprintf("[PLAN-INTCFG-09] %s", [policy_address]))}) == 0
-	not fixture.has(sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid DenyConfigOutsideRegions）", [policy_address]), narrow)
+	fixture.has(config_deny_12, wide)
 }
 
 in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:", sprintf("arn:%s:", [partition])))
