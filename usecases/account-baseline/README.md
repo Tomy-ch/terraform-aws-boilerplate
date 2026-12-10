@@ -109,7 +109,7 @@ unsupported:
 | Policy | `PLAN-ACB-00`-`06`（宣言の形とキーの集合、見る型の変更の存在、単一の型が層の宣言の `singletons` に持ち主 `account-baseline` として在ること、リージョンごとの型と、Config の型を1つでも持つ instance の Config の型と、SSM の2つの設定のそれぞれが宣言のリージョンに過不足なく在ること、設定の値・recorder の `role_arn`・status、グローバルな記録が1つのリージョン、PAB の4項目、password policy の値が `organization-baseline` の break-glass と一致すること）。01-04 の形の検査は account-baseline の reference の plan にだけ掛ける | `make tf-policy`（reference の root の mock の plan） |
 | Policy（削除の保護） | `PLAN-STATE-*`（`stateful_protection.protected_types` の14型。PAB・代替の連絡先・password policy・account alias・EBS の既定の暗号化・analyzer・SSM のサービス設定・EMR の block public access・VPC Block Public Access・SLR・recorder・delivery channel・recorder の status・retention の削除と置換）。reference の plan は作成しか持たないので、ここでは効かない。型が宣言から外れることは `conftest/plan/stateful_protection_test.rego` が落とす | CI の実 plan（`plan.stateful_protection`）。account-baseline を呼ぶ root（`env/admin/`・`env/security/`・`env/log-archive/`・`env/dev/`・`env/stg/`・`env/prd/`・`env/sandbox/`）の plan にだけ効く |
 | Static | 層の規則（アカウントかリージョンに1つの型を、ほかのユースケース・env・一般 module が宣言しないこと（`LY401`）を含む）、型の分類 | `make layer-check`、`make infra-code-gate` |
-| Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | `internal/config-recorder` の作成と破棄は、`terraform-test-sandbox.yaml` の `test-sandbox-account-baseline`（`make ci-test-sandbox-account-baseline`）が、検証の fixture（`tests/integration/replica/`）を Config の検証の role で作り、検証の中身（`scripts/replica-probe-account-baseline/`）で確かめ、消し、期待残存の宣言（`scripts/replica-test/expected/account-baseline.json`）と照らす。作る前の段は、使うリージョンに利用者の recorder（サービスが作る recorder は数えない）・delivery channel・retention configuration とアカウントに service-linked role が無いことを読み取りで確かめ、在れば何も作らずに止まる（前の run の残りは人が消す）。destroy の後の段は、retention configuration と service-linked role が残っていないことを見る。sandbox に常駐の Config が無いことを前提にする。拒まれるべき操作と drift 0 は未実施で、sandbox の workload root（`env/sandbox/`）の最初の apply の後に行う |
+| Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | `internal/config-recorder` の作成と破棄は、`terraform-test-sandbox.yaml` の `test-sandbox-account-baseline`（`make ci-test-sandbox-account-baseline`）が、検証の fixture（`tests/integration/replica/`）を Config の検証の role で作り、検証の中身（`scripts/replica-probe-account-baseline/`）で確かめ、消し、期待残存の宣言（`scripts/replica-test/expected/account-baseline.json`）と照らす。作る前の段は、使うリージョンに利用者の recorder（サービスが作る recorder は数えない）・delivery channel・retention configuration とアカウントに service-linked role が無いことを読み取りで確かめ、在れば何も作らずに止まる（前の run の残りは人が消す）。destroy の後の段は、retention configuration と service-linked role が残っていないことを見る。sandbox に常駐の Config が無いことを前提にする。拒まれるべき操作は、所有者が `make setup-account-baseline-deny-probe` を sandbox の break-glass の role で打ち、`deny-baseline-stop` が拒むことを行ごとに確かめる（[`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md) の 3.5）。受け入れは終了コードでなく行ごとの `✅` で読む。作成・無効化・既定へ戻す Action と、EC2 の Action（応答が SCP の拒否と判定できない）は打たない。drift 0 は、sandbox の workload root の apply の plan が差分を出さないことで見る |
 
 KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `internal/account-controls/main.tf` と `internal/config-recorder/main.tf` で抑止する。KICS はファイルごとに analyzer の宣言を求める。理由と撤回の条件は各ファイルの先頭が持つ。
 
@@ -122,7 +122,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 既存の代替の連絡先と password policy に対する作成が、上書きでなく失敗する | apply が落ちる | apply の失敗 |
 | SLR の主体での、別のアカウントの Bucket と鍵への配信が拒まれる | Config の配信が届かない | 無い。`audit-evidence` の配信の途絶の alarm は、組織の trail が書き込んでいる間は鳴らない。複製の alarm は受けの Bucket に届いた版の複製しか見ない |
 | 実 API が読み戻す設定の値が宣言と違う | plan が毎回差分を出す | 配線の後の plan |
-| SSM の `setting_id` を `/ssm/...` の形で書いたのに、実 API が ARN の形で読み戻す（未確認） | plan が毎回差分を出す | 配線の後の plan |
+| SSM の `setting_id` を `/ssm/...` の形で書いたのに、実 API が ARN の形で読み戻す | plan が毎回差分を出す | 配線の後の plan |
 | 初めて VPC Block Public Access を設定するアカウントとリージョンで、設定の直後の読み取りが `default-state` を返し、provider の待ちが作成を失敗にする（[hashicorp/terraform-provider-aws#49517](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/49517)・[#50832](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/50832)） | 設定は宣言どおりに入るが、resource が taint され、state の region が provider の既定のリージョンになる。replace の削除の側は既定のリージョンの設定を外す（[#50838](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/50838)） | apply の診断の `kind=bpa-default-state`。replace は `PLAN-STATE-*` が止め、state は [`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md) の 3.3 で取り込み直す。sandbox は手元の入口を持たず、同じ文書の 3.4 で、許可の宣言を足した Pull Request の apply で置き換える。#49517 と #50832 が閉じ、直した版へ provider を上げたら、回復の入口（`make local-bpa-reimport-<env>`）と診断の分類を消す |
 | 別の経路（Security Hub の central configuration、Control Tower など）が先に recorder か delivery channel を作っている | 作成が止まり、apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`。使うリージョンの recorder と delivery channel） |
 | mock の SLR の ARN は手書きで、実 provider の値の形と一致することを確かめていない | `PLAN-ACB-02` の `role_arn` の検査が、実際の値と違う形を見て通る | 無い。どの層も見ていない |
@@ -132,9 +132,8 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 
 ## 保証しないもの
 
-- 管理・security・log-archive の外のアカウントでの作成。そのアカウントの root の配線と apply の経路が要る
 - 設定を弱める変更を、CI の実 plan で見ること。`PLAN-ACB-*` は reference の mock の plan にだけ掛かる。CI の実 plan に掛かる Policy（[`conftest/plan/README.md`](../../conftest/plan/README.md) が列挙する）に `plan.account_baseline` は無い
-- 設定の削除と置換を止めること。`plan.stateful_protection` は CI の実 plan に掛かり、配線した root（`env/admin/`・`env/security/`・`env/log-archive/`）の plan だけを見る
+- CI の実 plan を通らない apply で、設定の削除と置換を止めること。`plan.stateful_protection` は CI の実 plan にだけ掛かる
 - 管理アカウントでの設定の停止と変更を拒むこと。SCP は管理アカウントに効かない（[account-baseline/ADR-0201](docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定6）
 - 管理アカウントで opt-in のリージョンが有効にされることを拒むこと。管理アカウントには SCP が効かず、有効なリージョンの検出は plan の postcondition だけである
 - SSM Automation が作る既定の Log Group（`/aws/ssm/automation/executeScript`）の暗号化と保持日数。出力先を CloudWatch にする設定だけを持つ

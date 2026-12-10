@@ -34,7 +34,7 @@ const (
 func listObjects(prefix string) string  { return listLandingBase + prefix + " --no-paginate" }
 func listSegments(prefix string) string { return listObjects(prefix) + " --delimiter /" }
 
-// deliveryOf は、アカウント id の Config の配信の文（usecases/audit-evidence の internal/config-landing/policy.tf の形）。
+// deliveryOf は、アカウント id の Config の配信の文（usecases/audit-evidence の internal/landing/policy.tf の形）。
 func deliveryOf(id string) map[string]any {
 	return map[string]any{
 		"Sid":       "AWSConfigBucketDelivery" + id,

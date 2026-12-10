@@ -802,6 +802,7 @@ run "vault_scp" {
       Condition = { ArnNotLike = { "aws:PrincipalArn" = [
         "arn:aws:iam::*:role/tabp-log-archive-ci-apply",
         "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication",
+        "arn:aws:iam::*:role/tabp-log-archive-audit-gd-batch-replication",
       ] } }
     }
     error_message = "protect-log-vault の DenyVaultInventoryChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
@@ -834,7 +835,7 @@ run "vault_scp" {
       Sid       = "DenyVaultReplicationRolePass"
       Effect    = "Deny"
       Action    = "iam:PassRole"
-      Resource  = "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication"
+      Resource  = ["arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication", "arn:aws:iam::*:role/tabp-log-archive-audit-gd-replication"]
       Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
     }
     error_message = "protect-log-vault の DenyVaultReplicationRolePass が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
@@ -869,7 +870,7 @@ run "vault_scp_project" {
       "arn:aws:cloudwatch:*:*:alarm:other-log-archive-audit*",
       "arn:aws:s3:::other-log-archive-audit-*",
       "arn:aws:iam::*:role/other-log-archive-audit-*",
-      "arn:aws:iam::*:role/other-log-archive-audit-cfg-replication",
+      ["arn:aws:iam::*:role/other-log-archive-audit-cfg-replication", "arn:aws:iam::*:role/other-log-archive-audit-gd-replication"],
     ]
     error_message = "protect-log-vault の Resource が project から組まれていません。"
   }
@@ -877,7 +878,7 @@ run "vault_scp_project" {
   assert {
     condition = [for s in jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement : s.Condition.ArnNotLike["aws:PrincipalArn"]] == concat(
       [for i in range(6) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
-      [["arn:aws:iam::*:role/other-log-archive-ci-apply", "arn:aws:iam::*:role/other-log-archive-audit-cfg-batch-replication"]],
+      [["arn:aws:iam::*:role/other-log-archive-ci-apply", "arn:aws:iam::*:role/other-log-archive-audit-cfg-batch-replication", "arn:aws:iam::*:role/other-log-archive-audit-gd-batch-replication"]],
       [for i in range(2) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
     )
     error_message = "protect-log-vault の例外が project から組まれていません。"

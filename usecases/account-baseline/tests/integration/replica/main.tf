@@ -120,7 +120,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
   depends_on = [aws_s3_bucket_versioning.this]
 }
 
-# Config の文は、常駐の受けの Bucket（usecases/audit-evidence/internal/config-landing/policy.tf）と同じ形。
+# Config の文は、常駐の受けの Bucket（usecases/audit-evidence/internal/landing/policy.tf）と同じ形。
 resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
 
