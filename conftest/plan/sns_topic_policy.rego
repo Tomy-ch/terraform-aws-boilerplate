@@ -173,8 +173,20 @@ alarm_deny(s, arn) if {
 cloudwatch_denies(body) := [s |
 	some s in lib.statements(body)
 	s.Effect == "Deny"
-	"cloudwatch.amazonaws.com" in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+	reaches_cloudwatch(object.get(s, "Principal", null))
+	"sns:publish" in lib.lower_all(object.get(s, "Action", []))
+	not tls_deny_any(s)
 ]
+
+reaches_cloudwatch(p) if any_principal(p)
+
+reaches_cloudwatch(p) if "cloudwatch.amazonaws.com" in lib.as_array(object.get(p, "Service", []))
+
+# TLS の Deny は、付け先の ARN を問わずに形だけで除く（PLAN-SNS-01 が付け先を見る）。
+tls_deny_any(s) if {
+	any_principal(s.Principal)
+	s.Condition == {"Bool": {"aws:SecureTransport": "false"}}
+}
 
 deny contains msg if {
 	some r in topic_policies
@@ -200,12 +212,19 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNS-06] %s: %s が、CloudWatch の主体の名前の接頭辞の Deny を2つ以上持ちます", [r.document.path, r.document.address])
 }
 
-# alarm の action が指す Topic の、CloudWatch の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 が読む）。
+# alarm の action が指す Topic の、CloudWatch の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 が読む）。付け先の ARN が
+# 決まらない作成の plan では、文書の文の Resource で Topic を見分ける。CloudWatch の主体の Deny が名前の接頭辞の1文だけの
+# ときに限る。
 alarm_prefix_of(arn) := p if {
 	some r in topic_policies
-	topic_arn(r) == arn
-	some s in lib.statements(r.body)
-	alarm_deny(s, arn)
+	policy_for(r, arn)
+	denies := cloudwatch_denies(r.body)
+	count(denies) == 1
+	alarm_deny(denies[0], arn)
 	p := topic_prefix(arn)
 }
+
+policy_for(r, arn) if topic_arn(r) == arn
+
+policy_for(r, _) if not raw_arn(r)
 

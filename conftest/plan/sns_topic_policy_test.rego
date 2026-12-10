@@ -252,3 +252,17 @@ test_alarm_prefix_of_needs_policy_attached_to_that_topic if {
 	other_topic := json.patch(topic, [{"op": "replace", "path": "/change/after/arn", "value": other}])
 	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, other_topic, attached_elsewhere])
 }
+
+test_violation_extra_star_deny_on_publish if {
+	extra := {"Sid": "DenyAll", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": arn}
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（DenyAll）", with_statements(array.concat(good, [extra])))
+}
+
+test_pass_tls_deny_with_aws_star_is_not_extra if {
+	count(with_statements([object.union(tls_statement, {"Principal": {"AWS": "*"}}), alarm_deny, allow("cloudwatch")])) == 0
+}
+
+test_alarm_prefix_of_reads_policy_with_unknown_attachment if {
+	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
+	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([topic, unknown])
+}

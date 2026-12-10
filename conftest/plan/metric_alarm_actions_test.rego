@@ -72,9 +72,30 @@ created_topic := {
 
 created_topic_arn := "arn:aws:sns:ap-northeast-1:111111111111:tabp-log-archive-ops-notification"
 
+# 作成の plan では、Topic Policy の付け先の arn も決まらない。文書の Resource は名前から組むので決まる。
+created_policy := {
+	"address": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
+	"type": "aws_sns_topic_policy",
+	"change": {"actions": ["create"], "after": {"policy": json.marshal({"Version": "2012-10-17", "Statement": [
+		{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+		{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-*"}}},
+		{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"StringEquals": {"aws:SourceAccount": "111111111111"}}},
+	]})}, "after_unknown": {"arn": true, "id": true}},
+}
+
 test_pass_created_with_topic_arn_from_name if {
+	rc := object.union(alarm(actions([created_topic_arn], [created_topic_arn], [created_topic_arn]), {"arn": true, "id": true, "tags_all": true}), {"change": {"after": {"alarm_name": "tabp-log-archive-audit"}}})
+	count(p.deny) == 0 with input as fixture.plan([created_topic, created_policy, rc])
+}
+
+test_violation_created_alarm_name_outside_prefix if {
+	rc := object.union(alarm(actions([created_topic_arn], [created_topic_arn], [created_topic_arn]), {"arn": true, "id": true, "tags_all": true}), {"change": {"after": {"alarm_name": "itae1-log-archive-audit"}}})
+	fixture.has(sprintf("[PLAN-ALARM-02] p.json: module.x.aws_cloudwatch_metric_alarm.this の名前 itae1-log-archive-audit が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらない", [created_topic_arn]), p.deny) with input as fixture.plan([created_topic, created_policy, rc])
+}
+
+test_violation_created_topic_without_policy if {
 	rc := alarm(actions([created_topic_arn], [created_topic_arn], [created_topic_arn]), {"arn": true, "id": true, "tags_all": true})
-	count(p.deny) == 0 with input as fixture.plan([created_topic, rc])
+	fixture.has(sprintf("[PLAN-ALARM-02] p.json: module.x.aws_cloudwatch_metric_alarm.this の宛先 %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めない", [created_topic_arn]), p.deny) with input as fixture.plan([created_topic, rc])
 }
 
 # Topic の arn を action に渡すと、作成の plan で3つとも決まらない。
@@ -130,15 +151,28 @@ test_pass_topic_and_readable_policy_in_plan if {
 
 test_violation_topic_in_plan_without_readable_policy if {
 	unknown_doc := json.patch(topic_policy_with_alarm_deny, [{"op": "remove", "path": "/change/after/policy"}, {"op": "add", "path": "/change/after_unknown", "value": {"policy": true}}])
-	unknown_arn := json.patch(topic_policy_with_alarm_deny, [{"op": "remove", "path": "/change/after/arn"}])
 	other_arn := json.patch(topic_policy_with_alarm_deny, [{"op": "replace", "path": "/change/after/arn", "value": "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-other"}])
 	every rcs in [
 		[topic_rc, alarm(named("itae1-x"), {})],
 		[topic_rc, unknown_doc, alarm(named("itae1-x"), {})],
-		[topic_rc, unknown_arn, alarm(named("itae1-x"), {})],
 		[topic_rc, other_arn, alarm(named("itae1-x"), {})],
 	] {
 		msgs := p.deny with input as fixture.plan(rcs)
-		fixture.has(sprintf("%s %s の Topic Policy を、同じ plan で読めない", [unreadable, topic]), msgs)
+		fixture.has(sprintf("%s %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めない", [unreadable, topic]), msgs)
 	}
+}
+
+noop(rc) := json.patch(rc, [{"op": "replace", "path": "/change/actions", "value": ["no-op"]}])
+
+test_pass_noop_topic_and_policy_with_changed_alarm if {
+	count(p.deny) == 0 with input as fixture.plan([noop(topic_rc), noop(topic_policy_with_alarm_deny), alarm(named("tabp-log-archive-audit"), {})])
+}
+
+test_violation_noop_topic_and_policy_with_alarm_outside_prefix if {
+	fixture.has(alarm02, p.deny) with input as fixture.plan([noop(topic_rc), noop(topic_policy_with_alarm_deny), alarm(named("itae1-log-archive-audit"), {})])
+}
+
+test_violation_readable_policy_with_wrong_prefix_deny if {
+	wrong := json.patch(topic_policy_with_alarm_deny, [{"op": "replace", "path": "/change/after/policy", "value": replace(topic_policy_with_alarm_deny.change.after.policy, "alarm:tabp-*", "alarm:other-*")}])
+	fixture.has(sprintf("%s %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めない", [unreadable, topic]), p.deny) with input as fixture.plan([topic_rc, wrong, alarm(named("tabp-log-archive-audit"), {})])
 }
