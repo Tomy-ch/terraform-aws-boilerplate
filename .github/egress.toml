@@ -161,7 +161,8 @@ hosts = [
 ]
 
 # security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue
-# （security-tooling）の型の宛先。identity root の job には持たせない。
+# と、finding の書き出し先（security-tooling）の型の宛先。identity root の job には持たせない。書き出し先は
+# repository-wide/ADR-0209 の使うリージョンの各リージョンに置く。
 [class.aws-trail]
 includes = ["aws"]
 hosts = [
@@ -170,6 +171,7 @@ hosts = [
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "events.ap-northeast-1.amazonaws.com",
   "sqs.ap-northeast-1.amazonaws.com",
+  "guardduty.{used-regions}.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
@@ -269,6 +271,9 @@ jobs = ["terraform-test-sandbox.yaml:test-sandbox-private-aws-access"]
 
 [root."usecases/image-registry/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-image-registry"]
+
+[root."usecases/account-baseline/tests/integration/replica"]
+jobs = ["terraform-test-sandbox.yaml:test-sandbox-account-baseline"]
 
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
@@ -1050,6 +1055,19 @@ extra = [
   "iam.amazonaws.com",
   "kms.ap-northeast-1.amazonaws.com",
   "api.ecr.ap-northeast-1.amazonaws.com",
+]
+
+# account-baseline の複製は、Config の recorder・delivery channel・retention を使うリージョン（provider の region と us-east-1）に、
+# service-linked role を IAM に、配信先の Bucket・鍵・alias を provider の region に作る。検証の中身（scripts/replica-probe-account-baseline）
+# の http の要求の宛先は、aws-state が許す S3 の endpoint。
+[job."terraform-test-sandbox.yaml:test-sandbox-account-baseline"]
+classes = ["terraform", "aws-state"]
+extra = [
+  "iam.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+  "config.ap-northeast-1.amazonaws.com",
+  "config.us-east-1.amazonaws.com",
 ]
 
 # 照合（replica-test leftovers）と削除の後の照合（postcheck）は aws CLI で S3・KMS・IAM を読む。掃除の driver

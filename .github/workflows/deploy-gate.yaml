@@ -1096,6 +1096,8 @@ jobs:
             cloudtrail.ap-northeast-1.amazonaws.com
             events.ap-northeast-1.amazonaws.com
             sqs.ap-northeast-1.amazonaws.com
+            guardduty.ap-northeast-1.amazonaws.com
+            guardduty.us-east-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
@@ -1256,6 +1258,8 @@ jobs:
             cloudtrail.ap-northeast-1.amazonaws.com
             events.ap-northeast-1.amazonaws.com
             sqs.ap-northeast-1.amazonaws.com
+            guardduty.ap-northeast-1.amazonaws.com
+            guardduty.us-east-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com

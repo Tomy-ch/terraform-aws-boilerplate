@@ -102,6 +102,7 @@ valid := array.concat(
 		{"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itab*-sandbox-config", key]},
 		{"Sid": "CreateConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": slr, "Condition": {"StringEquals": {"iam:AWSServiceName": "config.amazonaws.com"}}},
 		{"Sid": "ReadConfigServiceLinkedRole", "Effect": "Allow", "Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], "Resource": slr},
+		{"Sid": "ReadAbsentConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:GetRole", "Resource": "arn:aws:iam::111111111111:role/AWSServiceRoleForConfig"},
 		{"Sid": "TagConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:TagRole", "Resource": slr, "Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}, "StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itab*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 		{"Sid": "DeleteConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": slr, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itab*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 		{"Sid": "PassConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": slr, "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}},
@@ -389,6 +390,9 @@ test_violation_statement_outside_list if {
 		["ManageConfigRecorders", {"Resource": "arn:aws:config:*:111111111111:configuration-recorder/itsb*-sandbox/*"}],
 		["ReadConfigServiceLinkedRole", {"Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:ListRoleTags"]}],
 		["ReadConfigServiceLinkedRole", {"Resource": "arn:aws:iam::111111111111:role/aws-service-role/*"}],
+		["ReadAbsentConfigServiceLinkedRole", {"Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"]}],
+		["ReadAbsentConfigServiceLinkedRole", {"Resource": "arn:aws:iam::111111111111:role/*"}],
+		["ReadAbsentConfigServiceLinkedRole", {"Resource": "arn:aws:iam::222222222222:role/AWSServiceRoleForConfig"}],
 		["TagConfigServiceLinkedRole", {"Action": ["iam:TagRole", "iam:UntagRole"]}],
 		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}}],
 		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "state-backend"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}}],
@@ -430,7 +434,7 @@ test_violation_extra_statement if {
 
 test_violation_listed_statement_missing if {
 	listed := [s | some s in valid; s.Effect == "Allow"]
-	count(listed) == 24
+	count(listed) == 25
 	every s in listed {
 		msgs := messages_for(input_with(without(valid, s.Sid)))
 		missing_message("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文（Action %v、Resource %v）がありません", s) in msgs

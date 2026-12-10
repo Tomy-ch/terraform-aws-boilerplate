@@ -89,7 +89,7 @@ unsupported:
 | 保管の Bucket と attachment、delivery source と delivery、request metrics と alarm | [`internal/archive-bucket`](internal/archive-bucket/)（Object Lock は1つのユースケースだけが要る attachment なので、`modules/s3` ではなく Bucket ごとここに置く。[`modules/s3`](../../modules/s3/README.md)） |
 | 証跡の鍵、アクセスログの鍵 | [`modules/kms`](../../modules/kms/README.md) を2回呼ぶ |
 | アクセスログの Log Group、resource policy、delivery destination | [`modules/vended-log-group`](../../modules/vended-log-group/README.md) |
-| 組織の trail、Config の delivery channel | このユースケースの外（`security-tooling`・`account-baseline`） |
+| 組織の trail、GuardDuty の finding の書き出し先、Config の delivery channel | このユースケースの外（`security-tooling`・`account-baseline`） |
 | Bucket・鍵・配送・role の設定を変える操作の拒否 | 組織の SCP（`protect-log-vault`。中身は [audit-evidence/ADR-0105](docs/adr/0105-vault-config-changed-only-by-ci-apply.md)、付けるのは `organization-baseline`） |
 
 ## 依存するユースケースと判断 Issue

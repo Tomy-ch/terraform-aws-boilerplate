@@ -9,6 +9,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 | security のアカウントを読める人（`read_only` の permission set） | 構成物の確認（3.1） |
 | break-glass を使える人 | sample finding による到達の確かめ（3.2） |
 | `terraform_plan` の permission set を持つ人 | dead-letter queue の message の読み取り（3.3） |
+| security のアカウントを読める人と、log-archive のアカウントを読める人 | finding の書き出し先の状態と、保管庫の object の確かめ（3.6） |
 
 この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
 
@@ -17,6 +18,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - security の provider の region に、rule `<project>-security-sec-guardduty` と、その dead-letter queue・鍵・配送の alarm 4つが在る
 - sample finding を作ると、security の Slack の channel に1通届く
 - 配送の alarm は、どれも ALARM でない
+- 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）
 
 ## 3. 手順
 
@@ -124,6 +126,20 @@ make setup-security-tooling-retired-regions-disable PROFILE=<security の break-
 make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 ```
 
+### 3.6 GuardDuty の finding の書き出し先を確かめる
+
+security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。
+
+```sh
+make setup-security-tooling-export-check PROFILE=<security の profile>
+```
+
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
+- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から log-archive のアカウントの ID を読み、保管庫の ARN（`<project>-log-archive-audit-<log-archive のアカウント>-<provider の region>-an`）を組む。一覧に log-archive が無ければ、書き出し先を読まずに止まる
+- 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその保管庫の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
+- 状態が `PUBLISHING` でも、保管庫に object が書かれたことにはならない。log-archive のアカウントの資格情報で、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下に、書き出し先を置いた（作り直した）時刻より後の object が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。その時刻より後に生まれたか更新された finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
+- 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、保管庫の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。在っても書けないときは、Object Lock の保管庫へ書けない見込みとして、Config と同じ受けの Bucket と複製の形（audit-evidence/ADR-0106）へ移す変更を所有者へ上げる。保管庫の Bucket Policy は弱めない（security-tooling/ADR-0104 の見直し条件）
+
 ## 4. 確かめていないこと
 
 - aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
@@ -136,4 +152,6 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
 
 - 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
+- GuardDuty が、Object Lock の既定の保持を持つ保管庫へ finding を書けること。書き出しの前に作ると公式が書く folder（`AWSLogs/<アカウント>/GuardDuty/<リージョン>`）を作らずに書けること。3.6 が状態と object を読むまで分からない
+- 書き出し先の作成が、呼び手の資格情報で保管庫を確かめるか。確かめるなら、security の CI の role は保管庫への `s3:GetBucketLocation`・`s3:PutObject` を持たないので、作成が落ちる
 - `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）

@@ -42,6 +42,8 @@ type inventory struct {
 	schedules            []string
 	chatConfigurations   []string
 	repositories         []string
+	recorders            []string
+	deliveryChannels     []string
 
 	// subscriptions は、宣言の接頭辞で始まる名前の topic への購読の、1件ごとの topic の名前。
 	subscriptions []string
@@ -83,6 +85,10 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.chatConfigurations
 	case "ecr-repository":
 		return &inv.repositories
+	case "config-recorder":
+		return &inv.recorders
+	case "config-delivery-channel":
+		return &inv.deliveryChannels
 	}
 
 	return nil
@@ -239,6 +245,14 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	},
 	"ecr-repository": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listNames(aws, "repositories", "repositoryName", k.Lead(d.NamePrefix), true, "ecr", "describe-repositories", "--region", region, "--output", "json")
+	},
+	// 一覧は、サービスが作る recorder（servicePrincipal を持つ）も返す。名前の接頭辞で絞る。
+	"config-recorder": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "ConfigurationRecorderSummaries", "name", k.Lead(d.NamePrefix), true,
+			"configservice", "list-configuration-recorders", "--region", region, "--output", "json")
+	},
+	"config-delivery-channel": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "DeliveryChannels", "name", k.Lead(d.NamePrefix), true, "configservice", "describe-delivery-channels", "--region", region, "--output", "json")
 	},
 	"iam-policy": func(aws replica.AWSFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
 		return listNames(aws, "Policies", "PolicyName", k.Lead(d.NamePrefix), true, "iam", "list-policies", "--scope", "Local", "--output", "json")
@@ -772,6 +786,7 @@ var kindLabels = map[string]string{
 	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", topicKind: "topic",
 	"iam-policy": "policy", "scheduler-schedule-group": "schedule group", "scheduler-schedule": "schedule",
 	"chatbot-slack-channel": "chat の構成", subscriptionKind: "購読", "ecr-repository": "repository",
+	"config-recorder": "recorder", "config-delivery-channel": "delivery channel",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。

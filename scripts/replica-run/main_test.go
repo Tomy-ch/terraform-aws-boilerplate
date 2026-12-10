@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ const postDecl = `{"usecase":"state-backend","name_prefix":"itsb","project_max_l
 const versionsSteps = `{"steps":[{"name":"backend-write","flags":["fixture"],"fixture":"backend-write"},` +
 	`{"name":"deny","flags":["region","resident"]},{"name":"e2e","flags":["region"]}]}`
 
-const postSteps = `{"steps":[{"name":"after","flags":["fixture"],"fixture":"replica"},{"name":"e2e","flags":["region"]}]}`
+const postSteps = `{"steps":[{"name":"after","when":"post","flags":["fixture"],"fixture":"replica"},{"name":"e2e","flags":["region"]}]}`
 
 // extraStep は、宣言に無い段を、JSON として読める形で1つ足した段の登録。
 var extraStep = strings.Replace(versionsSteps, `]}]}`, `]},{"name":"x","flags":[]}]}`, 1)
@@ -227,6 +228,102 @@ func Test_run(t *testing.T) {
 			residueCall, verdictCall,
 		}, h.launched())
 	})
+
+	// 作る前の段（pre_probes）は apply の前に起動し、0 で終わらなければ、何も作らずに verdict へ進む。
+	preDecl := strings.Replace(postDecl, `"probes":["e2e"],`, `"pre_probes":["before"],"probes":["e2e"],`, 1)
+	preSteps := strings.Replace(postSteps, `{"steps":[`, `{"steps":[{"name":"before","when":"pre","flags":["region"]},`, 1)
+	beforeCall := call{probeB, slices.Concat([]string{"before"}, common, []string{"-region", region})}
+
+	t.Run("作る前の段が 0 で終われば、apply の前に起動し、残りの段を順に起動する", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(preDecl, preSteps)
+
+		require.Equal(t, 0, h.run(validArgs))
+		assert.Equal(t, []call{
+			listCall, projectCall, beforeCall, applyCall, presentCall, driftCall, e2eCall, clean,
+			{probeB, slices.Concat([]string{"after"}, common, []string{"-fixture", sbDir + "replica"})},
+			residueCall, verdictCall,
+		}, h.launched())
+	})
+
+	// 作る前の段を apply の後の区分で登録した binary は、宣言と区分が違うので、段を1つも起動しない。
+	for name, steps := range map[string]string{
+		"作る前の段を区分なしで登録":        strings.Replace(preSteps, `"when":"pre",`, "", 1),
+		"作る前の段を destroy の後で登録": strings.Replace(preSteps, `"when":"pre"`, `"when":"post"`, 1),
+		"destroy の後の段を区分なしで登録": strings.Replace(preSteps, `"when":"post",`, "", 1),
+	} {
+		t.Run(name+"した binary なら、段を1つも起動せずに 2", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, steps)
+
+			require.Equal(t, 2, h.run(validArgs))
+			assert.Equal(t, []call{listCall}, h.launched())
+			assert.Contains(t, h.out.String(), "名前か区分で違う")
+		})
+	}
+
+	for name, setup := range map[string]func(h *harness){
+		"1 で終わる": func(h *harness) { h.stepCode["before"] = 1 },
+		"2 で終わる": func(h *harness) { h.stepCode["before"] = 2 },
+		"起動できない": func(h *harness) { h.stepErr["before"] = true },
+	} {
+		t.Run("作る前の段が"+name+"なら、apply から後を起動せずに verdict の終了コードで終える", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, preSteps)
+			setup(h)
+			h.stepCode["verdict"] = 1
+
+			code := h.run(validArgs)
+			assert.NotZero(t, code)
+			assert.Equal(t, []call{listCall, projectCall, beforeCall, verdictCall}, h.launched())
+			assert.Contains(t, h.out.String(), "❌ 作る前の確かめ（before）が通らないので、apply から後の段を起動しません")
+		})
+	}
+
+	// 2段の作る前の段は、どちらが通らなくても、apply から後を起動しない。
+	twoPreDecl := strings.Replace(preDecl, `"pre_probes":["before"]`, `"pre_probes":["before","check"]`, 1)
+	twoPreSteps := strings.Replace(preSteps, `{"steps":[`, `{"steps":[{"name":"check","when":"pre","flags":["region"]},`, 1)
+	checkCall := call{probeB, slices.Concat([]string{"check"}, common, []string{"-region", region})}
+
+	for name, setup := range map[string]func(h *harness){
+		"1 で終わる": func(h *harness) { h.stepCode["check"] = 1 },
+		"2 で終わる": func(h *harness) { h.stepCode["check"] = 2 },
+		"起動できない": func(h *harness) { h.stepErr["check"] = true },
+	} {
+		t.Run("作る前の2段目が"+name+"なら、1段目が通っても apply から後を起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(twoPreDecl, twoPreSteps)
+			setup(h)
+			h.stepCode["verdict"] = 1
+
+			assert.NotZero(t, h.run(validArgs))
+			assert.Equal(t, []call{listCall, projectCall, beforeCall, checkCall, verdictCall}, h.launched())
+			assert.Contains(t, h.out.String(), "❌ 作る前の確かめ（check）が通らないので、apply から後の段を起動しません")
+		})
+	}
+
+	// 止まった後の終了コード: 子が起動して 0 でなく終われば verdict の値、起動できなければ 2。
+	for name, c := range map[string]struct {
+		setup func(h *harness)
+		want  int
+	}{
+		"作る前の段が 2 で終わり、verdict が 1": {func(h *harness) { h.stepCode["before"] = 2 }, 1},
+		"作る前の段を起動できず、verdict が 1":   {func(h *harness) { h.stepErr["before"] = true }, 2},
+	} {
+		t.Run(name+"なら、終了コードは "+strconv.Itoa(c.want), func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, preSteps)
+			c.setup(h)
+			h.stepCode["verdict"] = 1
+
+			assert.Equal(t, c.want, h.run(validArgs))
+		})
+	}
 
 	t.Run("別の usecase では、その usecase の binary・fixture・lock を使い、相対の -bin を起動した directory から絶対にする", func(t *testing.T) {
 		t.Parallel()
@@ -487,17 +584,46 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
-	t.Run("profile から組む role の ARN が検証の role の形でなければ、errPrecond で、何も起動しない", func(t *testing.T) {
+	t.Run("account-baseline の宣言は、Config の専用の検証の role の profile で前提を通る", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(versionsDecl, versionsSteps)
+		h.decls["scripts/replica-test/expected/account-baseline.json"] = strings.Replace(versionsDecl, `"usecase":"state-backend"`, `"usecase":"account-baseline"`, 1)
+		h.files["/repo/usecases/account-baseline/tests/integration/replica"] = true
+		h.files["/repo/usecases/account-baseline/tests/integration/backend-write"] = true
+		h.files[bin+"/replica-probe-account-baseline"] = false
 		args := slices.Clone(validArgs)
-		args[slices.Index(args, "-profile")+1] = "tabp-sandbox-ci-cleanup"
+		args[slices.Index(args, "-usecase")+1] = "account-baseline"
+		args[slices.Index(args, "-profile")+1] = "tabp-sandbox-ci-integration-config"
 
-		_, err := prepare(args, h.deps())
-		require.ErrorIs(t, err, errPrecond)
-		assert.Empty(t, h.calls)
+		p, err := prepare(args, h.deps())
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config", p.roleARN)
+
+		args[slices.Index(args, "-profile")+1] = profile
+
+		_, err = prepare(args, h.deps())
+		require.ErrorIs(t, err, errPrecond, "汎用の検証の role は受けない")
 	})
+
+	// account-baseline の Config は専用の role（integration-config）で、ほかの usecase はその role を取らない。
+	for name, profile := range map[string]string{
+		"掃除の role": "tabp-sandbox-ci-cleanup",
+		"ほかの usecase に割り当てた検証の role": "tabp-sandbox-ci-integration-config",
+	} {
+		t.Run("profile から組む role の ARN が、宣言の usecase の検証の role でなく"+name+"なら、errPrecond で、何も起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(versionsDecl, versionsSteps)
+			args := slices.Clone(validArgs)
+			args[slices.Index(args, "-profile")+1] = profile
+
+			_, err := prepare(args, h.deps())
+			require.ErrorIs(t, err, errPrecond)
+			assert.Contains(t, err.Error(), "-profile から組む role の ARN が、検証の role の形でない")
+			assert.Empty(t, h.calls)
+		})
+	}
 
 	for name, setup := range map[string]func(h *harness){
 		"段の登録を出す目的が 2 で終わる":    func(h *harness) { h.stepCode["steps"] = 2 },
