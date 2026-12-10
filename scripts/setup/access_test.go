@@ -595,12 +595,20 @@ const (
 	underSecurityKey = "organizations list-accounts-for-parent --parent-id ou-sec"
 )
 
+// memberIDsJSON は、共有の parameter の、security と log-archive が allAccountsJSON の2つを指す値。
+const memberIDsJSON = `{"security":"222222222222","log-archive":"333333333333"}`
+
+// memberAccountsWorld は、管理アカウント（auditAdmin）の資格情報で、Security の直下に underSecurity が、組織に all が在り、
+// 共有の parameter が memberIDsJSON である世界。
 func memberAccountsWorld(t *testing.T, underSecurity, all string) *fakeAWS {
 	t.Helper()
 
 	tree := orgTree()
 	tree[underSecurityKey] = ok(`{"Accounts":[` + underSecurity + `]}`)
 	tree["organizations list-accounts"] = ok(all)
+	tree["sts get-caller-identity"] = ok(`{"Account":"` + auditAdmin + `","Arn":"arn:aws:sts::` + auditAdmin + `:assumed-role/tabp-read-only/alice"}`)
+	tree[describeOrg] = ok(`{"Organization":{"Id":"` + auditOrgID + `","MasterAccountId":"` + auditAdmin + `"}}`)
+	tree[accountIDsParam] = accountIDsOf(t, memberIDsJSON)
 
 	return newFakeAWS(t, tree)
 }
@@ -612,6 +620,9 @@ func Test_checkMemberAccounts(t *testing.T) {
 		t.Helper()
 
 		var out bytes.Buffer
+
+		o.usecase = testUsecase
+		o.readFile = readFiles(fixtureFiles(usecaseMainTF, ouMainTF, accountsTF))
 		err := checkMemberAccounts(o, testClient(f), &out, org)
 
 		return out.String(), err
@@ -677,10 +688,169 @@ func Test_checkMemberAccounts(t *testing.T) {
 		org := testOrg(t)
 		org.members = []memberAccount{{env: "stg", ouPath: []string{"Workloads", "NonProd"}}}
 		f := memberAccountsWorld(t, "", `{"Accounts":[{"Id":"444444444444","Name":"tabp-stg","State":"ACTIVE"}]}`)
+		f.responses[accountIDsParam] = accountIDsOf(t, `{"stg":"444444444444"}`)
 		f.responses["organizations list-accounts-for-parent --parent-id ou-np"] = ok(`{"Accounts":[{"Id":"444444444444","Name":"tabp-stg","State":"ACTIVE"}]}`)
 		out, err := check(t, f, testOptions(), org)
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ tabp-stg が Workloads/NonProd の直下に ACTIVE で在る")
+	})
+
+	t.Run("共有の parameter の env ごとの ID が、名前で見つけたアカウントの ID と一致すれば、行を ✅ にし、ID を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		out, err := check(t, f, testOptions(), testOrg(t))
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ 共有の parameter の security が tabp-security を指す\n")
+		assert.Contains(t, out, "✅ 共有の parameter の log-archive が tabp-log-archive を指す\n")
+		assert.Equal(t, 1, strings.Count(out, "共有の parameter が、対応表に無い env を持たない"))
+		assert.Contains(t, out, "✅ 共有の parameter が、対応表に無い env を持たない（0 個在る）\n")
+		assert.NotRegexp(t, `[0-9]{12}`, out)
+		assert.Contains(t, f.joined(), accountIDsParam)
+	})
+
+	mismatched := map[string]struct {
+		value, ng string
+	}{
+		"別のアカウントを指す env":    {`{"security":"333333333333","log-archive":"333333333333"}`, "❌ 共有の parameter の security が tabp-security を指す（別のアカウントを指す）\n"},
+		"parameter に無い env": {`{"security":"222222222222"}`, "❌ 共有の parameter の log-archive が tabp-log-archive を指す（parameter に無い）\n"},
+		"対応表に無い env":        {`{"security":"222222222222","log-archive":"333333333333","dev":"444444444444"}`, "❌ 共有の parameter が、対応表に無い env を持たない（1 個在る）\n"},
+		"管理アカウントの env":      {`{"security":"222222222222","log-archive":"333333333333","admin":"111111111111"}`, "❌ 共有の parameter が、対応表に無い env を持たない（1 個在る）\n"},
+	}
+
+	t.Run("対応表に無い env の名前は出さず、数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","internal-token":"444444444444","dev":"444444444444"}`)
+		out, err := check(t, f, testOptions(), testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 1, strings.Count(out, "共有の parameter が、対応表に無い env を持たない"))
+		assert.Contains(t, out, "❌ 共有の parameter が、対応表に無い env を持たない（2 個在る）\n")
+		assert.NotContains(t, out, "internal-token")
+		assert.NotContains(t, out, "dev")
+	})
+
+	for name, tc := range mismatched {
+		t.Run(name+"なら、その行を ❌ にし、ID を出さずに NG", func(t *testing.T) {
+			t.Parallel()
+
+			f := memberAccountsWorld(t, both, allAccountsJSON)
+			f.responses[accountIDsParam] = accountIDsOf(t, tc.value)
+			out, err := check(t, f, testOptions(), testOrg(t))
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, tc.ng)
+			assert.NotRegexp(t, `[0-9]{12}`, out)
+		})
+	}
+
+	unreadableParam := map[string]struct {
+		key string
+		r   func(t *testing.T) awsResult
+	}{
+		"parameter の読み取りが拒まれる": {accountIDsParam, func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")
+		}},
+		"組織の読み取りが拒まれる": {describeOrg, func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: x")
+		}},
+		"資格情報の読み取りが拒まれる": {"sts get-caller-identity", func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: x")
+		}},
+		"同じ env が2回現れる": {accountIDsParam, func(t *testing.T) awsResult {
+			return accountIDsOf(t, `{"security":"333333333333","security":"222222222222","log-archive":"333333333333"}`)
+		}},
+		"env の名前の形に当たらない key": {accountIDsParam, func(t *testing.T) awsResult {
+			return accountIDsOf(t, `{"security":"222222222222","log-archive":"333333333333","arn:aws:ssm:x":"444444444444"}`)
+		}},
+		"資格情報に Account が無い": {"sts get-caller-identity", func(*testing.T) awsResult {
+			return ok(`{"Arn":"arn:aws:sts::` + auditAdmin + `:assumed-role/tabp-read-only/alice"}`)
+		}},
+		"値が JSON でない": {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `not json`) }},
+		"値が null":     {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `null`) }},
+		"ID が12桁でない":  {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `{"security":"2222"}`) }},
+	}
+
+	for name, tc := range unreadableParam {
+		t.Run(name+"なら、読めない ❌ の行を出して NG にし、OU の行と -ids の ID の行は出す", func(t *testing.T) {
+			t.Parallel()
+
+			o := testOptions()
+			o.showIDs = true
+			f := memberAccountsWorld(t, both, allAccountsJSON)
+			f.responses[tc.key] = tc.r(t)
+			out, err := check(t, f, o, testOrg(t))
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ 共有の parameter のメンバーアカウントの ID を読める（読めない: ")
+			assert.Contains(t, out, "✅ tabp-security が Security の直下に ACTIVE で在る（ACTIVE）")
+			assert.Contains(t, out, "   security の ID: 222222222222\n")
+			assert.NotContains(t, out, "を指す")
+			assert.NotContains(t, out, "対応表に無い env を持たない")
+		})
+	}
+
+	t.Run("parameter の拒否の本文にアカウント ID があっても、-ids でなければ出力に12桁を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		f.responses[accountIDsParam] = fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: User: arn:aws:sts::"+
+			auditAdmin+":assumed-role/tabp-read-only/alice is not authorized on resource: arn:aws:ssm:"+testRegion+":"+auditAdmin+":parameter/x")
+		out, err := check(t, f, testOptions(), testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 共有の parameter のメンバーアカウントの ID を読める（読めない: ")
+		assert.NotRegexp(t, `[0-9]{12}`, out)
+	})
+
+	t.Run("組織に無いアカウントの env は、parameter の行も ❌ にする", func(t *testing.T) {
+		t.Parallel()
+
+		all := `{"Accounts":[{"Id":"111111111111","Name":"tabp-management","State":"ACTIVE"},` + securityAccount + `]}`
+		out, err := check(t, memberAccountsWorld(t, securityAccount, all), testOptions(), testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 共有の parameter の log-archive が tabp-log-archive を指す（組織に tabp-log-archive が無い）\n")
+	})
+
+	t.Run("取り込みの途中（組織に在るが OU の直下に無く、parameter に無い）でも、-ids なら ID の行を出す", func(t *testing.T) {
+		t.Parallel()
+
+		o := testOptions()
+		o.showIDs = true
+		f := memberAccountsWorld(t, securityAccount, allAccountsJSON)
+		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"222222222222"}`)
+		out, err := check(t, f, o, testOrg(t))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 共有の parameter の log-archive が tabp-log-archive を指す（parameter に無い）\n")
+		assert.Contains(t, out, "   log-archive の ID: 333333333333\n")
+	})
+
+	t.Run("管理アカウントの identity root の providers.tf が無ければ、aws を起動せずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := fixtureFiles(usecaseMainTF, ouMainTF, accountsTF)
+		delete(files, orgProvidersFile)
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		err := checkMemberAccounts(testOptionsUC(files), testClient(f), &bytes.Buffer{}, testOrg(t))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("parameter は、client の region ではなく、管理アカウントの identity root のリージョンで読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, both, allAccountsJSON)
+		c := testClient(f)
+		c.region = "us-east-1"
+		require.NoError(t, checkMemberAccounts(testOptionsUC(fixtureFiles(usecaseMainTF, ouMainTF, accountsTF)), c, &bytes.Buffer{}, testOrg(t)))
+
+		var param []string
+		for _, call := range f.calls {
+			if call[0] == "ssm" {
+				param = call
+			}
+		}
+
+		require.NotNil(t, param)
+		assert.Equal(t, []string{"--region", testRegion}, param[len(param)-2:])
 	})
 
 	t.Run("OU が無ければ確認を続けない", func(t *testing.T) {
@@ -860,5 +1030,118 @@ func Test_checkStackSetInstances(t *testing.T) {
 		require.NoError(t, checkStackSetInstances(testClient(f), r, "tabp-break-glass", testProject, accounts, testOrg(t).members))
 		require.ErrorIs(t, r.result(), errNG)
 		assert.Equal(t, 2, strings.Count(out.String(), "❌"))
+	})
+}
+
+func Test_readSharedMemberIDs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("資格情報の partition と組織の管理アカウントで ARN を組み、admin を足さずに読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		got, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"security": "222222222222", "log-archive": "333333333333"}, got)
+		assert.Equal(t, []string{"sts get-caller-identity", describeOrg, accountIDsParam}, f.joined())
+	})
+
+	t.Run("資格情報を読めなければ、組織も parameter も読まずに失敗を返し、文に ID を載せない", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses["sts get-caller-identity"] = fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: arn:aws:sts::111111111111:x")
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotRegexp(t, `[0-9]{12}`, err.Error())
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("資格情報に有効な ARN があっても Account が無ければ、組織も parameter も読まずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses["sts get-caller-identity"] = ok(`{"Arn":"arn:aws:sts::` + auditAdmin + `:assumed-role/tabp-read-only/alice"}`)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("別の partition の、管理アカウントでない資格情報でも、組織の管理アカウントを所有者とする ARN を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + auditLA + `","Arn":"arn:aws-cn:sts::` + auditLA + `:assumed-role/r/alice"}`)
+		f.responses[strings.Replace(accountIDsParam, "arn:aws:", "arn:aws-cn:", 1)] = f.responses[accountIDsParam]
+		delete(f.responses, accountIDsParam)
+		got, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.NoError(t, err)
+		assert.Equal(t, "222222222222", got["security"])
+		assert.Contains(t, f.joined(), "ssm get-parameter --name arn:aws-cn:ssm:"+testRegion+":"+auditAdmin+":parameter/tabp/organization-baseline/account-ids")
+	})
+
+	t.Run("組織を読めなければ、parameter を読まずに失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses[describeOrg] = fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: x")
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.joined(), accountIDsParam)
+	})
+
+	t.Run("parameter の形が崩れていれば errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := memberAccountsWorld(t, "", allAccountsJSON)
+		f.responses[accountIDsParam] = accountIDsOf(t, `{"security":"x"}`)
+		_, err := readSharedMemberIDs(testClient(f), testRegion, testProject)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_checkSharedMemberID(t *testing.T) {
+	t.Parallel()
+
+	ids := map[string]string{"security": "222222222222"}
+
+	for name, tc := range map[string]struct {
+		env, id string
+		found   bool
+		want    string
+	}{
+		"parameter の ID がアカウントの ID と一致する": {"security", "222222222222", true, "✅ 共有の parameter の security が tabp-security を指す\n"},
+		"parameter の ID が別のアカウント":         {"security", "333333333333", true, "❌ 共有の parameter の security が tabp-security を指す（別のアカウントを指す）\n"},
+		"parameter に env が無い":             {"dev", "333333333333", true, "❌ 共有の parameter の dev が tabp-security を指す（parameter に無い）\n"},
+		"組織にアカウントが無い":                     {"security", "", false, "❌ 共有の parameter の security が tabp-security を指す（組織に tabp-security が無い）\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			checkSharedMemberID(newReport(&out, "x"), ids, tc.env, "tabp-security", tc.id, tc.found)
+			assert.Contains(t, out.String(), tc.want)
+			assert.NotRegexp(t, `[0-9]{12}`, out.String())
+		})
+	}
+}
+
+func Test_extraEnvs(t *testing.T) {
+	t.Parallel()
+
+	members := []memberAccount{{env: "security"}, {env: "log-archive"}}
+
+	t.Run("対応表に無い env を昇順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		got := extraEnvs(map[string]string{"security": "1", "prd": "2", "admin": "3", "log-archive": "4"}, members)
+		assert.Equal(t, []string{"admin", "prd"}, got)
+	})
+
+	t.Run("すべて対応表に在れば空", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, extraEnvs(map[string]string{"security": "1"}, members))
 	})
 }
