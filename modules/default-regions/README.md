@@ -21,9 +21,10 @@ partition ごとの、AWS が既定で有効とするリージョン（opt-in �
 
 ## 写し
 
-Terraform を読まない道具のための写しは次の2つに限る（ADR-0209 決定6）。
+Terraform を読まない道具のための写しは次の3つに限る（ADR-0209 決定6）。
 
-- `conftest/plan/decl.json` の `default_regions.aws`: account-baseline の reference の plan のリージョンとずれると `PLAN-ACB-01` が、CI の role の Deny とずれると `PLAN-REGION-02` が落とす
+- `conftest/plan/decl.json` の `default_regions.aws`: account-baseline の reference の plan のリージョンとずれると `PLAN-ACB-01` が、CI の role の Deny（使うリージョンに限る service の外の Action）とずれると `PLAN-REGION-02` が落とす
+- `conftest/plan/decl.json` の `organization_baseline.unused_regions.used_regions`: 使うリージョン（`used_by_partition`）の写し。SCP と Inspector の policy のリージョン（`PLAN-ORG-*`）、account-baseline の Config の型のリージョン（`PLAN-ACB-01`）、CI の role の Deny のうち使うリージョンに限る service の Action のもの（`PLAN-REGION-02`）とずれると落ちる
 - `.github/egress.toml` の `region_set`: 集合に置く root を実行する job を宣言する変更が足す。置く region と宛先の region がずれると `make egress-check` が落とす
 
 ## 保証しないもの

@@ -1,5 +1,6 @@
 # deployment-identity の CI の role で、ARN の region を `*` にした Allow が、同じ role の inline policy の
-# aws:RequestedRegion の Deny で宣言の集合に限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
+# aws:RequestedRegion の Deny で宣言のリージョンに限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
+# 費用の掛かる検知と記録の service の Action は使うリージョンに、ほかは既定で有効な集合に限る（ADR-0209 決定1・8）。
 package plan.deployment_identity_region_deny
 
 import data.plan.lib
@@ -25,6 +26,52 @@ well_formed_regions if {
 }
 
 declared_regions := {r | some r in region_list} if well_formed_regions
+
+# 使うリージョンの写しは SCP と同じもの（repository-wide/ADR-0209 決定6）を読み、新しく増やさない。
+default used_region_list := null
+
+used_region_list := object.get(ur, "used_regions", null) if {
+	ob := object.get(data.policy_plan, "organization_baseline", null)
+	is_object(ob)
+	ur := object.get(ob, "unused_regions", null)
+	is_object(ur)
+}
+
+well_formed_used_regions if {
+	well_formed_regions
+	is_array(used_region_list)
+	count(used_region_list) > 0
+	count({r | some r in used_region_list}) == count(used_region_list)
+	every r in used_region_list {
+		is_string(r)
+		r in declared_regions
+	}
+}
+
+declared_used_regions := {r | some r in used_region_list} if well_formed_used_regions
+
+default used_service_list := null
+
+used_service_list := object.get(di, "used_region_services", null)
+
+well_formed_used_services if {
+	is_array(used_service_list)
+	count(used_service_list) > 0
+	count({s | some s in used_service_list}) == count(used_service_list)
+	every s in used_service_list {
+		is_string(s)
+		regex.match(`^[a-z0-9-]+$`, s)
+	}
+}
+
+used_services := {s | some s in used_service_list} if well_formed_used_services
+
+used_action(a) if split(a, ":")[0] in used_services
+
+# Action が限られるべきリージョン。
+expected_regions(a) := declared_used_regions if used_action(a)
+
+expected_regions(a) := declared_regions if not used_action(a)
 
 # role ごとの inline policy の address と、付けてよい customer managed policy の address。評価している instance の env でない
 # env に限った policy（lib.env_excluded）は除く。
@@ -57,7 +104,7 @@ wildcard_allows contains {"role": role, "path": r.document.path, "address": r.do
 	some a in lib.lower_all(object.get(s, "Action", []))
 }
 
-# 集合の外を拒む Deny: Resource が "*" だけで、条件が StringNotEquals の aws:RequestedRegion だけのもの。
+# リージョンを限る Deny: Resource が "*" だけで、条件が StringNotEquals の aws:RequestedRegion だけのもの。
 region_denies contains {"role": role, "path": r.document.path, "actions": lib.lower_all(s.Action), "regions": {v | some v in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])}} if {
 	some role, cfg in roles
 	some r in lib.readable
@@ -74,8 +121,28 @@ region_denies contains {"role": role, "path": r.document.path, "actions": lib.lo
 covered(role, action) if {
 	some d in region_denies
 	d.role == role
-	d.regions == declared_regions
+	d.regions == expected_regions(action)
 	action in d.actions
+}
+
+# 使うリージョンの service の Action と、ほかの Action を1つの Deny に混ぜない（どちらの集合とも照らせない）。
+mixed(d) if {
+	some a in d.actions
+	used_action(a)
+	some b in d.actions
+	not used_action(b)
+}
+
+wanted_regions(d) := declared_used_regions if {
+	some a in d.actions
+	used_action(a)
+}
+
+wanted_regions(d) := declared_regions if {
+	not mixed(d)
+	every a in d.actions {
+		not used_action(a)
+	}
 }
 
 deny contains msg if {
@@ -86,14 +153,43 @@ deny contains msg if {
 deny contains msg if {
 	some x in wildcard_allows
 	not covered(x.role, x.action)
-	msg := sprintf("[PLAN-REGION-01] %s: %s の Allow が、ARN の region を * にして %s を許していますが、%s の role の inline policy に、それを aws:RequestedRegion が宣言の集合の外のとき拒む Deny がありません（repository-wide/ADR-0209 決定4）", [x.path, x.address, x.action, x.role])
+	msg := sprintf("[PLAN-REGION-01] %s: %s の Allow が、ARN の region を * にして %s を許していますが、%s の role の inline policy に、それを aws:RequestedRegion が宣言のリージョンの外のとき拒む Deny がありません（使うリージョンに限る service の Action は使うリージョンの外。repository-wide/ADR-0209 決定4）", [x.path, x.address, x.action, x.role])
+}
+
+deny contains msg if {
+	well_formed_used_regions
+	well_formed_used_services
+	some d in region_denies
+	not mixed(d)
+	want := wanted_regions(d)
+	d.regions != want
+	msg := sprintf("[PLAN-REGION-02] %s: %s の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [d.path, d.role, sort(d.actions), sort(want - d.regions), sort(d.regions - want)])
+}
+
+deny contains msg if {
+	well_formed_used_services
+	some d in region_denies
+	mixed(d)
+	msg := sprintf("[PLAN-REGION-04] %s: %s の role の aws:RequestedRegion の Deny %v が、使うリージョンに限る service（%v）の Action とほかの Action を混ぜています。集合ごとに Deny を分けてください（repository-wide/ADR-0209 決定4）", [d.path, d.role, sort(d.actions), sort(used_services)])
+}
+
+# service の部分に wildcard を持つ Action（"*" など）は、どちらの集合に属すかを決められない。
+deny contains msg if {
+	some d in region_denies
+	some a in d.actions
+	regex.match(`[*?]`, split(a, ":")[0])
+	msg := sprintf("[PLAN-REGION-07] %s: %s の role の aws:RequestedRegion の Deny の Action %s が、service の部分に wildcard を持ちます。使うリージョンに限る service とほかの service のどちらの集合で限るかを決められないので、service を名指してください（repository-wide/ADR-0209 決定4）", [d.path, d.role, a])
 }
 
 deny contains msg if {
 	well_formed_regions
-	some d in region_denies
-	d.regions != declared_regions
-	msg := sprintf("[PLAN-REGION-02] %s: %s の role の aws:RequestedRegion の Deny のリージョンが、宣言の集合と違います（足りない %v、余る %v）", [d.path, d.role, sort(declared_regions - d.regions), sort(d.regions - declared_regions)])
+	not well_formed_used_regions
+	msg := sprintf("[PLAN-REGION-05] data.policy_plan.organization_baseline.unused_regions.used_regions が、default_regions.aws の内の、重複の無い、空でない文字列の配列ではありません: %v", [used_region_list])
+}
+
+deny contains msg if {
+	not well_formed_used_services
+	msg := sprintf("[PLAN-REGION-06] data.policy_plan.deployment_identity.used_region_services が、重複の無い、空でない service の接頭辞（英小文字・数字・ハイフン）の配列ではありません: %v", [used_service_list])
 }
 
 # 対象の policy が入力に無いと、01・02 は何も見ずに通る。
