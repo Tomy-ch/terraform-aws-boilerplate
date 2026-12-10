@@ -37,3 +37,9 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0401](0401-inspector-scan-types-by-organizations-policy.md) | Inspector の scan type の有効・無効を Organizations の policy で配り、scan の設定と finding を委任管理者に残す | Accepted |
+
+### 05 証跡の読み取り
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0501](0501-audit-evidence-reader-role.md) | 証跡の保管庫を、security のアカウントの調査用の role 1つから、読み取りだけで読む | Accepted |
