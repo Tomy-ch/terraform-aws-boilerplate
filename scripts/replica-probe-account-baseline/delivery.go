@@ -36,7 +36,7 @@ func delivery(c clock) func(*replica.Stage) error {
 			return err
 		}
 
-		t, err := readTarget(rec)
+		t, err := readTarget(rec, s.Decl)
 		if err != nil {
 			return err
 		}

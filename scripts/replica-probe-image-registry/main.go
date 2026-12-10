@@ -36,7 +36,7 @@ func steps(c clock) map[string]replica.Step {
 		"settings":       {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: settings},
 		"policy-deny":    {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: policyDeny},
 		"deny":           {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
-		"grants-retired": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: grantsRetired(c)},
+		"grants-retired": {When: replica.WhenPost, Flags: []string{"region"}, Tool: replica.ToolAWS, Run: grantsRetired(c)},
 	}
 }
 

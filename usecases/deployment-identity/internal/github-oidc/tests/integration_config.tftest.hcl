@@ -135,6 +135,7 @@ run "config_role_in_sandbox" {
         { Sid = "ManageReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itab*-sandbox-config", "arn:aws:kms:ap-northeast-1:111111111111:key/*"] },
         { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
         { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig" },
+        { Sid = "ReadAbsentConfigServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::111111111111:role/AWSServiceRoleForConfig" },
         {
           Sid      = "TagConfigServiceLinkedRole"
           Effect   = "Allow"
@@ -237,13 +238,14 @@ run "config_role_follows_inputs" {
   }
 
   assert {
-    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Resource if contains(["CreateReplicaBuckets", "ManageReplicaObjects", "ManageReplicaKeyAliases", "ManageConfigRecorders", "ReadConfigServiceLinkedRole", "DenyResidentIam"], s.Sid) }) == jsonencode({
-      CreateReplicaBuckets        = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an"
-      DenyResidentIam             = ["arn:aws:iam::222222222222:role/other-*", "arn:aws:iam::222222222222:policy/other-*"]
-      ManageConfigRecorders       = "arn:aws:config:*:222222222222:configuration-recorder/zzcfg*-sandbox/*"
-      ManageReplicaKeyAliases     = ["arn:aws:kms:us-west-2:222222222222:alias/zzcfg*-sandbox-config", "arn:aws:kms:us-west-2:222222222222:key/*"]
-      ReadConfigServiceLinkedRole = "arn:aws:iam::222222222222:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
-      ManageReplicaObjects        = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an/*"
+    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Resource if contains(["CreateReplicaBuckets", "ManageReplicaObjects", "ManageReplicaKeyAliases", "ManageConfigRecorders", "ReadConfigServiceLinkedRole", "ReadAbsentConfigServiceLinkedRole", "DenyResidentIam"], s.Sid) }) == jsonencode({
+      CreateReplicaBuckets              = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an"
+      DenyResidentIam                   = ["arn:aws:iam::222222222222:role/other-*", "arn:aws:iam::222222222222:policy/other-*"]
+      ManageConfigRecorders             = "arn:aws:config:*:222222222222:configuration-recorder/zzcfg*-sandbox/*"
+      ManageReplicaKeyAliases           = ["arn:aws:kms:us-west-2:222222222222:alias/zzcfg*-sandbox-config", "arn:aws:kms:us-west-2:222222222222:key/*"]
+      ReadConfigServiceLinkedRole       = "arn:aws:iam::222222222222:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+      ReadAbsentConfigServiceLinkedRole = "arn:aws:iam::222222222222:role/AWSServiceRoleForConfig"
+      ManageReplicaObjects              = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an/*"
     })
     error_message = "Config の検証の role の Resource が、入力の接頭辞・project・アカウント・リージョンから組まれていません。"
   }
