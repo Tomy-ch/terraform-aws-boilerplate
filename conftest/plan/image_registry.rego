@@ -215,12 +215,11 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ECR-14] %s: %s の信頼条件の文が、Principal の Federated に arn:<partition>:iam::<account>:oidc-provider/token.actions.githubusercontent.com だけを名指していません（<partition> と <account> は鍵の AccountKeyAdministration の値）", [c.path, c.rc.address])
 }
 
-# 作成の plan では repository の ARN が決まらず、文書が決まらないことがある。作成でない変更では、読めないまま通さない。
+# 文書は名前から組んだ ARN だけを参照し、作成でも plan で決まる（internal/repository）。読めないまま通さない。
 deny contains msg if {
 	some address in [cfg.repository_policy, cfg.publisher.policy]
 	some c in lib.changes
 	lib.strip_index(c.rc.address) == address
-	not "create" in c.rc.change.actions
 	not c.rc.change.actions in [["forget"], ["delete"]]
 	not readable(c)
 	msg := sprintf("[PLAN-ECR-15] %s: %s の policy が plan で決まらないか、JSON の文書として読めません", [c.path, c.rc.address])
@@ -232,11 +231,18 @@ registry_instances contains {"path": c.path, "instance": usecase_instance(c.rc.a
 	lib.strip_index(c.rc.address) in ({a | some a in declared} | {cfg.publisher.role})
 }
 
+# 同じ instance の鍵の Key Policy は1つに限る。2つの文書が同じ値を持っても、どちらかに決めない。
+key_policy_addresses(path, instance) := {c.rc.address |
+	some c in principal_changes(cfg.key_policy)
+	c.path == path
+	usecase_instance(c.rc.address) == instance
+}
+
 sources(path, instance) := {[m[1], m[2]] |
+	count(key_policy_addresses(path, instance)) == 1
 	some r in lib.readable
 	r.document.path == path
-	lib.strip_index(r.document.address) == cfg.key_policy
-	usecase_instance(r.document.address) == instance
+	r.document.address in key_policy_addresses(path, instance)
 	admins := [x | some x in lib.statements(r.body); is_object(x); object.get(x, "Sid", null) == "AccountKeyAdministration"]
 	count(admins) == 1
 	is_object(admins[0].Principal)
@@ -309,6 +315,8 @@ via_ecr(x) if {
 ecr_service(service) if startswith(service, "ecr.")
 
 ecr_service(service) if contains(service, "*")
+
+ecr_service(service) if contains(service, "?")
 
 only_principal(x, role) if {
 	is_object(x.Principal)

@@ -360,6 +360,9 @@ test_violation_source_unreadable if {
 	unknown := json.patch(rc(key_policy_address, "aws_kms_key_policy", {"key_id": "k"}), [{"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
 	fixture.has(ecr12, p.deny) with input as registry(replace(4, unknown))
 	fixture.has(ecr12, p.deny) with input as registry(array.slice(valid, 0, 4))
+	second := object.union(valid_key_policy, {"address": "module.image_registry.module.kms[1].aws_kms_key_policy.this"})
+	first := object.union(valid_key_policy, {"address": "module.image_registry.module.kms[0].aws_kms_key_policy.this"})
+	fixture.has(ecr12, p.deny) with input as registry(array.concat(array.slice(valid, 0, 4), [first, second]))
 }
 
 # 照合の元のアカウントか partition が主体と違えば、鍵の主体も push の role の Federated も落とす。元は読めるので 12 は出ない。
@@ -438,7 +441,9 @@ test_violation_key_policy_principal if {
 		[ecr_describe({"AWS": [manager]})],
 		[ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]}), ecr_describe({"AWS": [manager]})],
 	] {
-		fixture.has(ecr13, p.deny) with input as registry(replace(4, key_policy(statements)))
+		msgs := p.deny with input as registry(replace(4, key_policy(array.concat([administration], statements))))
+		fixture.has(ecr13, msgs)
+		not fixture.has("[PLAN-ECR-12]", msgs)
 	}
 }
 
@@ -450,6 +455,7 @@ test_violation_key_policy_extra_ecr_statement if {
 		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra"}),
 		object.union(ecr_describe({"AWS": [manager, ecr_other]}), {"Sid": "Extra"}),
 		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringLike": {"kms:ViaService": "*.ap-northeast-1.amazonaws.com"}}}),
+		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringLike": {"kms:ViaService": "ec?.ap-northeast-1.amazonaws.com"}}}),
 		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra", "Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "ecr.ap-northeast-1.amazonaws.com"]}}}),
 	] {
 		fixture.has(ecr13, p.deny) with input as registry(replace(4, key_policy([administration, ecr_grant({"AWS": [manager]}), ecr_describe({"AWS": [manager]}), extra])))
@@ -542,12 +548,17 @@ test_pass_forgotten_principals if {
 	{m | some m in msgs; regex.match(`^\[PLAN-ECR-1[34]\]`, m)} == set()
 }
 
-# 作成でない変更では、repository policy と push の inline policy の文書を読めないまま通さない。作成では決まらないことがある。
+# repository policy と push の inline policy の文書を、作成でも読めないまま通さない。管理から外すだけの変更は見ない。
 test_violation_policy_unreadable_when_not_created if {
 	unknown := json.patch(valid_repository_policy, [{"op": "remove", "path": "/change/after/policy"}, {"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
 	updated := json.patch(unknown, [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
-	fixture.has(sprintf("[PLAN-ECR-15] p.json: %s.aws_ecr_repository_policy.this", [prefix]), p.deny) with input as registry(replace(2, updated))
-	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(replace(2, unknown))
+	every x in [unknown, updated] {
+		fixture.has(sprintf("[PLAN-ECR-15] p.json: %s.aws_ecr_repository_policy.this", [prefix]), p.deny) with input as registry(replace(2, x))
+	}
+	every actions in [["delete", "create"], ["create", "delete"]] {
+		fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(replace(2, json.patch(unknown, [{"op": "replace", "path": "/change/actions", "value": actions}])))
+	}
+	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(replace(2, forget(valid_repository_policy)))
 }
 
 test_violation_publisher_policy_unreadable_when_not_created if {
@@ -555,7 +566,8 @@ test_violation_publisher_policy_unreadable_when_not_created if {
 	noop := json.patch(rc(address, "aws_iam_role_policy", {"policy": "not json"}), [{"op": "replace", "path": "/change/actions", "value": ["no-op"]}])
 	fixture.has(sprintf("[PLAN-ECR-15] p.json: %s", [address]), p.deny) with input as registry(array.concat(valid, [noop]))
 	created := rc(address, "aws_iam_role_policy", {"policy": "not json"})
-	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(array.concat(valid, [created]))
+	fixture.has(sprintf("[PLAN-ECR-15] p.json: %s", [address]), p.deny) with input as registry(array.concat(valid, [created]))
+	not fixture.has("[PLAN-ECR-15]", p.deny) with input as registry(array.concat(valid, [forget(created)]))
 }
 
 # dev・stg・prd の workload_roots に、image-registry の鍵と Key Policy の組が、実装の address のまま在る。
