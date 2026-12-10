@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"math/big"
 	"path"
 	"slices"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 // account-baseline の手順書の、deny-baseline-stop が拒むことの確かめ（account-baseline/ADR-0201 の検証方法）の入口。
 const (
 	baselineStopPolicy = "deny-baseline-stop"
+	maxPort            = 65535
 	// denyProbeSuffix は、確かめの要求が名指す、存在しないはずの名前の末尾。
 	denyProbeSuffix = "-deny-probe"
 	// orgBaselineFromAccountBaseline は、-usecase（usecases/account-baseline）から organization-baseline への道。
@@ -26,7 +29,8 @@ const (
 	accountControlsFile            = "internal/account-controls/main.tf"
 	// sharingSettingID は、SSM document の公開共有の service setting。
 	sharingSettingID = "/ssm/documents/console/public-sharing-permission"
-	adminEnv         = "admin"
+	// orgRootEnv は、organization-baseline を呼び、SCP に使うリージョンを渡す root（env/admin/identity）。
+	orgRootEnv = "admin/identity"
 )
 
 // pabConfig は、アカウントの S3 Public Access Block の4項目。
@@ -177,6 +181,8 @@ var baselineDenyPlan = denyPlan{
 	overlaps: []stagingUntested{
 		{"DenyRootUser", "root の主体だけに当たる。資格情報が break-glass の role のセッションであることを、打つ前に確かめる"},
 		{"DenyUnusedRegions", "要求のリージョンが組織の使うリージョンの外のときだけ当たる。リージョンが使うリージョンの内であることを、打つ前に確かめる"},
+		{"DenyOrganizationAccountAccessRole", "主体が OrganizationAccountAccessRole か立ち上げの読み取りの role のときだけ当たる。資格情報が break-glass の role のセッションであることを、打つ前に確かめる"},
+		{"DenyProdResources", "Condition の aws:ResourceOrgPaths が Prod の OU の路のときだけ当たる。要求は、ACTIVE の sandbox のアカウント（打つ前に確かめる）の資源か、resource を持たない Action だけを名指す"},
 	},
 }
 
@@ -203,8 +209,8 @@ func namedAbsent(command, list, key, what string) func(c *client, n denyNames) (
 		}
 
 		items, readable := objectList(resp[list])
-		if !readable {
-			return what + " の一覧を読めない", nil
+		if !readable || hasNextToken(resp) {
+			return what + " の一覧を読めないか、続きの頁が在る", nil
 		}
 
 		for _, it := range items {
@@ -227,6 +233,18 @@ func objectList(raw json.RawMessage) ([]map[string]any, bool) {
 	}
 
 	return *items, true
+}
+
+// hasNextToken は、応答が空でない続きの token（NextToken）を持つか。読めない token も続きが在るとして扱う。
+func hasNextToken(resp map[string]json.RawMessage) bool {
+	raw, ok := resp["NextToken"]
+	if !ok {
+		return false
+	}
+
+	var token *string
+
+	return json.Unmarshal(raw, &token) != nil || (token != nil && *token != "")
 }
 
 // pabSame は、アカウントの S3 Public Access Block が宣言の4項目とちょうど同じこと。
@@ -282,7 +300,8 @@ func sharingSame(c *client, n denyNames) (string, error) {
 		return "", err
 	}
 
-	if resp.Setting == nil || resp.Setting.Value != n.decl.sharing {
+	if resp.Setting == nil || (resp.Setting.ID != sharingSettingID && resp.Setting.ID != n.arn("ssm", "servicesetting"+sharingSettingID)) ||
+		resp.Setting.Value != n.decl.sharing {
 		return "SSM の " + sharingSettingID + " が宣言の値と違う", nil
 	}
 
@@ -292,14 +311,15 @@ func sharingSame(c *client, n denyNames) (string, error) {
 // aliasAbsent は、アカウントの alias に試す名前が無いこと。一覧の欄が無いか null の応答は、無いと確かめられないので在るとして扱う。
 func aliasAbsent(c *client, n denyNames) (string, error) {
 	var resp struct {
-		Aliases *[]string `json:"AccountAliases"`
+		Aliases   *[]string `json:"AccountAliases"`
+		Truncated bool      `json:"IsTruncated"`
 	}
 
 	if err := c.read(&resp, "iam", "list-account-aliases"); err != nil {
 		return "", err
 	}
 
-	if resp.Aliases == nil || slices.Contains(*resp.Aliases, n.probeName()) {
+	if resp.Aliases == nil || resp.Truncated || slices.Contains(*resp.Aliases, n.probeName()) {
 		return "account alias " + n.probeName() + " が在るか、一覧を読めない", nil
 	}
 
@@ -315,7 +335,7 @@ func sameObject(got map[string]json.RawMessage, want any) bool {
 }
 
 // readBaselineDenyDecl は、-usecase（usecases/account-baseline）の設定の値と、organization-baseline の SCP の文と break-glass の
-// role の名前と、組織の使うリージョン（env/admin の provider のリージョンと us-east-1。repository-wide/ADR-0209 決定8）を読む。
+// role の名前と、組織の使うリージョン（organization-baseline を呼ぶ env/admin/identity の provider のリージョンと us-east-1。repository-wide/ADR-0209 決定8）を読む。
 func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 	org, err := readStagingDecl(o.readFile, path.Join(o.usecase, orgBaselineFromAccountBaseline), o.project)
 	if err != nil {
@@ -346,7 +366,7 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 		return baselineDenyDecl{}, err
 	}
 
-	home, err := envProviderRegion(o, adminEnv)
+	home, err := envProviderRegion(o, orgRootEnv)
 	if err != nil {
 		return baselineDenyDecl{}, err
 	}
@@ -358,6 +378,27 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 
 	return d, nil
 }
+
+// onlyArguments は、block が allowed のほかの argument と、nested の block の型 blocks のほかの block を持たないこと。count・
+// for_each の違いや未知の argument で、宣言の値が実際に置かれる形が変わるのを、読み飛ばさない。
+func onlyArguments(b *hclsyntax.Block, allowed []string, blocks ...string) error {
+	for name := range b.Body.Attributes {
+		if !slices.Contains(allowed, name) {
+			return xerrors.Wrap(errDeclShape, b.Labels[0]+" が読まない argument "+name+" を持ちます")
+		}
+	}
+
+	for _, nested := range b.Body.Blocks {
+		if !slices.Contains(blocks, nested.Type) {
+			return xerrors.Wrap(errDeclShape, b.Labels[0]+" が読まない block "+nested.Type+" を持ちます")
+		}
+	}
+
+	return nil
+}
+
+// regionalArguments は、リージョンごとの設定の resource が、値のほかに持ってよい argument。
+var regionalArguments = []string{"for_each", "region"}
 
 func literalBool(attr *hclsyntax.Attribute, where string) (bool, error) {
 	v, err := literal(attr)
@@ -375,6 +416,10 @@ func literalBool(attr *hclsyntax.Attribute, where string) (bool, error) {
 func readPAB(body *hclsyntax.Body) (pabConfig, error) {
 	b, err := singleResource(body, "aws_s3_account_public_access_block")
 	if err != nil {
+		return pabConfig{}, err
+	}
+
+	if err := onlyArguments(b, []string{"block_public_acls", "ignore_public_acls", "block_public_policy", "restrict_public_buckets"}); err != nil {
 		return pabConfig{}, err
 	}
 
@@ -405,6 +450,10 @@ func readEMR(body *hclsyntax.Body) (emrConfig, error) {
 		return emrConfig{}, err
 	}
 
+	if err := onlyArguments(b, append([]string{"block_public_security_group_rules"}, regionalArguments...), "permitted_public_security_group_rule_range"); err != nil {
+		return emrConfig{}, err
+	}
+
 	attr, ok := b.Body.Attributes["block_public_security_group_rules"]
 	if !ok {
 		return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" の block_public_security_group_rules がありません")
@@ -417,10 +466,6 @@ func readEMR(body *hclsyntax.Body) (emrConfig, error) {
 	}
 
 	for _, r := range b.Body.Blocks {
-		if r.Type != "permitted_public_security_group_rule_range" {
-			return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" が読まない block "+r.Type+" を持ちます")
-		}
-
 		var pr portRange
 
 		for name, dst := range map[string]*int{"min_range": &pr.MinRange, "max_range": &pr.MaxRange} {
@@ -429,8 +474,16 @@ func readEMR(body *hclsyntax.Body) (emrConfig, error) {
 				return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" の "+name+" が整数の literal ではありません")
 			}
 
-			n, _ := v.AsBigFloat().Int64()
+			n, acc := v.AsBigFloat().Int64()
+			if acc != big.Exact || n < 0 || n > maxPort {
+				return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" の "+name+" が port の範囲（0〜65535）の外です")
+			}
+
 			*dst = int(n)
+		}
+
+		if len(r.Body.Attributes) != 2 || pr.MinRange > pr.MaxRange {
+			return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" の permitted_public_security_group_rule_range が min_range ≦ max_range の2つの argument ではありません")
 		}
 
 		e.PermittedPublicSecurityGroupRuleRanges = append(e.PermittedPublicSecurityGroupRuleRanges, pr)
@@ -446,6 +499,10 @@ func readSharing(body *hclsyntax.Body) (string, error) {
 	for _, b := range body.Blocks {
 		if b.Type != "resource" || len(b.Labels) != 2 || b.Labels[0] != "aws_ssm_service_setting" {
 			continue
+		}
+
+		if err := onlyArguments(b, append([]string{"setting_id", "setting_value"}, regionalArguments...)); err != nil {
+			return "", err
 		}
 
 		id, err := literalString(b.Body.Attributes["setting_id"])
@@ -540,8 +597,8 @@ func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) e
 	}
 
 	for _, u := range plan.overlaps {
-		if s, ok := d.org.statements[u.name]; !ok || !slices.Contains(d.org.mirrored, s.policy) || s.policy == baselineStopPolicy {
-			problems = append(problems, "重なりの文 "+u.name+" が、Sandbox に付くほかの SCP に無い")
+		if s, ok := d.org.statements[u.name]; !ok || s.policy == baselineStopPolicy {
+			problems = append(problems, "重なりの文 "+u.name+" が、deny-baseline-stop のほかの SCP に無い")
 		}
 
 		if strings.TrimSpace(u.reason) == "" {
@@ -561,7 +618,8 @@ func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) e
 func overlapProblems(d baselineDenyDecl, plan denyPlan, p denyProbe, n denyNames) []string {
 	var problems []string
 
-	for _, policy := range d.org.mirrored {
+	// 付け先を問わず、すべての SCP の文を見る。root・アカウント・PolicyStaging に付く SCP も sandbox に効きうる。
+	for _, policy := range slices.Sorted(maps.Keys(d.org.sids)) {
 		if policy == baselineStopPolicy {
 			continue
 		}

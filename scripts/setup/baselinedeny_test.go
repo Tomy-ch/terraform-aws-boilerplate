@@ -106,6 +106,11 @@ func denyPoliciesTF(t *testing.T) string {
 			statements = [{ Sid = "DenyBaselineStop", Action = ["config:StopConfigurationRecorder", "ec2:DisableEbsEncryptionByDefault"], Resource = "*", Condition = local.vault_exception }]
 		}`, denyBaselineStopTF)
 
+	s = replaceOnce(t, s, `		deny-root-user = {`, `		deny-bootstrap-role = {
+			statements = [{ Sid = "DenyOrganizationAccountAccessRole", Action = "*", Resource = "*" }]
+		}
+		deny-root-user = {`)
+
 	return replaceOnce(t, s, `statements = [{ Sid = "DenyEnableRegion", Action = "account:EnableRegion", Resource = "*" }]`,
 		`statements = [
 				{ Sid = "DenyEnableRegion", Action = "account:EnableRegion", Resource = "*" },
@@ -121,7 +126,7 @@ func denyFiles(t *testing.T, policies string) map[string]string {
 		path.Join(denyOrgDir, policiesFile):                policies,
 		path.Join(denyUsecase, regionalControlsFile):       denyRegionalTF,
 		path.Join(denyUsecase, accountControlsFile):        denyAccountTF,
-		path.Join("env", adminEnv, "providers.tf"):         denyAdminProvidersTF,
+		path.Join("env", orgRootEnv, "providers.tf"):       denyAdminProvidersTF,
 		path.Join(denyUsecase, "unused-so-paths-are-real"): "",
 	}
 }
@@ -322,7 +327,7 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"EMR の設定が宣言に無い欄を持つ":       {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":22}],"Classification":"x"}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
 			"EMR の port が宣言と違う":       {"emr get-block-public-access-configuration", `{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
 			"EMR の設定の欄が無い":            {"emr get-block-public-access-configuration", `{}`, "emr put-block-public-access-configuration", "宣言の値と違う"},
-			"SSM の公開共有が Enable":       {"ssm get-service-setting --setting-id " + sharingSettingID, `{"ServiceSetting":{"SettingValue":"Enable"}}`, "ssm update-service-setting", "宣言の値と違う"},
+			"SSM の公開共有が Enable":       {"ssm get-service-setting --setting-id " + sharingSettingID, `{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`, "ssm update-service-setting", "宣言の値と違う"},
 			"試す名前の account alias が在る": {"iam list-account-aliases", `{"AccountAliases":["` + denyProbeName + `"]}`, "iam delete-account-alias", "account alias " + denyProbeName},
 			"account alias の一覧の欄が無い":  {"iam list-account-aliases", `{}`, "iam delete-account-alias", "一覧を読めない"},
 		} {
@@ -491,7 +496,7 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 			},
 			"重なりの文が宣言に無い": {
 				replaceOnce(t, policies, `{ Sid = "DenyUnusedRegions", NotAction = ["config:*", "iam:*", "s3:PutAccountPublic*"], Resource = "*" },`, ""), nil,
-				"重なりの文 DenyUnusedRegions が、Sandbox に付くほかの SCP に無い",
+				"重なりの文 DenyUnusedRegions が、deny-baseline-stop のほかの SCP に無い",
 			},
 			"deny-baseline-stop が Sandbox に付かない": {
 				replaceOnce(t, policies, `deny-baseline-stop             = ["Security", "Workloads", "Sandbox"]`, `deny-baseline-stop             = ["Security", "Workloads"]`), nil,
@@ -553,15 +558,15 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 			file, src string
 			drop      bool
 		}{
-			"PAB の項目が literal でない":         {file: path.Join(denyUsecase, accountControlsFile), src: strings.Replace(denyAccountTF, "ignore_public_acls      = true", "ignore_public_acls      = var.x", 1)},
-			"PAB の項目が無い":                   {file: path.Join(denyUsecase, accountControlsFile), src: strings.Replace(denyAccountTF, "ignore_public_acls      = true\n", "", 1)},
-			"PAB が2つ在る":                    {file: path.Join(denyUsecase, accountControlsFile), src: denyAccountTF + strings.Replace(denyAccountTF, `"this"`, `"other"`, 1)},
-			"EMR の port が整数でない":            {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "min_range = 22", `min_range = "22"`, 1)},
-			"EMR が読まない block を持つ":          {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "block_public_security_group_rules = true\n", "block_public_security_group_rules = true\n\n\tother_range {\n\t\tmin_range = 1\n\t\tmax_range = 1\n\t}\n", 1)},
-			"公開共有の service setting が無い":    {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "public-sharing-permission", "other", 1)},
-			"公開共有の値が literal でない":          {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, `setting_value = "Disable"`, `setting_value = var.x`, 1)},
-			"env/admin の providers.tf が無い": {file: path.Join("env", adminEnv, "providers.tf"), drop: true},
-			"account-controls が無い":         {file: path.Join(denyUsecase, accountControlsFile), drop: true},
+			"PAB の項目が literal でない":                  {file: path.Join(denyUsecase, accountControlsFile), src: strings.Replace(denyAccountTF, "ignore_public_acls      = true", "ignore_public_acls      = var.x", 1)},
+			"PAB の項目が無い":                            {file: path.Join(denyUsecase, accountControlsFile), src: strings.Replace(denyAccountTF, "ignore_public_acls      = true\n", "", 1)},
+			"PAB が2つ在る":                             {file: path.Join(denyUsecase, accountControlsFile), src: denyAccountTF + strings.Replace(denyAccountTF, `"this"`, `"other"`, 1)},
+			"EMR の port が整数でない":                     {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "min_range = 22", `min_range = "22"`, 1)},
+			"EMR が読まない block を持つ":                   {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "block_public_security_group_rules = true\n", "block_public_security_group_rules = true\n\n\tother_range {\n\t\tmin_range = 1\n\t\tmax_range = 1\n\t}\n", 1)},
+			"公開共有の service setting が無い":             {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, "public-sharing-permission", "other", 1)},
+			"公開共有の値が literal でない":                   {file: path.Join(denyUsecase, regionalControlsFile), src: strings.Replace(denyRegionalTF, `setting_value = "Disable"`, `setting_value = var.x`, 1)},
+			"env/admin/identity の providers.tf が無い": {file: path.Join("env", orgRootEnv, "providers.tf"), drop: true},
+			"account-controls が無い":                  {file: path.Join(denyUsecase, accountControlsFile), drop: true},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -679,6 +684,7 @@ func Test_namedAbsent(t *testing.T) {
 		"名前の無い要素が在れば打たない": {`{"DeliveryChannels":[{"name":1}]}`, "名前の無い delivery channel"},
 		"一覧の欄が無ければ打たない":   {`{}`, "delivery channel の一覧を読めない"},
 		"一覧が null なら打たない": {`{"DeliveryChannels":null}`, "delivery channel の一覧を読めない"},
+		"続きの頁が在れば打たない":    {`{"DeliveryChannels":[],"NextToken":"t"}`, "続きの頁が在る"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -768,9 +774,13 @@ func Test_sharingSame(t *testing.T) {
 		resp string
 		same bool
 	}{
-		"Disable なら打つ":  {`{"ServiceSetting":{"SettingValue":"Disable"}}`, true},
-		"Enable なら打たない": {`{"ServiceSetting":{"SettingValue":"Enable"}}`, false},
-		"欄が無ければ打たない":    {`{}`, false},
+		"Disable なら打つ":        {`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Disable"}}`, true},
+		"ID が同じ設定の ARN でも打つ":  {`{"ServiceSetting":{"SettingId":"arn:aws:ssm:` + testRegion + `:` + stagingAccount + `:servicesetting` + sharingSettingID + `","SettingValue":"Disable"}}`, true},
+		"Enable なら打たない":       {`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`, false},
+		"ID が無ければ打たない":        {`{"ServiceSetting":{"SettingValue":"Disable"}}`, false},
+		"別の設定の ID なら打たない":     {`{"ServiceSetting":{"SettingId":"/ssm/automation/customer-script-log-destination","SettingValue":"Disable"}}`, false},
+		"別のアカウントの ARN なら打たない": {`{"ServiceSetting":{"SettingId":"arn:aws:ssm:` + testRegion + `:999999999999:servicesetting` + sharingSettingID + `","SettingValue":"Disable"}}`, false},
+		"欄が無ければ打たない":          {`{}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -794,6 +804,7 @@ func Test_aliasAbsent(t *testing.T) {
 		"試す名前が無ければ打つ":  {`{"AccountAliases":["tabp-sandbox-1"]}`, true},
 		"試す名前が在れば打たない": {`{"AccountAliases":["` + denyProbeName + `"]}`, false},
 		"欄が無ければ打たない":   {`{}`, false},
+		"続きの頁が在れば打たない": {`{"AccountAliases":[],"IsTruncated":true}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -863,6 +874,14 @@ func Test_readPAB(t *testing.T) {
 		assert.Equal(t, pabConfig{true, true, true, false}, p)
 	})
 
+	t.Run("count を持てば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readPAB(parseHCL(t, strings.Replace(denyAccountTF, "block_public_acls       = true", "count = 0\n\tblock_public_acls       = true", 1)))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "count")
+	})
+
 	t.Run("項目が欠ければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
@@ -890,6 +909,20 @@ func Test_readEMR(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
+	for name, src := range map[string]string{
+		"port が範囲の外":                   strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 65536", 1),
+		"min_range が max_range より大きい":  strings.Replace(denyRegionalTF, "min_range = 22", "min_range = 23", 1),
+		"範囲の block が読まない argument を持つ": strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 22\n\t\tx = 1", 1),
+		"読まない argument を持つ":            strings.Replace(denyRegionalTF, "block_public_security_group_rules = true", "block_public_security_group_rules = true\n\tcount = 0", 1),
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := readEMR(parseHCL(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
 	t.Run("範囲の値が整数でなければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
@@ -916,6 +949,13 @@ func Test_readSharing(t *testing.T) {
 		require.True(t, found)
 
 		_, err := readSharing(parseHCL(t, denyRegionalTF+strings.Replace(first, "document_public_sharing", "again", 1)))
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("読まない argument を持てば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readSharing(parseHCL(t, strings.Replace(denyRegionalTF, `setting_value = "Disable"`, "setting_value = \"Disable\"\n\tcount = 0", 1)))
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
@@ -959,7 +999,11 @@ func Test_overlapProblems(t *testing.T) {
 		plan := baselineDenyPlan
 		plan.overlaps = nil
 		got := overlapProblems(n.decl, plan, probe("iam:DeleteAccountAlias"), n)
-		assert.Equal(t, []string{"deny-root-user の文 DenyRootUser も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない"}, got)
+		assert.Equal(t, []string{
+			"data-perimeter-prod-resources の文 DenyProdResources も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない",
+			"deny-bootstrap-role の文 DenyOrganizationAccountAccessRole も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない",
+			"deny-root-user の文 DenyRootUser も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない",
+		}, got)
 	})
 }
 
@@ -1069,4 +1113,54 @@ func Test_objectList(t *testing.T) {
 			assert.Len(t, items, c.n)
 		})
 	}
+}
+
+func Test_hasNextToken(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		resp string
+		more bool
+	}{
+		"token が無い":    {`{}`, false},
+		"token が空":     {`{"NextToken":""}`, false},
+		"token が null": {`{"NextToken":null}`, false},
+		"token が在る":    {`{"NextToken":"t"}`, true},
+		"token が読めない形": {`{"NextToken":1}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var resp map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(c.resp), &resp))
+			assert.Equal(t, c.more, hasNextToken(resp))
+		})
+	}
+}
+
+func Test_onlyArguments(t *testing.T) {
+	t.Parallel()
+
+	b := parseHCL(t, "resource \"t\" \"x\" {\n\ta = 1\n\tn {}\n}\n").Blocks[0]
+
+	t.Run("許した argument と block だけなら通す", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, onlyArguments(b, []string{"a"}, "n"))
+	})
+
+	t.Run("許さない argument は名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := onlyArguments(b, nil, "n")
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "argument a")
+	})
+
+	t.Run("許さない block は名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := onlyArguments(b, []string{"a"})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "block n")
+	})
 }
