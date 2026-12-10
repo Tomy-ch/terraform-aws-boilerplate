@@ -36,10 +36,23 @@ func readOrgIdentity(c *client) (orgIdentity, error) {
 	return orgIdentity{id: org.Organization.ID, management: org.Organization.MasterAccountID}, nil
 }
 
-// readAccountIDs は、env からアカウントの ID への対応表。管理アカウント management が RAM で組織へ共有する、メンバー
-// アカウントの ID の parameter（organization-baseline の internal/account-ids）を完全な ARN で読み、managementEnv に
-// management を足す（env の root の local.account_ids と同じ解き方）。ID が12桁でない値が1つでも在れば errAWSResponse。
+// readAccountIDs は、env からアカウントの ID への対応表。readAccountIDsParameter の対応表の managementEnv に management
+// を上書きで足す（env の root の local.account_ids と同じ解き方）。
 func readAccountIDs(c *client, partition, project, management string) (map[string]string, error) {
+	ids, err := readAccountIDsParameter(c, partition, project, management)
+	if err != nil {
+		return nil, err
+	}
+
+	ids[managementEnv] = management
+
+	return ids, nil
+}
+
+// readAccountIDsParameter は、管理アカウント management が RAM で組織へ共有する、メンバーアカウントの ID の parameter
+// （organization-baseline の internal/account-ids）を完全な ARN で読んだ対応表。何も足さない。ID が12桁でない値か空の env
+// が1つでも在れば errAWSResponse。
+func readAccountIDsParameter(c *client, partition, project, management string) (map[string]string, error) {
 	name := "arn:" + partition + ":ssm:" + c.region + ":" + management + ":parameter/" + project + accountIDsParameter
 
 	var param struct {
@@ -62,8 +75,6 @@ func readAccountIDs(c *client, partition, project, management string) (map[strin
 			return nil, xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に、12桁でない ID か空の env が在ります")
 		}
 	}
-
-	ids[managementEnv] = management
 
 	return ids, nil
 }

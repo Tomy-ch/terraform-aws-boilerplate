@@ -137,3 +137,51 @@ func Test_readAccountIDs(t *testing.T) {
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 }
+
+func Test_readAccountIDsParameter(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, responses map[string]awsResult) (map[string]string, error) {
+		t.Helper()
+
+		return readAccountIDsParameter(testClient(newFakeAWS(t, responses)), "aws", testProject, auditAdmin)
+	}
+
+	t.Run("共有の parameter の対応表を、admin を足さずにそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := run(t, map[string]awsResult{accountIDsParam: accountIDsOf(t, `{"log-archive":"`+auditLA+`"}`)})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"log-archive": auditLA}, got)
+	})
+
+	t.Run("parameter が admin を持てば、上書きせずにその値のまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := run(t, map[string]awsResult{accountIDsParam: accountIDsOf(t, `{"admin":"`+auditLA+`"}`)})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"admin": auditLA}, got)
+	})
+
+	t.Run("読み取りが拒まれれば errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := run(t, map[string]awsResult{accountIDsParam: fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")})
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	for name, value := range map[string]string{
+		"値が JSON でない": `not json`,
+		"値が null":     `null`,
+		"ID が12桁でない":  `{"log-archive":"2222"}`,
+		"env が空":      `{"":"` + auditLA + `"}`,
+	} {
+		t.Run(name+"なら errAWSResponse で、値を文に載せない", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := run(t, map[string]awsResult{accountIDsParam: accountIDsOf(t, value)})
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.NotContains(t, err.Error(), auditLA)
+		})
+	}
+}
