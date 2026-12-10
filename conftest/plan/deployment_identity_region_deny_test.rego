@@ -241,9 +241,20 @@ test_violation_used_services_malformed if {
 	}
 }
 
-# 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。
+# 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。ecr は registry のスキャンの
+# 設定（ENHANCED は Inspector のスキャン）で、Config と同じ Deny に入る。
 test_declared_used_region_services if {
-	data.policy_plan.deployment_identity.used_region_services == ["config", "guardduty", "inspector2", "securityhub"]
+	data.policy_plan.deployment_identity.used_region_services == ["config", "ecr", "guardduty", "inspector2", "securityhub"]
+}
+
+# Config と registry のスキャンの設定の Action を1つの Deny にまとめても、使うリージョンに限る service どうしなので混ぜたことにならない。
+test_pass_config_and_registry_scanning_in_one_used_region_deny if {
+	d := json.patch(di, [{"op": "replace", "path": "/used_region_services", "value": ["config", "ecr", "guardduty", "inspector2", "securityhub"]}])
+	w := world(
+		[region_deny(["config:DescribeConfigurationRecorders", "ecr:GetRegistryScanningConfiguration"], regions)],
+		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "ecr:GetRegistryScanningConfiguration", "ecr:PutRegistryScanningConfiguration"], regions)],
+	)
+	count(messages_for(w, d, regions)) == 0
 }
 
 # --- customer managed policy の Deny（repository-wide/ADR-0209 決定4）---
