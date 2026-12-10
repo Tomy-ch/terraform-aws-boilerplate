@@ -65,7 +65,7 @@ role の ARN を root をまたいで受ける口が増え、その role を奪�
 
 人の調査で object を読む経路は、Bucket Policy には無い。読み手は鍵の Key Policy に名指されるまで復号できない。
 
-GuardDuty の Deny は証跡の鍵の ARN を持つので、`writers.guardduty` は鍵を作る apply より後で渡す。鍵と同じ plan では GuardDuty の受けの Bucket の Bucket Policy が plan で決まらず、`PLAN-AUDIT-03` が落ちる。
+GuardDuty の Deny は証跡の鍵の ARN を持つので、`writers.guardduty` は鍵を作る apply より後で渡す。鍵と同じ plan では GuardDuty の受けの Bucket の Bucket Policy が plan で決まらず、`PLAN-AUDIT-07` が落ちる。
 
 ## 見直し条件
 
