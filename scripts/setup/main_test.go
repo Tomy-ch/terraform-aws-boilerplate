@@ -434,7 +434,7 @@ func Test_entries(t *testing.T) {
 	readsCaller := map[string]bool{
 		"inspector-preflight-check": true, "inspector-member-status": true,
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "account-baseline-deny-probe": true,
-		"sectool-aggregator-check": true,
+		"sectool-aggregator-check": true, "member-accounts-check": true,
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {

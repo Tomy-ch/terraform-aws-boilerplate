@@ -210,13 +210,13 @@ resource を持つアカウントの組織の path で別の OU の resource を
 2. `make setup-organization-baseline-account-quota-check PROFILE=<管理アカウントの profile>` で、AWS Organizations のアカウント数の上限が、在るアカウントと作るアカウントの計以上であることを確かめる
 3. `make setup-organization-baseline-member-emails PROFILE=<管理アカウントの profile>` で、メールの parameter を置く。env の一覧は対応表から取り、env ごとにメールを入力させ、形・env の間の重複・組織のほかのアカウントとの重複を確かめてから、project の名前の入力を受けて置く。その後に `make setup-organization-baseline-member-emails-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く
 4. 変更を昇格した後、次を確かめて Pull Request に書く
-   1. `make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile>` で、作ったアカウントが対応表の OU の直下に `ACTIVE` で在る
+   1. `make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile>` で、作ったアカウントが対応表の OU の直下に `ACTIVE` で在り、組織へ共有するアカウントの ID の parameter の env ごとの ID がそのアカウントを指す。parameter が対応表に無い env を持つか、読めなければ `❌` になる。ID は `IDS=1` のときだけ出す
    2. 3.5 の「メンバーアカウントを作る変更が昇格した後」の2つ（stack instance が `CURRENT`、break-glass の role への切り替え）
    3. 次の CI の plan が変更を示さない
 
 作成の途中で apply が落ち、アカウントは在るが state に無いとき（plan がそのアカウントを作ろうとし、apply がメールの重複で落ちる）は、作り直さずに取り込む。
 
-1. `make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で、そのアカウントの ID を確かめる（この出力はアカウントの ID を伏せないので、Pull Request に貼らない）
+1. `make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で、そのアカウントの ID を確かめる（この出力はアカウントの ID を伏せないので、Pull Request に貼らない）。そのアカウントは state に無く、parameter にも無いので、parameter の行は取り込みが昇格するまで `❌` になる。ID の行を使う
 2. `env/admin/identity` に `import` block（`to = module.organization_baseline.module.organization.aws_organizations_account.this["<env>"]`、`id = "<アカウントの ID>"`）を足す Pull Request を作り、CI の plan が import 1 と変更なしを示すことを確かめて昇格する
 3. 取り込んだ後、`import` block を消す Pull Request を作る
 
