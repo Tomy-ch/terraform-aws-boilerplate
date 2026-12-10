@@ -125,7 +125,9 @@ func newFake(t *testing.T, override map[string]awsResult) *fakeAWS {
 }
 
 func accountDeps(f *fakeAWS) deps {
-	return deps{aws: f.fn, getenv: func(k string) string {
+	list, read := fakeTree(tree(cleanMain, cleanProviders))
+
+	return deps{aws: f.fn, listDir: list, readFile: read, getenv: func(k string) string {
 		if k == "AWS_PROFILE" {
 			return "tabp-bootstrap"
 		}
@@ -134,7 +136,7 @@ func accountDeps(f *fakeAWS) deps {
 	}}
 }
 
-var accountOpts = accountOptions{project: testProject, region: testRegion}
+var accountOpts = accountOptions{project: testProject, region: testRegion, tfBase: "."}
 
 func runAccount(t *testing.T, f *fakeAWS) ([]string, error) {
 	t.Helper()
@@ -246,7 +248,16 @@ func Test_parseAccountArgs(t *testing.T) {
 		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r"})
 
 		require.NoError(t, err)
-		assert.Equal(t, accountOptions{project: "p", region: "r"}, o)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "."}, o, "-tf-base を省けば .")
+	})
+
+	t.Run("-tf-base を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r", "-tf-base", "x/y"})
+
+		require.NoError(t, err)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "x/y"}, o)
 	})
 
 	for name, args := range map[string][]string{
@@ -254,6 +265,7 @@ func Test_parseAccountArgs(t *testing.T) {
 		"project が無い": {"-region", "r"},
 		"region が無い":  {"-project", "p"},
 		"region が空":   {"-project", "p", "-region", ""},
+		"tf-base が空":  {"-project", "p", "-region", "r", "-tf-base", ""},
 		"余分な位置引数":     {"-project", "p", "-region", "r", "x"},
 		"知らないフラグ":     {"-project", "p", "-region", "r", "-x"},
 	} {
@@ -868,7 +880,7 @@ func Test_hasTag(t *testing.T) {
 func Test_checkAccount(t *testing.T) {
 	t.Parallel()
 
-	t.Run("すべて ok なら、見出し・15行・結果の行を出し、エラーを返さない", func(t *testing.T) {
+	t.Run("すべて ok なら、見出し・aws の15行と木の1行・結果の行を出し、エラーを返さない", func(t *testing.T) {
 		t.Parallel()
 
 		lines, err := runAccount(t, newFake(t, nil))
@@ -880,8 +892,42 @@ func Test_checkAccount(t *testing.T) {
 			want = append(want, "ok  "+d)
 		}
 
-		want = append(want, "# 結果: 15 件のうち NG 0 件")
+		want = append(want, "ok  "+treeCheckDesc, "# 結果: 16 件のうち NG 0 件")
 		assert.Equal(t, want, lines)
+	})
+
+	t.Run("-tf-base の木を読む（既定の . の木が ok でも、渡した根の木の NG を出す）", func(t *testing.T) {
+		t.Parallel()
+
+		d := accountDeps(newFake(t, nil))
+		d.listDir, d.readFile = fakeTree(map[string]string{
+			identityDir + "/main.tf":                cleanMain,
+			"base/" + identityDir + "/main.tf":      cleanMain,
+			"base/" + identityDir + "/providers.tf": memberProvider,
+		})
+
+		var stdout bytes.Buffer
+
+		code := execute([]string{"account", "-project", testProject, "-region", testRegion, "-tf-base", "base"}, &stdout, d)
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stdout.String(), "NG  "+treeCheckDesc+"（base/env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する）\n")
+	})
+
+	t.Run("木が立ち上げの中のアカウントを持てば、aws の確認がすべて ok でも NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		d := accountDeps(newFake(t, nil))
+		d.listDir, d.readFile = fakeTree(tree(cleanMain, memberProvider))
+
+		var out bytes.Buffer
+
+		err := checkAccount(accountOpts, &out, d)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+
+		require.ErrorIs(t, err, errMismatch)
+		assert.Equal(t, "NG  "+treeCheckDesc+"（env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する）", lines[len(lines)-2])
+		assert.Equal(t, "# 結果: 16 件のうち NG 1 件", lines[len(lines)-1])
 	})
 
 	t.Run("NG があれば差分のエラーを返し、理由は括弧で添える", func(t *testing.T) {
@@ -895,7 +941,7 @@ func Test_checkAccount(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Equal(t, "NG  1-0 アカウントが Paid plan", lines[1])
 		assert.Equal(t, "NG  2-1 連絡先に氏名・住所・電話番号が在る（呼び出しが失敗: An error occurred (AccessDenied)）", lines[8])
-		assert.Equal(t, "# 結果: 15 件のうち NG 2 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: 16 件のうち NG 2 件", lines[len(lines)-1])
 	})
 
 	t.Run("path 付きの user は最後の要素を名前にする", func(t *testing.T) {
