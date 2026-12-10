@@ -474,6 +474,8 @@ Inspector の有効化の policy（`inspector-scans`）は、サービスの有�
 
 GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の policy と同じく、サービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox の実効の policy と detector の状態を読み取りで確かめてから、残りの付け先へ広げる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定4・14、[security-tooling/ADR-0402](../../usecases/security-tooling/docs/adr/0402-guardduty-enablement-by-organization-policy.md)）。どの入口も読み取りだけで、AWS の状態を変えない。型を組織で有効にした時点で、委任管理者のリージョンごとの自動の有効化の設定は当たらなくなる（policy を付ける前でも）。
 
+下の 1 と 2 は、既存の組織に付ける変更で行う。新しい組織を一から立てるときは、組織・メンバー・委任管理者の指定・付けが bootstrap の段4 の同じ apply で作られるので、1 を挟めない。3.12 で sandbox の `<project>-read-only` の permission set の profile が使えるようになってから、3 から行う。4 の待つ上限は、その profile が使えるようになった時から数え、5 に書くのは 3 の出力と、初めて `✅` になった時刻だけである。
+
 1. 付ける変更を昇格する前に、基準を観測する。付ける前は、どちらも `❌` の行が出る（型が無効、detector が無い）。出力を、付ける変更の Pull Request に貼る
 
    ```sh
@@ -485,7 +487,7 @@ GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の 
 3. 付けた後に、1 の2つを打ち直す。`❌` なら時間を置いて打ち直す
    - `guardduty-check` は、資格情報が組織の管理アカウントでなければ、何も判定せずに止まる。宣言（`policies.tf` の `guardduty_features`・`guardduty_runtime_agents`・`final_targets` と、委任管理者の指定のリージョンの集合）を literal として読めなければ、AWS を1つも呼ばずに止まる
    - `guardduty-check` の `✅` の条件: Root で `GUARDDUTY_POLICY` が ENABLED、policy の付け先が宣言（最終の付け先に Sandbox を含むときは PolicyStaging を足す）と一致、policy が覆うアカウントが宣言のメンバーと一致、範囲のアカウントの実効の policy が、使うリージョンのブロックだけを持ち、どのブロックも宣言の保護プランと agent の管理をすべて `enabled` で持つ、範囲の外のアカウントと管理アカウントに実効の GuardDuty の policy が無い
-   - `guardduty-member-check` は、資格情報が `MEMBER_ENV` の ACTIVE のアカウントでなければ、何も読まずに止まる。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる）
+   - `guardduty-member-check` は、資格情報のアカウントの ID が、組織へ共有したアカウントの ID の parameter の `MEMBER_ENV` の ID と違うか、アカウントが ACTIVE でなければ、GuardDuty を読まずに止まる。`guardduty-check` も、アカウントを名前でなく同じ parameter の ID で env に対応づける。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる）
    - `guardduty-member-check` の `✅` の条件: 使うリージョンのそれぞれで detector がちょうど1つ在って ENABLED、基礎の検知（`CLOUD_TRAIL`・`DNS_LOGS`・`FLOW_LOGS`）と宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED、`AWSServiceRoleForAmazonGuardDuty` が在る。policy の保護プランの key と、detector が返す feature の名前の対応は、AWS の文書に書かれていない。入口は名前の対応表を持ち、外れていれば、その保護プランの行が `❌` になり、読んだ名前が出る。そのときは対応表を直す変更を足す
    - 判定せずに出すもの: feature ごとの `ManagedBy` と、宣言に無い feature（`AI_ANALYST` など）
 4. 待つ上限は、付ける変更の apply の終わりから **24 時間**とする（3.16 の 5 と同じ考え。GuardDuty でこの組織が測った値は無い）。上限を過ぎても `✅` にならなければ、付け先を広げる変更を保留し、sandbox の CloudTrail で GuardDuty と IAM の service-linked role の操作を読む。付けは外さない。外しても GuardDuty は有効のまま残る（GuardDuty User Guide）
