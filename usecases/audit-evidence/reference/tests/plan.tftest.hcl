@@ -53,6 +53,19 @@ override_resource {
   values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication" }
 }
 
+override_resource {
+  target = module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+  }
+}
+
+override_resource {
+  target = module.audit_evidence.module.guardduty_landing[0].aws_iam_role.replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication" }
+}
+
 run "reference_values" {
   command = apply
 
@@ -74,5 +87,10 @@ run "reference_values" {
   assert {
     condition     = module.audit_evidence.access_log_group_arn == "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-log-archive-audit-access-log"
     error_message = "reference の access_log_group_arn がアクセスログの Log Group を指していません。"
+  }
+
+  assert {
+    condition     = module.audit_evidence.guardduty_bucket_name == "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    error_message = "reference の値から GuardDuty の受けの Bucket の名前が組まれていません。"
   }
 }

@@ -57,6 +57,24 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.guardduty_landing[0].aws_iam_role.replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication" }
+}
+
+override_resource {
+  target = module.guardduty_landing[0].aws_iam_role.batch_replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-batch-replication" }
+}
+
+override_resource {
+  target = module.guardduty_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+  }
+}
+
 variables {
   project        = "tabp"
   env            = "log-archive"
@@ -128,6 +146,50 @@ run "outputs_without_config" {
   assert {
     condition     = output.config_bucket_name == null && output.config_batch_replication_role_arn == null && length(module.config_landing) == 0
     error_message = "Config の配信元が無いのに、受けの Bucket か Batch Replication の role を置いています。"
+  }
+}
+
+run "outputs_with_guardduty" {
+  command = apply
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.guardduty_bucket_name == "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    error_message = "guardduty_bucket_name が GuardDuty の受けの Bucket の完全な名前を返していません。"
+  }
+
+  assert {
+    condition     = output.guardduty_batch_replication_role_arn == "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-batch-replication"
+    error_message = "guardduty_batch_replication_role_arn が GuardDuty の受けの Bucket の Batch Replication の role の ARN を返していません。"
+  }
+
+  assert {
+    condition     = output.config_bucket_name == null && length(module.config_landing) == 0
+    error_message = "GuardDuty だけを渡したのに、Config の受けの Bucket を置いています。"
+  }
+}
+
+run "outputs_without_guardduty" {
+  command = plan
+
+  assert {
+    condition     = output.guardduty_bucket_name == null && output.guardduty_batch_replication_role_arn == null && length(module.guardduty_landing) == 0
+    error_message = "writers.guardduty が無いのに、GuardDuty の受けの Bucket か Batch Replication の role を置いています。"
   }
 }
 

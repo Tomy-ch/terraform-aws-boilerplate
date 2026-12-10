@@ -2332,6 +2332,7 @@
       "aws_route_table": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_s3_account_public_access_block": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_s3_bucket": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_s3_object": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_scheduler_schedule": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_scheduler_schedule_group": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_secretsmanager_secret": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",

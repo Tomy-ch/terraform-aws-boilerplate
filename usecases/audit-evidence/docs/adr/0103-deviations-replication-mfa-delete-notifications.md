@@ -17,9 +17,9 @@
 
 ## Decision
 
-1. 保管庫からのリージョン間の複製を持たない。Checkov の CKV_AWS_144 を `internal/archive-bucket/main.tf` に限って抑止する。Config の受けの Bucket から保管庫への同じリージョンの複製（audit-evidence/ADR-0106）は、DR ではなく Config の配信の経路であり、この決定の対象でない。
+1. 保管庫からのリージョン間の複製を持たない。Checkov の CKV_AWS_144 を `internal/archive-bucket/main.tf` に限って抑止する。受けの Bucket（Config と GuardDuty）から保管庫への同じリージョンの複製（audit-evidence/ADR-0106）は、DR ではなく書き手の配信の経路であり、この決定の対象でない。
 2. MFA delete を持たない。版の削除は Bucket Policy の Deny（audit-evidence/ADR-0102）と Object Lock の COMPLIANCE（audit-evidence/ADR-0101）が防ぐ。
-3. 保管庫と Config の受けの Bucket に event notification を持たない。配信の途絶は request metrics の alarm（audit-evidence/ADR-0301）が、複製の失敗は複製の metrics の alarm（audit-evidence/ADR-0106 決定7）が、改変は Bucket Policy の Deny と組織の SCP が拒む。Checkov の CKV2_AWS_62 を `internal/archive-bucket/main.tf` と `internal/config-landing/main.tf` に限って抑止する。
+3. 保管庫と受けの Bucket（Config と GuardDuty）に event notification を持たない。配信の途絶は request metrics の alarm（audit-evidence/ADR-0301）が、複製の失敗は複製の metrics の alarm（audit-evidence/ADR-0106 決定7）が、改変は Bucket Policy の Deny と組織の SCP が拒む。Checkov の CKV2_AWS_62 を `internal/archive-bucket/main.tf` と `internal/landing/main.tf` に限って抑止する。
 4. 3つを公式推奨からの逸脱として記録する（repository-wide/ADR-0207 (default-value-policy) 決定11）。抑止は repository-wide/ADR-0501 (development-tooling-composition) 決定13 に従う。
 
 ## 検討した代替案
@@ -54,7 +54,7 @@ Terraform の経路に乗らず、lifecycle と併用できない。
 
 ## 保証範囲
 
-- 保証すること: 決定1 の抑止が `internal/archive-bucket/main.tf` にだけ、決定3 の抑止が `internal/archive-bucket/main.tf` と `internal/config-landing/main.tf` にだけ在ること
+- 保証すること: 決定1 の抑止が `internal/archive-bucket/main.tf` にだけ、決定3 の抑止が `internal/archive-bucket/main.tf` と `internal/landing/main.tf` にだけ在ること
 - 保証しないこと: リージョン障害の後に証跡を読めること
 
 ## 検証方法

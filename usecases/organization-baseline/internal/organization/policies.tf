@@ -465,6 +465,7 @@ locals {
           Condition = { ArnNotLike = { "aws:PrincipalArn" = [
             local.vault_exception.ArnNotLike["aws:PrincipalArn"],
             "arn:aws:iam::*:role/${local.vault_prefix}-cfg-batch-replication",
+            "arn:aws:iam::*:role/${local.vault_prefix}-gd-batch-replication",
           ] } }
         },
         {
@@ -489,7 +490,7 @@ locals {
           Sid       = "DenyVaultReplicationRolePass"
           Effect    = "Deny"
           Action    = "iam:PassRole"
-          Resource  = "arn:aws:iam::*:role/${local.vault_prefix}-cfg-replication"
+          Resource  = [for k in ["cfg", "gd"] : "arn:aws:iam::*:role/${local.vault_prefix}-${k}-replication"]
           Condition = local.vault_exception
         },
       ]
