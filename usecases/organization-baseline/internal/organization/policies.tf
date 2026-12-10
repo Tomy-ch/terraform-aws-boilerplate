@@ -332,6 +332,7 @@ locals {
           "ec2:DisableEbsEncryptionByDefault",
           "ec2:ModifyVpcBlockPublicAccessExclusion",
           "ec2:ModifyVpcBlockPublicAccessOptions",
+          "ecr:PutRegistryScanningConfiguration",
           "elasticmapreduce:PutBlockPublicAccessConfiguration",
           "iam:CreateAccountAlias",
           "iam:DeleteAccountAlias",
