@@ -201,6 +201,11 @@ func readAuditDecl(o options) (auditDecl, error) {
 		return auditDecl{}, err
 	}
 
+	// 書き手は、module の writers が引く local から読む。
+	if !isWritersLocal(attrs["writers"]) {
+		return auditDecl{}, xerrors.Wrap(errDeclShape, "module "+auditModule+" の writers が local.audit_evidence_writers ではありません")
+	}
+
 	if d.guardduty, err = readGuardDutyWriter(body); err != nil {
 		return auditDecl{}, err
 	}
@@ -230,7 +235,10 @@ func readGuardDutyWriter(body *hclsyntax.Body) (*auditGuardDutyDecl, error) {
 	var values []hclsyntax.Expression
 
 	for _, item := range writers.Items {
-		if objectKey(item.KeyExpr) == "guardduty" {
+		switch objectKey(item.KeyExpr) {
+		case "":
+			return nil, xerrors.Wrap(errDeclShape, "audit_evidence_writers のキーが字面ではありません")
+		case "guardduty":
 			values = append(values, item.ValueExpr)
 		}
 	}
@@ -290,6 +298,22 @@ func readGuardDutyWriter(body *hclsyntax.Body) (*auditGuardDutyDecl, error) {
 	slices.Sort(g.regions)
 
 	return g, nil
+}
+
+// isWritersLocal は、attribute の式が local.audit_evidence_writers そのものであること。
+func isWritersLocal(a *hclsyntax.Attribute) bool {
+	if a == nil {
+		return false
+	}
+
+	t, diags := hcl.AbsTraversalForExpr(a.Expr)
+	if diags.HasErrors() || len(t) != 2 || t.RootName() != "local" {
+		return false
+	}
+
+	attr, ok := t[1].(hcl.TraverseAttr)
+
+	return ok && attr.Name == "audit_evidence_writers"
 }
 
 // accountIDsEnv は、local.account_ids["<env>"] の形の式の env。
@@ -613,7 +637,7 @@ func checkAuditBucketPolicy(c *client, r *report, bucket, label string, want map
 	}
 
 	if err := c.read(&resp, "s3api", "get-bucket-policy", "--bucket", bucket); err != nil {
-		return err
+		return quietAWS("s3api get-bucket-policy", err)
 	}
 
 	var doc struct {
@@ -791,10 +815,15 @@ func checkLandingObjectLock(c *client, r *report, v auditVault) error {
 
 	found, err := c.readOptional("ObjectLockConfigurationNotFoundError", &resp, "s3api", "get-object-lock-configuration", "--bucket", v.landing)
 	if err != nil {
-		return err
+		return quietAWS("s3api get-object-lock-configuration", err)
 	}
 
-	r.check(!found || resp.Config == nil || resp.Config.Enabled != "Enabled", v.rowPrefix+"受けの Bucket の Object Lock が有効でない")
+	// 構成が無いことは、ObjectLockConfigurationNotFoundError でだけ知る。構成の在る応答の ObjectLockEnabled は Enabled だけ。
+	if found && (resp.Config == nil || resp.Config.Enabled != "Enabled") {
+		return xerrors.Wrap(errAWSResponse, "s3api get-object-lock-configuration: ObjectLockEnabled を読めません")
+	}
+
+	r.check(!found, v.rowPrefix+"受けの Bucket の Object Lock が有効でない")
 
 	return nil
 }
@@ -837,7 +866,7 @@ func replicatesToVault(rules []replicationRule, v auditVault) bool {
 func checkLandingReplication(c *client, r *report, v auditVault) error {
 	rules, err := readLandingReplication(c, v)
 	if err != nil {
-		return err
+		return quietAWS("s3api get-bucket-replication", err)
 	}
 
 	one := len(rules) == 1 && rules[0].ID == v.landingRule
@@ -1231,7 +1260,7 @@ func checkReplicationRetry(o options, c *client, w io.Writer, lw landingWriter) 
 	fmt.Fprintf(w, "  最新の job %s（作成 %s）: task 全 %d・成功 %d・失敗 %d\n", j.JobID, latestAt.UTC().Format(time.RFC3339), *j.Progress.Total, *j.Progress.Succeeded, *j.Progress.Failed)
 	r.check(j.Status == "Complete", "最新の job の状態が Complete（"+j.Status+"）")
 	r.check(*j.Progress.Failed == 0, fmt.Sprintf("最新の job の失敗した task が無い（%d 件）", *j.Progress.Failed))
-	r.check(*j.Progress.Total > 0, fmt.Sprintf("最新の job が運んだ版が在る（task 全 %d 件。0 件なら FAILED の版が無いときに作った job）", *j.Progress.Total))
+	r.check(*j.Progress.Total > 0, fmt.Sprintf("最新の job の task が1件以上在る（task 全 %d 件）", *j.Progress.Total))
 
 	return r.result()
 }

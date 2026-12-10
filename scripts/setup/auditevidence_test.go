@@ -62,7 +62,7 @@ const (
 )
 
 func auditModuleTF(attrs ...string) string {
-	return "module \"audit_evidence\" {\nsource = \"../../usecases/audit-evidence\"\n" + strings.Join(attrs, "\n") + "\n}\n" + auditLocalsTF
+	return "module \"audit_evidence\" {\nsource = \"../../usecases/audit-evidence\"\nwriters = local.audit_evidence_writers\n" + strings.Join(attrs, "\n") + "\n}\n" + auditLocalsTF
 }
 
 const auditLocalsTF = "locals {\nconfig_source_envs = [\"admin\"]\naudit_evidence_writers = {}\n}\n"
@@ -268,7 +268,7 @@ func runVault(t *testing.T, responses map[string]awsResult) (string, error) {
 // GuardDuty の書き手を渡す root と、GuardDuty の受けの Bucket の応答。委任管理者（security）は 333333333333。
 const (
 	auditSecurity = "333333333333"
-	auditGDRootTF = "module \"audit_evidence\" {\nsource = \"../../usecases/audit-evidence\"\nproject = \"tabp\"\nretention_days = 365\n}\n" +
+	auditGDRootTF = "module \"audit_evidence\" {\nsource = \"../../usecases/audit-evidence\"\nproject = \"tabp\"\nretention_days = 365\nwriters = local.audit_evidence_writers\n}\n" +
 		"locals {\nconfig_source_envs = [\"admin\"]\naudit_evidence_writers = {\nguardduty = {\naccount_id = local.account_ids[\"security\"]\n" +
 		"detectors = {\n\"us-east-1\" = \"bbbb\"\n\"ap-northeast-1\" = \"aaaa\"\n}\n}\n}\n}\n"
 	// auditGDLandingPolicyTF は、受けの Bucket の policy.tf と同じ形で、GuardDuty の文の locals も持つ。
@@ -404,6 +404,28 @@ func Test_checkAuditVault_guardduty(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 	})
 
+	t.Run("module の writers が書き手の local を引かなければ、aws を起動せずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		o := testOptions()
+		o.usecase = testUsecase
+		o.readFile = readFiles(auditFilesWith(strings.Replace(auditGDRootTF, "writers = local.audit_evidence_writers", "writers = merge(local.audit_evidence_writers, {})", 1), auditPolicyTF, auditGDLandingPolicyTF))
+		f := newFakeAWS(t, gdVaultResponses(t))
+		err := checkAuditVault(o, testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.calls)
+	})
+
+	for key, op := range map[string]string{gdRetry(getLandingPolicy): "GetBucketPolicy", gdRetry(getReplication): "GetBucketReplication"} {
+		t.Run(op+" の失敗の文は Bucket の名前を載せない", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := runGDVault(t, with(gdVaultResponses(t), key, fail(t, "An error occurred (AccessDenied) when calling the "+op+" operation: denied on "+gdRetry(auditLanding))))
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.NotContains(t, err.Error(), gdRetry(auditLanding))
+		})
+	}
+
 	t.Run("対応表に委任管理者の env が無ければ errPrecondition で、folder を読まない", func(t *testing.T) {
 		t.Parallel()
 
@@ -459,6 +481,7 @@ func Test_readGuardDutyWriter(t *testing.T) {
 		"detectors が object でない":   `{ guardduty = { account_id = local.account_ids["security"], detectors = local.d } }`,
 		"detectors のキーがリージョンでない":   `{ guardduty = { account_id = local.account_ids["security"], detectors = { "x" = "b" } } }`,
 		"detectors のキーが字面でない":      `{ guardduty = { account_id = local.account_ids["security"], detectors = { (local.r) = "b" } } }`,
+		"書き手のキーが字面でない":             `{ (local.k) = {} }`,
 		"detectors のキーが重なる":        `{ guardduty = { account_id = local.account_ids["security"], detectors = { "us-east-1" = "a", "us-east-1" = "b" } } }`,
 	}
 
@@ -477,6 +500,39 @@ func Test_readGuardDutyWriter(t *testing.T) {
 		f, _ := hclsyntax.ParseConfig([]byte("locals {\nx = 1\n}\n"), "main.tf", hcl.InitialPos)
 		_, err := readGuardDutyWriter(f.Body.(*hclsyntax.Body)) //nolint:forcetypeassert // ParseConfig の Body は常に *hclsyntax.Body
 		require.ErrorIs(t, err, errDeclShape)
+	})
+}
+
+func Test_isWritersLocal(t *testing.T) {
+	t.Parallel()
+
+	attr := func(t *testing.T, src string) *hclsyntax.Attribute {
+		t.Helper()
+
+		f, diags := hclsyntax.ParseConfig([]byte("x = "+src+"\n"), "x.tf", hcl.InitialPos)
+		require.False(t, diags.HasErrors())
+
+		return f.Body.(*hclsyntax.Body).Attributes["x"] //nolint:forcetypeassert // ParseConfig の Body は常に *hclsyntax.Body
+	}
+
+	t.Run("local.audit_evidence_writers そのものなら真", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, isWritersLocal(attr(t, "local.audit_evidence_writers")))
+	})
+
+	for _, src := range []string{"local.other", "local.audit_evidence_writers.guardduty", "var.audit_evidence_writers", "{}", `merge(local.audit_evidence_writers, {})`} {
+		t.Run(src+" は偽", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, isWritersLocal(attr(t, src)))
+		})
+	}
+
+	t.Run("attribute が無ければ偽", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, isWritersLocal(nil))
 	})
 }
 
@@ -1937,20 +1993,28 @@ func Test_checkLandingObjectLock(t *testing.T) {
 
 	const line = "受けの Bucket の Object Lock が有効でない"
 
-	passes := map[string]awsResult{
-		"構成が無い（ObjectLockConfigurationNotFoundError）": fail(t, "An error occurred (ObjectLockConfigurationNotFoundError)"),
-		"構成が空":    ok(`{}`),
-		"有効でない構成": ok(`{"ObjectLockConfiguration":{}}`),
+	t.Run("構成が無い（ObjectLockConfigurationNotFoundError）なら通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, fail(t, "An error occurred (ObjectLockConfigurationNotFoundError)"))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ "+line)
+	})
+
+	unreadable := map[string]awsResult{
+		"構成が空":                     ok(`{}`),
+		"ObjectLockEnabled が無い":    ok(`{"ObjectLockConfiguration":{}}`),
+		"ObjectLockEnabled が知らない値": ok(`{"ObjectLockConfiguration":{"ObjectLockEnabled":"Disabled"}}`),
 	}
 
-	for name, r := range passes {
-		t.Run(name+"なら通す", func(t *testing.T) {
+	for name, r := range unreadable {
+		t.Run(name+"なら、無いと読まずに errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
-			out, err, res := run(t, r)
-			require.NoError(t, err)
-			require.NoError(t, res)
-			assert.Contains(t, out, "✅ "+line)
+			out, err, _ := run(t, r)
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.NotContains(t, out, line)
 		})
 	}
 
@@ -1966,8 +2030,9 @@ func Test_checkLandingObjectLock(t *testing.T) {
 	t.Run("ほかの aws の失敗は NG にせず errAWSFailed", func(t *testing.T) {
 		t.Parallel()
 
-		_, err, _ := run(t, fail(t, "An error occurred (NoSuchBucket)"))
+		_, err, _ := run(t, fail(t, "An error occurred (NoSuchBucket) when calling the GetObjectLockConfiguration operation: The specified bucket does not exist "+auditLanding))
 		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, err.Error(), auditLanding, "失敗の文は code と操作の名前だけにする")
 	})
 }
 
@@ -2719,7 +2784,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 		foundLine  = "この入口が作った job が90日以内に在る"
 		statusLine = "最新の job の状態が Complete"
 		failedLine = "最新の job の失敗した task が無い"
-		totalLine  = "最新の job が運んだ版が在る"
+		totalLine  = "最新の job の task が1件以上在る"
 	)
 
 	t.Run("最新の job が Complete で失敗が無ければ通し、件数を出す", func(t *testing.T) {
