@@ -228,11 +228,16 @@ func (d guardDutyDetector) observed(declared []string) (string, []string) {
 	return joinOrNone(parts), extra
 }
 
-// requireGuardDutyMember は、資格情報のアカウント（sts get-caller-identity の Account）が、管理アカウントが組織へ共有する
-// アカウントの ID の対応表（readAccountIDs）の -env の ID と同じで、ACTIVE であることを確かめ、資格情報の partition を返す。
-// 名前では確かめない（別のアカウントが同じ名前を持ちうる）。対応表に -env が無いか、ID が違うか、ACTIVE でなければ
-// errPrecondition。ID は出力にもエラーの文にも出さない。
-func requireGuardDutyMember(o options, c *client) (string, error) {
+// requireGuardDutyMember は、-env が宣言のメンバーの env であり（管理アカウントの env を含めない。違えば AWS を呼ばずに
+// errDeclShape）、資格情報のアカウント（sts get-caller-identity の Account）が、管理アカウントが組織へ共有するアカウントの
+// ID の対応表（readAccountIDs）の -env の ID と同じで、ACTIVE であることを確かめ、資格情報の partition を返す。名前では
+// 確かめない（別のアカウントが同じ名前を持ちうる）。対応表が memberEnvsByID に通らなければ errAWSResponse、対応表に -env が
+// 無いか、ID が違うか、ACTIVE でなければ errPrecondition。ID は出力にもエラーの文にも出さない。
+func requireGuardDutyMember(o options, c *client, org organization) (string, error) {
+	if !slices.ContainsFunc(org.members, func(d memberAccount) bool { return d.env == o.env }) {
+		return "", xerrors.Wrap(errDeclShape, "-env "+o.env+" は、宣言のメンバーアカウントの env ではありません")
+	}
+
 	caller, err := readCaller(c)
 	if err != nil {
 		return "", quietAWS("sts get-caller-identity", err)
@@ -250,12 +255,16 @@ func requireGuardDutyMember(o options, c *client) (string, error) {
 
 	want := accountName(o.project, o.env)
 
-	id, ok := ids[o.env]
-	if !ok {
+	envOf, err := memberEnvsByID(ids, ident.management)
+	if err != nil {
+		return "", err
+	}
+
+	if _, ok := ids[o.env]; !ok {
 		return "", xerrors.Wrap(errPrecondition, "組織が共有するアカウントの ID の対応表に env "+o.env+" がありません")
 	}
 
-	if caller.account != id {
+	if envOf[caller.account] != o.env {
 		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織が共有する対応表の "+want+" の ID ではありません。そのアカウントの read-only の profile を渡してください")
 	}
 
@@ -280,7 +289,7 @@ func requireGuardDutyMember(o options, c *client) (string, error) {
 // 保護プランごとの ManagedBy と、宣言の外の保護プランは判定せずに出す。ほかのリージョンは読まない（使うリージョンの外では
 // SCP が人の要求を拒む）。GuardDuty の有効化の policy を付ける前は、detector の行が ❌ になるのが期待の観測である。宣言の
 // key が対応表に無ければ AWS を呼ばずに errDeclShape、読み取りの失敗と読めない応答では止まる。
-func checkGuardDutyMember(o options, c *client, w io.Writer) error {
+func checkGuardDutyMember(o options, c *client, w io.Writer, org organization) error {
 	d, err := readGuardDutyDecl(o)
 	if err != nil {
 		return err
@@ -291,7 +300,7 @@ func checkGuardDutyMember(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	partition, err := requireGuardDutyMember(o, c)
+	partition, err := requireGuardDutyMember(o, c, org)
 	if err != nil {
 		return err
 	}

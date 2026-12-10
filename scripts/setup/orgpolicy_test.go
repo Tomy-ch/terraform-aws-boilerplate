@@ -62,7 +62,7 @@ func Test_policyTypeStatus(t *testing.T) {
 		t.Helper()
 
 		var r orgRoot
-		require.NoError(t, json.Unmarshal([]byte(`{"Id":"r-1","PolicyTypes":[`+types+`]}`), &r))
+		require.NoError(t, json.Unmarshal([]byte(`{"Id":"r-r1ab","PolicyTypes":[`+types+`]}`), &r))
 
 		return r
 	}
@@ -93,7 +93,7 @@ func Test_policyTypeStatus(t *testing.T) {
 		})
 	}
 
-	for name, src := range map[string]string{"PolicyTypes が無い": `{"Id":"r-1"}`, "PolicyTypes が null": `{"Id":"r-1","PolicyTypes":null}`} {
+	for name, src := range map[string]string{"PolicyTypes が無い": `{"Id":"r-r1ab"}`, "PolicyTypes が null": `{"Id":"r-r1ab","PolicyTypes":null}`} {
 		t.Run(name+"なら、型が無いと読まずに errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
@@ -161,7 +161,7 @@ func Test_scopeGot(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		got, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-wl"})
+		got, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-r1ab-workload"})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"dev"}, got)
 	})
@@ -170,9 +170,19 @@ func Test_scopeGot(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-parents --child-id 222222222222"+icOrg] = ok(`{"Parents":[{"Id":"ou-sec"},{"Id":"ou-sbx"}]}`)
-		_, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-sbx"})
+		f.responses["organizations list-parents --child-id 222222222222"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-security"},{"Id":"ou-r1ab-sandbox0"}]}`)
+		_, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-r1ab-sandbox0"})
 		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("親が OU でも Root でもなければ、付け先の ID でも受けずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-parents --child-id 222222222222"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ACCOUNT"}]}`)
+		_, err := scopeGot(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, world, []string{"ou-r1ab-sandbox0"})
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Contains(t, err.Error(), "security の親の種類か ID の形")
 	})
 }
 
@@ -186,12 +196,12 @@ func Test_policyTargets(t *testing.T) {
 
 		got, err := policyTargets(org(icWorld(t)), inspectorPolicyType, "tabp-inspector-scans")
 		require.NoError(t, err)
-		assert.Equal(t, []policyTarget{{ID: "ou-sbx", Type: "ORGANIZATIONAL_UNIT", Name: "Sandbox"}, {ID: "ou-stg", Type: "ORGANIZATIONAL_UNIT", Name: "PolicyStaging"}}, got)
+		assert.Equal(t, []policyTarget{{ID: "ou-r1ab-sandbox0", Type: "ORGANIZATIONAL_UNIT", Name: "Sandbox"}, {ID: "ou-r1ab-staging0", Type: "ORGANIZATIONAL_UNIT", Name: "PolicyStaging"}}, got)
 	})
 
 	for name, resp := range map[string]string{
 		"TargetId の無い付け先": `{"Targets":[{"Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
-		"Type の無い付け先":     `{"Targets":[{"TargetId":"ou-sbx","Name":"Sandbox"}]}`,
+		"Type の無い付け先":     `{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Name":"Sandbox"}]}`,
 		"Targets が無い":     `{}`,
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
@@ -402,7 +412,7 @@ func Test_checkPolicyTargets(t *testing.T) {
 	org := organization{members: []memberAccount{{env: "sandbox", ouPath: []string{"Sandbox"}}}}
 	targetsCall := "organizations list-targets-for-policy --policy-id p-1" + icOrg
 
-	check := func(t *testing.T, targets string) (string, []string, error) {
+	check := func(t *testing.T, targets string) (string, []string, bool, error) {
 		t.Helper()
 
 		f := icWorld(t)
@@ -411,40 +421,148 @@ func Test_checkPolicyTargets(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "x")
-		ids, err := checkPolicyTargets(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, org, inspectorPolicyType, "tabp-inspector-scans", []string{"Sandbox"})
+		ids, same, err := checkPolicyTargets(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, org, inspectorPolicyType, "tabp-inspector-scans", []string{"Sandbox"})
 
-		return out.String(), ids, err
+		return out.String(), ids, same, err
 	}
 
 	t.Run("宣言の OU の ID と付け先の ID が一致すれば通し、PolicyStaging を含む OU の ID を返す", func(t *testing.T) {
 		t.Parallel()
 
-		out, ids, err := check(t, `{"Targets":[{"TargetId":"ou-stg","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
+		out, ids, same, err := check(t, `{"Targets":[{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"ou-sbx", "ou-stg"}, ids)
+		assert.True(t, same)
+		assert.Equal(t, []string{"ou-r1ab-sandbox0", "ou-r1ab-staging0"}, ids)
 		assert.Contains(t, out, "✅ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（今: PolicyStaging・Sandbox）")
 	})
 
 	for name, tc := range map[string]struct{ targets, now string }{
 		"別の親の下の同じ名前の OU": {
-			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-other","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`,
+			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-otherou1","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`,
 			"今: Sandbox・PolicyStaging（宣言の OU でない ORGANIZATIONAL_UNIT）",
 		},
 		"OU と同じ ID を名乗るアカウント": {
-			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-stg","Type":"ACCOUNT","Name":"PolicyStaging"}]}`,
+			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-staging0","Type":"ACCOUNT","Name":"PolicyStaging"}]}`,
 			"今: Sandbox・PolicyStaging（宣言の OU でない ACCOUNT）",
 		},
 		"同じ OU への重複": {
-			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
+			`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
 			"今: Sandbox・Sandbox",
 		},
 	} {
 		t.Run(name+"なら ❌", func(t *testing.T) {
 			t.Parallel()
 
-			out, _, err := check(t, tc.targets)
+			out, _, same, err := check(t, tc.targets)
 			require.NoError(t, err)
+			assert.False(t, same)
 			assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（"+tc.now+"）")
 		})
 	}
+}
+
+func Test_validateAccounts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("12桁の ID と知っている State だけなら通す", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, validateAccounts([]orgAccount{{ID: "111111111111", State: "ACTIVE"}, {ID: "222222222222", State: "SUSPENDED"},
+			{ID: "333333333333", State: "PENDING_CLOSURE"}, {ID: "444444444444", State: "CLOSED"}}))
+	})
+
+	for name, tc := range map[string]struct {
+		accounts []orgAccount
+		msg      string
+	}{
+		"12桁でない Id":  {[]orgAccount{{ID: "12345", State: "ACTIVE"}}, "12桁でない Id か、知らない State"},
+		"State が無い":  {[]orgAccount{{ID: "111111111111"}}, "12桁でない Id か、知らない State"},
+		"知らない State": {[]orgAccount{{ID: "111111111111", State: "active"}}, "12桁でない Id か、知らない State"},
+		"同じ ID が2回":  {[]orgAccount{{ID: "111111111111", State: "ACTIVE"}, {ID: "111111111111", State: "CLOSED"}}, "同じ ID のアカウントが2回在ります"},
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			err := validateAccounts(tc.accounts)
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), tc.msg)
+		})
+	}
+}
+
+func Test_readParent(t *testing.T) {
+	t.Parallel()
+
+	call := "organizations list-parents --child-id 333333333333"
+
+	read := func(t *testing.T, resp string) (orgParent, error) {
+		t.Helper()
+
+		return readParent(testClient(newFakeAWS(t, map[string]awsResult{call: ok(resp)})), "333333333333", "sandbox")
+	}
+
+	for name, resp := range map[string]string{
+		"OU":   `{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`,
+		"Root": `{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`,
+	} {
+		t.Run(name+"の親を読む", func(t *testing.T) {
+			t.Parallel()
+
+			p, err := read(t, resp)
+			require.NoError(t, err)
+			assert.NotEmpty(t, p.ID)
+		})
+	}
+
+	for name, resp := range map[string]string{
+		"親が無い":              `{"Parents":[]}`,
+		"親が2つ":              `{"Parents":[{"Id":"r-r1ab","Type":"ROOT"},{"Id":"r-r1ab","Type":"ROOT"}]}`,
+		"種類が無い":             `{"Parents":[{"Id":"ou-r1ab-sandbox0"}]}`,
+		"OU の ID が Root の形": `{"Parents":[{"Id":"r-r1ab","Type":"ORGANIZATIONAL_UNIT"}]}`,
+		"Root の ID が OU の形": `{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ROOT"}]}`,
+		"OU の ID が短い":       `{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, resp)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
+func Test_checkMembersPlaced(t *testing.T) {
+	t.Parallel()
+
+	org := organization{members: []memberAccount{{env: "sandbox", ouPath: []string{"Sandbox"}}, {env: "dev", ouPath: []string{"Workloads", "NonProd"}}}}
+	members := orgMembers{accounts: []orgAccount{{ID: "333333333333"}, {ID: "444444444444"}}, names: map[string]string{"333333333333": "sandbox", "444444444444": "dev"}}
+
+	placed := func(t *testing.T, f *fakeAWS, m orgMembers, want []string) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		r := newReport(&out, "x")
+		require.NoError(t, checkMembersPlaced(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, m, org, want))
+
+		return out.String()
+	}
+
+	t.Run("範囲のメンバーが宣言の OU の直下なら ✅", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-organizational-units-for-parent --parent-id ou-r1ab-workload"+icOrg] = ok(`{"OrganizationalUnits":[{"Id":"ou-r1ab-nonprod0","Name":"NonProd"}]}`)
+		assert.Equal(t, "# x\n✅ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る\n", placed(t, f, members, []string{"dev", "sandbox"}))
+	})
+
+	t.Run("PolicyStaging に在るか ACTIVE のアカウントが無ければ、env ごとに名指して ❌", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-parents --child-id 333333333333"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		m := orgMembers{accounts: members.accounts[:1], names: members.names}
+		assert.Contains(t, placed(t, f, m, []string{"dev", "sandbox"}),
+			"❌ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る（dev（ACTIVE のアカウントが無い）・sandbox（宣言の OU Sandbox の直下に無い））")
+	})
 }

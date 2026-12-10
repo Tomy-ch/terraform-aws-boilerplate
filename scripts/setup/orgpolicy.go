@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -129,6 +130,66 @@ func readEffectivePolicy(c *client, policyType, target, name string) (string, bo
 	return resp.EffectivePolicy.PolicyContent, true, nil
 }
 
+// orgAccountStates は、Organizations のアカウントの State が取りうる値（Account の State）。
+var orgAccountStates = []string{"ACTIVE", "SUSPENDED", "PENDING_CLOSURE", "CLOSED"}
+
+var (
+	ouIDPattern   = regexp.MustCompile(`^ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}$`)
+	rootIDPattern = regexp.MustCompile(`^r-[0-9a-z]{4,32}$`)
+)
+
+// validateAccounts は、組織のアカウントの一覧のどれもが、12桁の ID と知っている State を持ち、ID が重ならないことを
+// 求める。そうでなければ errAWSResponse（範囲を狭める前に、読めない行を ACTIVE でないと読み違えない）。
+func validateAccounts(all []orgAccount) error {
+	seen := map[string]bool{}
+
+	for _, a := range all {
+		if !accountID.MatchString(a.ID) || !slices.Contains(orgAccountStates, a.State) {
+			return xerrors.Wrap(errAWSResponse, "organizations list-accounts: 12桁でない Id か、知らない State のアカウントが在ります")
+		}
+
+		if seen[a.ID] {
+			return xerrors.Wrap(errAWSResponse, "organizations list-accounts: 同じ ID のアカウントが2回在ります")
+		}
+
+		seen[a.ID] = true
+	}
+
+	return nil
+}
+
+// orgParent は、organizations list-parents の親。
+type orgParent struct {
+	ID   string `json:"Id"`
+	Type string `json:"Type"`
+}
+
+// readParent は、child のただ1つの親。親が1つでないか、種類が ORGANIZATIONAL_UNIT か ROOT でないか、ID がその種類の形で
+// なければ errAWSResponse。label は誤りの文言に出す子の名前。
+func readParent(orgc *client, child, label string) (orgParent, error) {
+	var resp struct {
+		Parents []orgParent `json:"Parents"`
+	}
+
+	if err := orgc.read(&resp, "organizations", "list-parents", "--child-id", child); err != nil {
+		return orgParent{}, quietAWS("organizations list-parents", err)
+	}
+
+	if len(resp.Parents) != 1 {
+		return orgParent{}, xerrors.Wrap(errAWSResponse, "organizations list-parents: "+label+" の親が1つではありません")
+	}
+
+	p := resp.Parents[0]
+	ouOK := p.Type == "ORGANIZATIONAL_UNIT" && ouIDPattern.MatchString(p.ID)
+	rootOK := p.Type == "ROOT" && rootIDPattern.MatchString(p.ID)
+
+	if !ouOK && !rootOK {
+		return orgParent{}, xerrors.Wrap(errAWSResponse, "organizations list-parents: "+label+" の親の種類か ID の形が、OU か Root のものではありません")
+	}
+
+	return p, nil
+}
+
 // orgMembers は、組織から読んだ ACTIVE のアカウント（管理アカウントを除く）と、その名前（env か、宣言に無いことの印を
 // 付けたアカウントの名前）と、管理アカウントの ID。
 type orgMembers struct {
@@ -138,7 +199,7 @@ type orgMembers struct {
 }
 
 // readOrgMembers は、組織の管理アカウントの資格情報（orgc）で、組織の ACTIVE のアカウントと管理アカウントを読む。
-// 管理アカウントのほかに ACTIVE のアカウントが無ければ errAWSResponse。
+// 一覧が validateAccounts に通らないか、管理アカウントのほかに ACTIVE のアカウントが無ければ errAWSResponse。
 func readOrgMembers(orgc *client, project string, org organization) (orgMembers, error) {
 	all, err := listAccounts(orgc)
 	if err != nil {
@@ -148,6 +209,10 @@ func readOrgMembers(orgc *client, project string, org organization) (orgMembers,
 	management, err := managementAccountID(orgc)
 	if err != nil {
 		return orgMembers{}, quietAWS("organizations describe-organization", err)
+	}
+
+	if err := validateAccounts(all); err != nil {
+		return orgMembers{}, err
 	}
 
 	m := orgMembers{names: map[string]string{}, management: management}
@@ -212,8 +277,8 @@ func targetOUPath(t string, org organization) []string {
 	return []string{t}
 }
 
-// scopeGot は、祖先に付け先の OU を持つアカウントの名前（実際の範囲）。親は organizations list-parents で
-// 付け先か Root に着くまでたどり、親が1つに決まらない・同じ親が2回現れる・たどる上限を超えるなら errAWSResponse。
+// scopeGot は、祖先に付け先の OU を持つアカウントの名前（実際の範囲）。親は readParent で付け先か Root に着くまで
+// たどり、親が読めない・同じ親が2回現れる・たどる上限を超えるなら errAWSResponse。
 func scopeGot(orgc *client, m orgMembers, targetIDs []string) ([]string, error) {
 	var got []string
 
@@ -221,22 +286,15 @@ func scopeGot(orgc *client, m orgMembers, targetIDs []string) ([]string, error) 
 		child, seen := a.ID, []string{}
 
 		for {
-			var resp struct {
-				Parents []struct {
-					ID   string `json:"Id"`
-					Type string `json:"Type"`
-				} `json:"Parents"`
+			parent, err := readParent(orgc, child, m.names[a.ID])
+			if err != nil {
+				return nil, err
 			}
 
-			if err := orgc.read(&resp, "organizations", "list-parents", "--child-id", child); err != nil {
-				return nil, quietAWS("organizations list-parents", err)
-			}
-
-			if len(resp.Parents) != 1 || resp.Parents[0].ID == "" || slices.Contains(seen, resp.Parents[0].ID) || len(seen) > 8 {
+			if slices.Contains(seen, parent.ID) || len(seen) > 8 {
 				return nil, xerrors.Wrap(errAWSResponse, "organizations list-parents: "+m.names[a.ID]+" の祖先を Root までたどれません")
 			}
 
-			parent := resp.Parents[0]
 			if slices.Contains(targetIDs, parent.ID) {
 				got = append(got, m.names[a.ID])
 
@@ -318,10 +376,10 @@ func policyTargets(orgc *client, policyType, name string) ([]policyTarget, error
 // checkPolicyTargets は、policy name の付け先が、宣言の付け先に withStaging を当てた OU のそれぞれ（宣言の OU の path で
 // 解いた ID の OU）とちょうど一致することを1行で判定し、その OU の ID を返す（範囲の計算は、PolicyStaging に置いた
 // アカウントも含め、この ID の集合で行う）。同じ名前の別の OU やアカウントへの付け先は、名前が合っても一致としない。
-func checkPolicyTargets(orgc *client, r *report, org organization, policyType, name string, declared []string) ([]string, error) {
+func checkPolicyTargets(orgc *client, r *report, org organization, policyType, name string, declared []string) ([]string, bool, error) {
 	got, err := policyTargets(orgc, policyType, name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	want := withStaging(declared)
@@ -330,7 +388,7 @@ func checkPolicyTargets(orgc *client, r *report, org organization, policyType, n
 	for _, t := range want {
 		id, err := resolveOU(orgc, targetOUPath(t, org))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		ids = append(ids, id)
@@ -353,7 +411,57 @@ func checkPolicyTargets(orgc *client, r *report, org organization, policyType, n
 	same := sameSet(gotIDs, ids) && !slices.ContainsFunc(got, func(t policyTarget) bool { return t.Type != "ORGANIZATIONAL_UNIT" })
 	r.check(same, fmt.Sprintf("%s の付け先が、宣言の %s（今: %s）", name, joinOrNone(want), joinOrNone(labels)))
 
-	return ids, nil
+	return ids, same, nil
+}
+
+// checkMembersPlaced は、範囲（want）の宣言のメンバーのそれぞれが、宣言の OU（ouPath を resolveOU で解いた OU）の直下に
+// 在ることを1行で判定する。範囲は PolicyStaging の写しの付け先も覆うので、PolicyStaging に置いたアカウントでも範囲と
+// 実効の policy の行は通る。この行は、それを最終の付け先での受け入れと取り違えないためのもので、3.7 の試しの間は
+// sandbox について ❌ になるのが期待の観測である。範囲の env に ACTIVE のアカウントが無ければ、それも直下に無いと数える。
+func checkMembersPlaced(orgc *client, r *report, m orgMembers, org organization, want []string) error {
+	var off []string
+
+	for _, env := range want {
+		var path []string
+
+		for _, d := range org.members {
+			if d.env == env {
+				path = d.ouPath
+			}
+		}
+
+		var id string
+
+		for _, a := range m.accounts {
+			if m.names[a.ID] == env {
+				id = a.ID
+			}
+		}
+
+		if id == "" {
+			off = append(off, env+"（ACTIVE のアカウントが無い）")
+
+			continue
+		}
+
+		ou, err := resolveOU(orgc, path)
+		if err != nil {
+			return err
+		}
+
+		parent, err := readParent(orgc, id, env)
+		if err != nil {
+			return err
+		}
+
+		if parent.ID != ou {
+			off = append(off, env+"（宣言の OU "+strings.Join(path, "/")+" の直下に無い）")
+		}
+	}
+
+	r.check(len(off) == 0, "範囲のメンバーのそれぞれが、宣言の OU の直下に在る"+map[bool]string{true: "", false: "（" + strings.Join(off, "・") + "）"}[len(off) == 0])
+
+	return nil
 }
 
 // withStaging は、最終の付け先 targets に、Sandbox を含むときだけ PolicyStaging を足した、policy が付くべき先

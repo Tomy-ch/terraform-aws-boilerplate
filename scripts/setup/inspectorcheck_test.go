@@ -108,27 +108,27 @@ func icWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
 	f := newFakeAWS(t, map[string]awsResult{
-		"organizations list-accounts" + icOrg:                                        ok(icAccountsJSON),
-		"organizations describe-organization" + icOrg:                                ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
-		"sts get-caller-identity":                                                    ok(`{"Account":"222222222222","Arn":"arn:aws:sts::222222222222:assumed-role/ReadOnly/alice"}`),
-		"organizations list-roots" + icOrg:                                           ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`),
-		"organizations list-policies --filter INSPECTOR_POLICY" + icOrg:              ok(`{"Policies":[{"Id":"p-1","Name":"tabp-inspector-scans"}]}`),
-		"organizations list-targets-for-policy --policy-id p-1" + icOrg:              ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-stg","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`),
-		"organizations list-organizational-units-for-parent --parent-id r-1" + icOrg: ok(`{"OrganizationalUnits":[{"Id":"ou-sbx","Name":"Sandbox"},{"Id":"ou-sec","Name":"Security"},{"Id":"ou-wl","Name":"Workloads"},{"Id":"ou-stg","Name":"PolicyStaging"}]}`),
-		"organizations list-parents --child-id 222222222222" + icOrg:                 ok(`{"Parents":[{"Id":"ou-sec","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id ou-sec" + icOrg:                       ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
-		"organizations list-parents --child-id 333333333333" + icOrg:                 ok(`{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id 444444444444" + icOrg:                 ok(`{"Parents":[{"Id":"ou-np","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id ou-np" + icOrg:                        ok(`{"Parents":[{"Id":"ou-wl","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id ou-wl" + icOrg:                        ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
-		"organizations list-parents --child-id ou-sbx" + icOrg:                       ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
-		icEffective("333333333333"):                                                  ok(icDoc(t, "ap-northeast-1")),
-		icEffective("222222222222"):                                                  ok(icNoEffective),
-		icEffective("444444444444"):                                                  ok(icNoEffective),
-		icEffective("111111111111"):                                                  ok(icNoEffective),
-		icMembersCall:                                                                ok(`{"members":[{"accountId":"333333333333","relationshipStatus":"ENABLED"},{"accountId":"444444444444","relationshipStatus":"CREATED"}]}`),
-		icStatusCall:                                                                 ok(icStates("ENABLED")),
-		"inspector2 describe-organization-configuration":                             ok(`{"autoEnable":{"ec2":false,"ecr":false}}`),
+		"organizations list-accounts" + icOrg:                                           ok(icAccountsJSON),
+		"organizations describe-organization" + icOrg:                                   ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
+		"sts get-caller-identity":                                                       ok(`{"Account":"222222222222","Arn":"arn:aws:sts::222222222222:assumed-role/ReadOnly/alice"}`),
+		"organizations list-roots" + icOrg:                                              ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`),
+		"organizations list-policies --filter INSPECTOR_POLICY" + icOrg:                 ok(`{"Policies":[{"Id":"p-1","Name":"tabp-inspector-scans"}]}`),
+		"organizations list-targets-for-policy --policy-id p-1" + icOrg:                 ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`),
+		"organizations list-organizational-units-for-parent --parent-id r-r1ab" + icOrg: ok(`{"OrganizationalUnits":[{"Id":"ou-r1ab-sandbox0","Name":"Sandbox"},{"Id":"ou-r1ab-security","Name":"Security"},{"Id":"ou-r1ab-workload","Name":"Workloads"},{"Id":"ou-r1ab-staging0","Name":"PolicyStaging"}]}`),
+		"organizations list-parents --child-id 222222222222" + icOrg:                    ok(`{"Parents":[{"Id":"ou-r1ab-security","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-security" + icOrg:                ok(`{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`),
+		"organizations list-parents --child-id 333333333333" + icOrg:                    ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id 444444444444" + icOrg:                    ok(`{"Parents":[{"Id":"ou-r1ab-nonprod0","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-nonprod0" + icOrg:                ok(`{"Parents":[{"Id":"ou-r1ab-workload","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-workload" + icOrg:                ok(`{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-sandbox0" + icOrg:                ok(`{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`),
+		icEffective("333333333333"):                                                     ok(icDoc(t, "ap-northeast-1")),
+		icEffective("222222222222"):                                                     ok(icNoEffective),
+		icEffective("444444444444"):                                                     ok(icNoEffective),
+		icEffective("111111111111"):                                                     ok(icNoEffective),
+		icMembersCall:                                                                   ok(`{"members":[{"accountId":"333333333333","relationshipStatus":"ENABLED"},{"accountId":"444444444444","relationshipStatus":"CREATED"}]}`),
+		icStatusCall:                                                                    ok(icStates("ENABLED")),
+		"inspector2 describe-organization-configuration":                                ok(`{"autoEnable":{"ec2":false,"ecr":false}}`),
 	})
 	f.namedReads = []string{inspectorStatusRead}
 
@@ -169,6 +169,7 @@ func Test_checkInspector(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, out, "❌")
 		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox")
+		assert.Contains(t, out, "✅ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る\n")
 		assert.Contains(t, out, "✅ Inspector.3（Lambda code）")
 		assert.Contains(t, out, "✅ dev（範囲の外）に実効の Inspector の policy が無い")
 		assert.Contains(t, out, "sandbox の us-east-1 の lambdaCode（提供なし。リージョンの例外の記録）: ENABLED")
@@ -195,7 +196,7 @@ func Test_checkInspector(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-roots"+icOrg] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[]}]}`)
+		f.responses["organizations list-roots"+icOrg] = ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[]}]}`)
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ Root で INSPECTOR_POLICY が ENABLED（今: 無い）")
@@ -240,31 +241,37 @@ func Test_checkInspector(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.ops(), "\n"), "inspector2")
 	})
 
-	t.Run("3.7 の試しで sandbox が PolicyStaging に在っても、写しの付け先が覆うので範囲に数える", func(t *testing.T) {
+	t.Run("3.7 の試しで sandbox が PolicyStaging に在れば、範囲と実効の policy は判定し、直下の行だけ ❌", func(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-parents --child-id 333333333333"+icOrg] = ok(`{"Parents":[{"Id":"ou-stg","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id 333333333333"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		out, err := runCheckInspector(t, f, icFiles())
-		require.NoError(t, err)
+		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 なし）")
+		assert.Contains(t, out, "❌ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る（sandbox（宣言の OU Sandbox の直下に無い））")
+		assert.Contains(t, out, "✅ sandbox の実効の Inspector の policy が宣言と一致する")
+		assert.Equal(t, 1, strings.Count(out, "❌"))
 	})
 
 	t.Run("付け先が宣言と違えば errNG", func(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
+		f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox）")
+		assert.NotContains(t, out, "policy が覆うアカウント")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "list-parents")
 	})
 
 	t.Run("付け先の OU の下に宣言に無いアカウントが居れば errNG で、余分を名指す", func(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-parents --child-id 444444444444"+icOrg] = ok(`{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id 444444444444"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		f.responses[icEffective("444444444444")] = ok(icDoc(t, "ap-northeast-1"))
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
@@ -306,7 +313,7 @@ func Test_checkInspector(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-parents --child-id ou-wl"+icOrg] = ok(`{"Parents":[{"Id":"ou-np","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id ou-r1ab-workload"+icOrg] = ok(`{"Parents":[{"Id":"ou-r1ab-nonprod0","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		_, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errAWSResponse)
 	})

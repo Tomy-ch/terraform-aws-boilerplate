@@ -36,8 +36,9 @@
 //	                       無いことを確かめる（-usecase、-org-profile）
 //	guardduty-check        GuardDuty の有効化の policy を付けた後: 組織の管理アカウントの資格情報で、Root で GUARDDUTY_POLICY が
 //	                       有効で、policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの実効の policy が宣言の
-//	                       リージョンと保護プランのとおりで、範囲の外と管理アカウントに実効の policy が無いことを確かめる。アカウントは
-//	                       組織が共有するアカウントの ID の対応表で env へ解く（-usecase）
+//	                       リージョンと保護プランのとおりで、範囲のメンバーが宣言の OU の直下に在り、範囲の外と管理アカウントに
+//	                       実効の policy が無いことを確かめる。アカウントは組織が共有するアカウントの ID の対応表で env へ解く
+//	                       （-usecase）
 //	guardduty-member-check -env のメンバーアカウント（対応表の -env の ID と比べる）の資格情報で、宣言のリージョンのそれぞれに
 //	                       detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、
 //	                       GuardDuty の service-linked role が在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
@@ -373,9 +374,9 @@ var entries = map[string]entry{
 		},
 	},
 	"guardduty-member-check": {
-		terraform: true, needsEnv: true,
-		run: func(o options, c *client, t *terminal, _ organization) error {
-			return checkGuardDutyMember(o, c, t.out)
+		usecase: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkGuardDutyMember(o, c, t.out, org)
 		},
 	},
 	"organization-check": {

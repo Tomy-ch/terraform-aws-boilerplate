@@ -100,19 +100,19 @@ func gdWorld(t *testing.T) *fakeAWS {
 		"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
 		"organizations list-accounts":         ok(icAccountsJSON),
 		gdAccountIDs:                          gdIDs(gdIDsJSON),
-		"organizations list-roots":            ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"GUARDDUTY_POLICY","Status":"ENABLED"}]}]}`),
+		"organizations list-roots":            ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[{"Type":"GUARDDUTY_POLICY","Status":"ENABLED"}]}]}`),
 		gdListPolicies:                        ok(`{"Policies":[{"Id":"p-g","Name":"tabp-guardduty-enablement"},{"Id":"p-x","Name":"other"}]}`),
-		gdTargets:                             ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-stg","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`),
-		"organizations list-organizational-units-for-parent --parent-id r-1": ok(`{"OrganizationalUnits":[{"Id":"ou-sbx","Name":"Sandbox"},{"Id":"ou-sec","Name":"Security"},{"Id":"ou-wl","Name":"Workloads"},{"Id":"ou-stg","Name":"PolicyStaging"}]}`),
-		"organizations list-parents --child-id 222222222222":                 ok(`{"Parents":[{"Id":"ou-sec","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id ou-sec":                       ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
-		"organizations list-parents --child-id 333333333333":                 ok(`{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id 444444444444":                 ok(`{"Parents":[{"Id":"ou-wl","Type":"ORGANIZATIONAL_UNIT"}]}`),
-		"organizations list-parents --child-id ou-wl":                        ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
-		gdEffective("333333333333"):                                          ok(gdDoc(t, gdEnablement())),
-		gdEffective("222222222222"):                                          ok(icNoEffective),
-		gdEffective("444444444444"):                                          ok(icNoEffective),
-		gdEffective("111111111111"):                                          fail(t, icNotFound),
+		gdTargets:                             ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`),
+		"organizations list-organizational-units-for-parent --parent-id r-r1ab": ok(`{"OrganizationalUnits":[{"Id":"ou-r1ab-sandbox0","Name":"Sandbox"},{"Id":"ou-r1ab-security","Name":"Security"},{"Id":"ou-r1ab-workload","Name":"Workloads"},{"Id":"ou-r1ab-staging0","Name":"PolicyStaging"}]}`),
+		"organizations list-parents --child-id 222222222222":                    ok(`{"Parents":[{"Id":"ou-r1ab-security","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-security":                ok(`{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`),
+		"organizations list-parents --child-id 333333333333":                    ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id 444444444444":                    ok(`{"Parents":[{"Id":"ou-r1ab-workload","Type":"ORGANIZATIONAL_UNIT"}]}`),
+		"organizations list-parents --child-id ou-r1ab-workload":                ok(`{"Parents":[{"Id":"r-r1ab","Type":"ROOT"}]}`),
+		gdEffective("333333333333"):                                             ok(gdDoc(t, gdEnablement())),
+		gdEffective("222222222222"):                                             ok(icNoEffective),
+		gdEffective("444444444444"):                                             ok(icNoEffective),
+		gdEffective("111111111111"):                                             fail(t, icNotFound),
 	})
 }
 
@@ -408,6 +408,7 @@ func Test_checkGuardDuty(t *testing.T) {
 		assert.Contains(t, out, "✅ Root で GUARDDUTY_POLICY が ENABLED（今: ENABLED）")
 		assert.Contains(t, out, "✅ tabp-guardduty-enablement の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox・PolicyStaging）")
 		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 なし）")
+		assert.Contains(t, out, "✅ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る\n")
 		assert.Contains(t, out, "# 実効の policy と突き合わせるリージョン: 2（ap-northeast-1・us-east-1）")
 		assert.Contains(t, out, "✅ sandbox の実効の GuardDuty の policy が宣言と一致する")
 		assert.Contains(t, out, "✅ dev（範囲の外）に実効の GuardDuty の policy が無い")
@@ -468,7 +469,7 @@ func Test_checkGuardDuty(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`)
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ Root で GUARDDUTY_POLICY が ENABLED（今: 無い）")
@@ -494,17 +495,20 @@ func Test_checkGuardDuty(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses[gdTargets] = ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
+		f.responses[gdTargets] = ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ tabp-guardduty-enablement の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox）")
+		assert.NotContains(t, out, "policy が覆うアカウント")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "list-parents")
 	})
 
 	t.Run("付け先の OU の下に宣言に無いアカウントが居れば errNG で、範囲のアカウントの行を判定しない", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses["organizations list-parents --child-id 444444444444"] = ok(`{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id 444444444444"] = ok(`{"Parents":[{"Id":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		f.responses[gdEffective("444444444444")] = ok(gdDoc(t, gdEnablement()))
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
@@ -581,21 +585,24 @@ func Test_checkGuardDuty(t *testing.T) {
 		_, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errDeclShape)
 	})
-	t.Run("3.7 の試しで sandbox が PolicyStaging に在っても、写しの付け先が覆うので範囲に数える", func(t *testing.T) {
+	t.Run("3.7 の試しで sandbox が PolicyStaging に在れば、範囲と実効の policy は判定し、直下の行だけ ❌", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses["organizations list-parents --child-id 333333333333"] = ok(`{"Parents":[{"Id":"ou-stg","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id 333333333333"] = ok(`{"Parents":[{"Id":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		out, err := runCheckGuardDuty(t, f, gdFiles())
-		require.NoError(t, err)
+		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 なし）")
+		assert.Contains(t, out, "❌ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る（sandbox（宣言の OU Sandbox の直下に無い））")
+		assert.Contains(t, out, "✅ sandbox の実効の GuardDuty の policy が宣言と一致する")
+		assert.Equal(t, 1, strings.Count(out, "❌"))
 	})
 
 	t.Run("付け先が別の親の下の同じ名前の OU なら errNG", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses[gdTargets] = ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-x","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`)
+		f.responses[gdTargets] = ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-r1ab-otherou0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`)
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ tabp-guardduty-enablement の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox・PolicyStaging（宣言の OU でない ORGANIZATIONAL_UNIT））")
@@ -607,7 +614,7 @@ func Test_checkGuardDuty(t *testing.T) {
 		f := gdWorld(t)
 		f.responses["organizations list-accounts"] = ok(`{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"},{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"},` +
 			`{"Id":"333333333333","Name":"renamed","State":"ACTIVE"},{"Id":"444444444444","Name":"tabp-dev","State":"ACTIVE"},{"Id":"555555555555","Name":"tabp-sandbox","State":"ACTIVE"}]}`)
-		f.responses["organizations list-parents --child-id 555555555555"] = ok(`{"Parents":[{"Id":"ou-sec","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		f.responses["organizations list-parents --child-id 555555555555"] = ok(`{"Parents":[{"Id":"ou-r1ab-security","Type":"ORGANIZATIONAL_UNIT"}]}`)
 		f.responses[gdEffective("555555555555")] = ok(icNoEffective)
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.NoError(t, err)
@@ -633,7 +640,7 @@ func Test_checkGuardDuty(t *testing.T) {
 		t.Parallel()
 
 		f := gdWorld(t)
-		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-1"}]}`)
+		f.responses["organizations list-roots"] = ok(`{"Roots":[{"Id":"r-r1ab"}]}`)
 		_, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errAWSResponse)
 	})
@@ -710,6 +717,10 @@ func Test_readGuardDutyMembers(t *testing.T) {
 			"同じ ID のアカウントが2回在ります",
 		},
 		"管理アカウントのほかに ACTIVE が無い": {"organizations list-accounts", ok(`{"Accounts":[{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"}]}`), "ACTIVE のアカウントがありません"},
+		"知らない State のアカウント": {
+			"organizations list-accounts", ok(`{"Accounts":[{"Id":"333333333333","Name":"a","State":"ACTIVE"},{"Id":"444444444444","Name":"b","State":"FROZEN"}]}`),
+			"知らない State",
+		},
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -736,4 +747,30 @@ func Test_extraKeys(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, extraKeys(map[string]json.RawMessage{"x": nil}, "x"))
 	})
+}
+
+func Test_memberEnvsByID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("管理アカウントの env を除き、ID から env へ引く", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := memberEnvsByID(map[string]string{"admin": "111111111111", "dev": "444444444444"}, "111111111111")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"444444444444": "dev"}, got)
+	})
+
+	for name, ids := range map[string]map[string]string{
+		"メンバーの env が管理アカウントの ID": {"admin": "111111111111", "dev": "111111111111"},
+		"2つの env が同じ ID":         {"sandbox": "333333333333", "dev": "333333333333"},
+	} {
+		t.Run(name+"なら errAWSResponse で、ID を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := memberEnvsByID(ids, "111111111111")
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.NotContains(t, err.Error(), "111111111111")
+			assert.NotContains(t, err.Error(), "333333333333")
+		})
+	}
 }

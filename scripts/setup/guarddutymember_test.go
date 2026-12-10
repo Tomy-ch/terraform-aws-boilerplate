@@ -80,9 +80,12 @@ func runGuardDutyMember(t *testing.T, f *fakeAWS, files map[string]string) (stri
 	o := testOptionsUC(files)
 	o.env = "sandbox"
 
+	org, err := readOrganization(o.readFile, testUsecase, testProject)
+	require.NoError(t, err)
+
 	var out bytes.Buffer
 
-	err := checkGuardDutyMember(o, testClient(f), &out)
+	err = checkGuardDutyMember(o, testClient(f), &out, org)
 
 	return out.String(), err
 }
@@ -400,13 +403,15 @@ func Test_guardDutyDetector_observedAgents(t *testing.T) {
 func Test_requireGuardDutyMember(t *testing.T) {
 	t.Parallel()
 
+	gdmOrg := organization{members: []memberAccount{{env: "security"}, {env: "sandbox"}, {env: "dev"}}}
+
 	o := testOptions()
 	o.env = "sandbox"
 
 	t.Run("資格情報が対応表の ENV の ID で ACTIVE なら、partition を返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := requireGuardDutyMember(o, testClient(gdmWorld(t)))
+		got, err := requireGuardDutyMember(o, testClient(gdmWorld(t)), gdmOrg)
 		require.NoError(t, err)
 		assert.Equal(t, "aws", got)
 	})
@@ -416,19 +421,46 @@ func Test_requireGuardDutyMember(t *testing.T) {
 
 		f := gdmWorld(t)
 		f.responses[gdAccountIDs] = gdIDs(`{"sandbox":"555555555555"}`)
-		_, err := requireGuardDutyMember(o, testClient(f))
+		_, err := requireGuardDutyMember(o, testClient(f), gdmOrg)
 		require.ErrorIs(t, err, errPrecondition)
 		assert.Contains(t, err.Error(), "対応表の tabp-sandbox の ID ではありません")
 		assert.NotContains(t, err.Error(), "333333333333")
 		assert.NotContains(t, f.ops(), imsAccountInfo)
 	})
 
+	t.Run("-env が宣言のメンバーの env でなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		admin := o
+		admin.env = "admin"
+		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
+	})
+
+	for name, tc := range map[string]struct{ ids, msg string }{
+		"メンバーの env が管理アカウントの ID": {`{"sandbox":"333333333333","dev":"111111111111"}`, "env dev が管理アカウントに解けます"},
+		"2つの env が同じ ID":         {`{"sandbox":"333333333333","dev":"333333333333"}`, "env dev と sandbox が同じアカウントに解けます"},
+	} {
+		t.Run(name+"なら、資格情報と比べる前に errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdmWorld(t)
+			f.responses[gdAccountIDs] = gdIDs(tc.ids)
+			_, err := requireGuardDutyMember(o, testClient(f), gdmOrg)
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), tc.msg)
+			assert.NotContains(t, f.ops(), imsAccountInfo)
+		})
+	}
+
 	t.Run("対応表が読めなければ、その失敗で止まる", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdmWorld(t)
 		f.responses[gdAccountIDs] = gdIDs(`{"sandbox":"x"}`)
-		_, err := requireGuardDutyMember(o, testClient(f))
+		_, err := requireGuardDutyMember(o, testClient(f), gdmOrg)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 }

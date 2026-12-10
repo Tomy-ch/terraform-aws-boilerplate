@@ -424,9 +424,15 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return r.result()
 	}
 
-	targetIDs, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets)
+	targetIDs, targetsOK, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets)
 	if err != nil {
 		return err
+	}
+
+	// 付け先が宣言と違えば、範囲と実効の policy の行は、宣言の付け先から組んだ範囲では実際の付け先の欠けを ✅ にしうるので、
+	// 判定しない。
+	if !targetsOK {
+		return r.result()
 	}
 
 	got, err := scopeGot(o.orgAWS, world.orgMembers, targetIDs)
@@ -436,6 +442,10 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 
 	missing, extra := setDiff(want, got)
 	r.check(len(missing) == 0 && len(extra) == 0, fmt.Sprintf("policy が覆うアカウントが、宣言の %s（不足 %s、余分 %s）", strings.Join(want, "・"), joinOrNone(missing), joinOrNone(extra)))
+
+	if err := checkMembersPlaced(o.orgAWS, r, world.orgMembers, org, want); err != nil {
+		return err
+	}
 
 	// 範囲が宣言と違えば、範囲のアカウントの行は、見るべきアカウントを欠いたまま ✅ になりうるので、判定しない。
 	// 範囲の外と管理アカウントに実効の policy が無いことは、範囲に依らずに見る。

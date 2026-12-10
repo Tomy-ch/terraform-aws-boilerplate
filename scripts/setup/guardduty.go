@@ -273,10 +273,38 @@ func guardDutyPlanDiff(where string, raw json.RawMessage, allowed []string) (map
 	return fields, diffs, nil
 }
 
+// memberEnvsByID は、アカウントの ID の対応表（readAccountIDs）のメンバーの env（readAccountIDs が足す管理アカウントの env を
+// 除く）を、ID から env へ引く表にする。2つの env が同じ ID に解けるか、メンバーの env が管理アカウントの ID に解ければ
+// errAWSResponse。ID は文に出さない。
+func memberEnvsByID(ids map[string]string, management string) (map[string]string, error) {
+	envOf := map[string]string{}
+
+	for env, id := range ids {
+		if env == managementEnv {
+			continue
+		}
+
+		if id == management {
+			return nil, xerrors.Wrap(errAWSResponse, "ssm get-parameter: アカウントの ID の対応表で、env "+env+" が管理アカウントに解けます")
+		}
+
+		if other, dup := envOf[id]; dup {
+			pair := []string{env, other}
+			slices.Sort(pair)
+
+			return nil, xerrors.Wrap(errAWSResponse, "ssm get-parameter: アカウントの ID の対応表で、env "+strings.Join(pair, " と ")+" が同じアカウントに解けます")
+		}
+
+		envOf[id] = env
+	}
+
+	return envOf, nil
+}
+
 // readGuardDutyMembers は、組織の管理アカウントの資格情報で、組織の ACTIVE のアカウント（管理アカウントを除く）を読み、
 // 管理アカウントが組織へ共有するアカウントの ID の対応表（readAccountIDs）で、ID から env へ解く。名前は env を決めるのに
 // 使わない（別のアカウントが同じ名前を持ちうる）。宣言のメンバーの env に解けないアカウントは、印を付けた名前で出す。
-// 対応表で2つの env が同じアカウントに解けるか、組織の一覧に同じ ID が2回在るか、管理アカウントのほかに ACTIVE の
+// 対応表が memberEnvsByID に、組織の一覧が validateAccounts に通らないか、管理アカウントのほかに ACTIVE の
 // アカウントが無ければ errAWSResponse。
 func readGuardDutyMembers(c *client, partition, project string, org organization) (orgMembers, error) {
 	all, err := listAccounts(c)
@@ -294,33 +322,18 @@ func readGuardDutyMembers(c *client, partition, project string, org organization
 		return orgMembers{}, err
 	}
 
-	envOf := map[string]string{}
+	envOf, err := memberEnvsByID(ids, ident.management)
+	if err != nil {
+		return orgMembers{}, err
+	}
 
-	for env, id := range ids {
-		if env == managementEnv {
-			continue
-		}
-
-		if other, dup := envOf[id]; dup {
-			pair := []string{env, other}
-			slices.Sort(pair)
-
-			return orgMembers{}, xerrors.Wrap(errAWSResponse, "ssm get-parameter: アカウントの ID の対応表で、env "+strings.Join(pair, " と ")+" が同じアカウントに解けます")
-		}
-
-		envOf[id] = env
+	if err := validateAccounts(all); err != nil {
+		return orgMembers{}, err
 	}
 
 	m := orgMembers{names: map[string]string{}, management: ident.management}
-	seen := map[string]bool{}
 
 	for _, a := range all {
-		if seen[a.ID] {
-			return orgMembers{}, xerrors.Wrap(errAWSResponse, "organizations list-accounts: 同じ ID のアカウントが2回在ります")
-		}
-
-		seen[a.ID] = true
-
 		if a.State != "ACTIVE" || a.ID == ident.management {
 			continue
 		}
@@ -391,9 +404,15 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 
 	name := o.project + "-" + guardDutyPolicyKey
 
-	targetIDs, err := checkPolicyTargets(c, r, org, guardDutyPolicyType, name, d.targets)
+	targetIDs, targetsOK, err := checkPolicyTargets(c, r, org, guardDutyPolicyType, name, d.targets)
 	if err != nil {
 		return err
+	}
+
+	// 付け先が宣言と違えば、範囲と実効の policy の行は、宣言の付け先から組んだ範囲では実際の付け先の欠けを ✅ にしうるので、
+	// 判定しない。
+	if !targetsOK {
+		return r.result()
 	}
 
 	got, err := scopeGot(c, members, targetIDs)
@@ -404,6 +423,10 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 	missing, extra := setDiff(want, got)
 	scopeOK := len(missing) == 0 && len(extra) == 0
 	r.check(scopeOK, fmt.Sprintf("policy が覆うアカウントが、宣言の %s（不足 %s、余分 %s）", strings.Join(want, "・"), joinOrNone(missing), joinOrNone(extra)))
+
+	if err := checkMembersPlaced(c, r, members, org, want); err != nil {
+		return err
+	}
 
 	fmt.Fprintf(w, "# 実効の policy と突き合わせるリージョン: %d（%s）\n", len(regions), strings.Join(regions, "・"))
 
