@@ -1178,3 +1178,27 @@ test_violation_folder_writer_other_ci_apply_role if {
 	]
 	folder_said(guardduty_with_base(b))
 }
+
+test_violation_guardduty_expiration_by_date if {
+	dated := {"id": "by-date", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": null, "object_size_less_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 0, "date": "2030-01-01T00:00:00Z", "expired_object_delete_marker": false}]}
+	rules := array.concat(guardduty_lifecycle(0).change.after.rule, [dated])
+	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": rules})), sprintf("%s の規則 by-date の失効が、0 byte を超える object に限られていません", [decl.guardduty_lifecycle_configuration]))
+}
+
+test_violation_guardduty_landing_base_deny_missing if {
+	base := guardduty_base({"ap-northeast-1"})
+	every k in [0, 2] {
+		rest := [x | some i, x in base; i != k]
+		said07(guardduty_with_base(rest), sprintf("%s の Deny %s が、Principal", [decl.guardduty_landing_bucket_policy, base[k].Sid]))
+	}
+	narrowed := json.patch(base[2], [{"op": "replace", "path": "/Principal", "value": {"AWS": folder_writer}}])
+	said07(guardduty_with_base([base[0], base[1], narrowed, base[3]]), sprintf("%s の Deny DenyObjectDeletion が、Principal", [decl.guardduty_landing_bucket_policy]))
+}
+
+test_violation_folder_for_account_without_detector if {
+	location := json.patch(guardduty_location([detector]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": ["444444444444", "555555555555"]}])
+	extra := json.patch(folder_deny({"ap-northeast-1"}), [{"op": "add", "path": "/NotResource/-", "value": sprintf("%s/AWSLogs/555555555555/GuardDuty/ap-northeast-1/", [guardduty_arn])}])
+	base := guardduty_base({"ap-northeast-1"})
+	rcs := replace(valid_full, guardduty_landing_policy_raw(array.concat([base[0], base[1], base[2], extra], array.concat(guardduty_denies, [location, guardduty_write([detector])]))))
+	folder_said(rcs)
+}

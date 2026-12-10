@@ -631,10 +631,10 @@ locals {
   # 決定1・4 が決める。audit-evidence の role は inline policy だけを持つので、customer managed policy の付与と書き込みを置かない。
   audit_evidence_landing_bucket_arns = [for k in ["cfg", "gd"] : "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}${k}-*"]
   # GuardDuty の受けの Bucket の folder（audit-evidence/ADR-0106 決定9）。Bucket Policy が、この role の書き込みを folder の key に限る。
-  # folder の key は委任管理者のアカウントとリージョンを持ち、この root では決まらないので pattern で書き、Bucket の
-  # アカウントをこのアカウントに限る（repository-wide/ADR-0301 決定11）。
+  # Bucket は名前の規則（audit-evidence/ADR-0106 決定1）から組む。folder の key は委任管理者のアカウントとリージョンを持ち、
+  # この root では決まらないので pattern で書き、Bucket のアカウントをこのアカウントに限る（repository-wide/ADR-0301 決定11）。
   own_account_bucket_condition = { StringEquals = { "s3:ResourceAccount" = data.aws_caller_identity.current.account_id } }
-  audit_evidence_folder_arn    = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}gd-*/AWSLogs/*/GuardDuty/*/"
+  audit_evidence_folder_arn    = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}gd-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an/AWSLogs/*/GuardDuty/*/"
   audit_evidence_manage_statements = concat(
     [
       { Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = local.audit_evidence_landing_bucket_arns },

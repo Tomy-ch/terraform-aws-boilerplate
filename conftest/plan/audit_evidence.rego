@@ -483,14 +483,9 @@ deny contains msg if {
 
 # folder を書く role の例外（audit-evidence/ADR-0106 決定6・9）。例外は、サービスでない主体の書き込みの Deny から1つの role を
 # 外す形と、その role の書き込みを folder の key に限る Deny の対だけで、role は受けの Bucket のアカウントの CI の apply の role。
-guardduty_accounts := {v |
-	some s in guardduty_allows(guardduty_body)
-	some v in lib.limiting_values(s, "aws:sourceaccount")
-}
-
-guardduty_regions := {split(d, ":")[3] | some d in guardduty_sources(guardduty_body, "s3:putobject")}
-
-expected_folders := {sprintf("%s/AWSLogs/%s/GuardDuty/%s/", [guardduty_arn, a, r]) | some a in guardduty_accounts; some r in guardduty_regions}
+# folder は書き込みを許す detector の ARN のアカウントとリージョンの組から組む（Allow の要求元のアカウントとリージョンを
+# 別々に集めて掛け合わせると、detector の無いアカウントの folder を通してしまう）。
+expected_folders := {sprintf("%s/AWSLogs/%s/GuardDuty/%s/", [guardduty_arn, split(d, ":")[4], split(d, ":")[3]]) | some d in guardduty_sources(guardduty_body, "s3:putobject")}
 
 # 受けの Bucket の名前（<project>-<env>-audit-gd-<account>-<region>-an）の前半から、log-archive の CI の apply の role
 # （<project>-<env>-ci-apply。deployment-identity の公開契約）を組む。
@@ -533,6 +528,35 @@ folder_denies_match if {
 	b.Condition == {"ArnEquals": {"aws:PrincipalArn": writer}}
 }
 
+# 受けの Bucket の Deny のうち、例外を持たない2文（audit-evidence/ADR-0106 決定6）。サービスでない主体の書き込みの Deny は、
+# folder の例外の対で見る。
+expected_guardduty_landing_denies := {
+	"DenyInsecureTransport": {"actions": {"s3:*"}, "resources": {guardduty_arn, guardduty_objects}, "condition": {"Bool": {"aws:SecureTransport": "false"}}},
+	"DenyObjectDeletion": {"actions": {"s3:DeleteObject", "s3:DeleteObjectVersion"}, "resources": {guardduty_objects}, "condition": {}},
+}
+
+matches_guardduty_landing_deny(sid) if {
+	e := expected_guardduty_landing_denies[sid]
+	some s in lib.statements(guardduty_body)
+	s.Sid == sid
+	s.Effect == "Deny"
+	s.Principal == "*"
+	not s.NotPrincipal
+	not s.NotAction
+	not s.NotResource
+	as_set(s.Action) == e.actions
+	as_set(s.Resource) == e.resources
+	object.get(s, "Condition", {}) == e.condition
+}
+
+deny contains msg if {
+	guardduty_policy
+	guardduty_arn
+	some sid, _ in expected_guardduty_landing_denies
+	not matches_guardduty_landing_deny(sid)
+	msg := sprintf("[PLAN-AUDIT-07] %s の Deny %s が、Principal \"*\" と期待の Action・Resource・Condition を持ちません", [address("guardduty_landing_bucket_policy"), sid])
+}
+
 deny contains msg if {
 	guardduty_policy
 	guardduty_arn
@@ -562,9 +586,19 @@ guardduty_expiration_rules := [rule |
 	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
 	rule.status == "Enabled"
 	some e in object.get(rule, "expiration", [])
+	expires_current(e)
+]
+
+# 日数か日付で現行の版を失効させる（期限切れの delete marker だけを消す規則は当たらない）。
+expires_current(e) if {
 	is_number(object.get(e, "days", null))
 	e.days > 0
-]
+}
+
+expires_current(e) if {
+	is_string(object.get(e, "date", null))
+	e.date != ""
+}
 
 deny contains msg if {
 	after("guardduty_lifecycle_configuration")
@@ -573,11 +607,7 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
-	rule.status == "Enabled"
-	some e in object.get(rule, "expiration", [])
-	is_number(object.get(e, "days", null))
-	e.days > 0
+	some rule in guardduty_expiration_rules
 	not guardduty_expiration_keeps_folders(rule)
 	msg := sprintf("[PLAN-AUDIT-07] %s の規則 %v の失効が、0 byte を超える object に限られていません（folder が失効します）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
 }
@@ -673,7 +703,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-06] %s が、Config に書き込みを許していません", [address("landing_bucket_policy")])
 }
 
-expected_replication_notresources := {sprintf("%s/AWSLogs/%s/Config/*", [bucket_arn, a]) | some a in landing_config} | {sprintf("%s/AWSLogs/%s/GuardDuty/*", [bucket_arn, a]) | some a in guardduty_accounts}
+expected_replication_notresources := {sprintf("%s/AWSLogs/%s/Config/*", [bucket_arn, a]) | some a in landing_config} | {sprintf("%s/AWSLogs/%s/GuardDuty/*", [bucket_arn, split(d, ":")[4]]) | some d in guardduty_sources(guardduty_body, "s3:putobject")}
 
 some_landing_present if landing_present
 

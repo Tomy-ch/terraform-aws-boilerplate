@@ -149,6 +149,7 @@ mock では検出できない故障モードと、それを見るもの:
 - 受けの Bucket（Config と GuardDuty）の版が、保管庫へ複製される前に WORM であること。その間は多くが15分以内で、上限の SLA を持たない。Bucket Policy の Deny か複製のルールを外せる主体が、複製の前の版を消せる（[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)）
 - replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、複製の遅れの分だけ現行の版が保持の切れる前に delete marker で隠れる。版は消えない
 - `FAILED` の版が自動で保管庫へ届くこと。人が Batch Replication の job を作るまで受けの Bucket に残る。job は完了の report を保存しない
+- `writers.guardduty.detectors` のリージョンを減らす変更が、そのままで apply できること。外したリージョンの folder の削除は Bucket Policy の削除の Deny に当たるので、その folder を `removed`（`destroy = false`）で管理から外す変更と一緒に当てる
 - GuardDuty の受けの Bucket の `FAILED` の版を運ぶ人の入口。`make setup-audit-evidence-config-replication-retry` は Config の受けの Bucket だけを扱う（audit-evidence/ADR-0106 決定8 の入口のうち、GuardDuty の受けの Bucket の分は無い）
 - Batch Replication の role が保管庫の inventory の設定を書けないこと。`protect-log-vault` は inventory の文でその role を例外にし、その role の IAM の権限と boundary が拒む
 - `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。log-archive の root の配線のテストは、集合が使うリージョン（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) 決定8）の写しの ap-northeast-1 と us-east-1 とちょうど一致することまでを見る。security の側の委任管理者の指定の集合とは突き合わせない
