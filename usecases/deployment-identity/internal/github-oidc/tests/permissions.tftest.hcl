@@ -4807,7 +4807,9 @@ run "storage_permissions_in_dev" {
   }
   # GuardDuty の受けの Bucket の folder は log-archive にだけ在る。
   assert {
-    condition     = length([for d in [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_read_2.policy] : 1 if strcontains(d, "ReadGuardDutyFolders") || strcontains(d, "audit-gd-")]) == 0
+    condition = length(flatten([for d in [aws_iam_policy.workload.policy, aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy, aws_iam_policy.workload_read_2.policy, aws_iam_policy.workload_3.policy] : [
+      for st in jsondecode(d).Statement : st if st.Effect == "Allow" && length([for r in flatten([try(st.Resource, [])]) : r if strcontains(r, "/GuardDuty/")]) > 0
+    ]])) == 0
     error_message = "dev の読み取りの policy に、GuardDuty の受けの Bucket の folder の読み取りがあります。"
   }
 }

@@ -1237,3 +1237,52 @@ test_violation_guardduty_source_account_differs_from_detector if {
 	write := json.patch(guardduty_write([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
 	said07(replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [location, write]))), sprintf("%s の GuardDuty の Allow AWSGuardDutyWrite の aws:SourceAccount", [decl.guardduty_landing_bucket_policy]))
 }
+
+test_pass_guardduty_expiration_by_date_only if {
+	rule := {"id": "by-date", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": 0, "object_size_less_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 0, "date": "2030-01-01T00:00:00Z", "expired_object_delete_marker": false}]}
+	marker := guardduty_lifecycle(0).change.after.rule[1]
+	count(msgs(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule, marker]})))) == 0
+}
+
+test_violation_guardduty_expiration_and_block_without_size if {
+	every size in [null, 1] {
+		rule := {"id": "and", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": size, "prefix": "AWSLogs/"}], "object_size_greater_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]}
+		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]})), sprintf("%s の規則 and の失効が", [decl.guardduty_lifecycle_configuration]))
+	}
+}
+
+test_violation_guardduty_lifecycle_only_delete_markers if {
+	marker := guardduty_lifecycle(0).change.after.rule[1]
+	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [marker]})), sprintf("%s が、日数か日付で失効させる有効な規則を持ちません", [decl.guardduty_lifecycle_configuration]))
+}
+
+test_violation_guardduty_location_source_account_differs if {
+	other := "arn:aws:guardduty:ap-northeast-1:555555555555:detector/cccc"
+	location := json.patch(guardduty_location([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
+	rcs := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [location, guardduty_write([detector])])))
+	said07(rcs, sprintf("%s の GuardDuty の Allow AWSGuardDutyGetBucketLocation の aws:SourceAccount", [decl.guardduty_landing_bucket_policy]))
+}
+
+test_violation_guardduty_landing_base_deny_shape if {
+	base := guardduty_base({"ap-northeast-1"})
+	every pair in [
+		[0, [{"op": "replace", "path": "/Action", "value": "s3:GetObject"}]],
+		[0, [{"op": "replace", "path": "/Resource", "value": guardduty_arn}]],
+		[0, [{"op": "replace", "path": "/Condition", "value": {"Bool": {"aws:SecureTransport": "true"}}}]],
+		[2, [{"op": "replace", "path": "/Action", "value": "s3:DeleteObject"}]],
+		[2, [{"op": "replace", "path": "/Resource", "value": sprintf("%s/AWSLogs/*", [guardduty_arn])}]],
+	] {
+		broken := json.patch(base[pair[0]], pair[1])
+		b := [x | some i, x in base; i != pair[0]]
+		said07(guardduty_with_base(array.concat(b, [broken])), sprintf("%s の Deny %s が、Principal", [decl.guardduty_landing_bucket_policy, base[pair[0]].Sid]))
+	}
+}
+
+# 保管庫の複製の例外は、書き込みを許す detector のアカウントから組む（Allow の要求元のアカウントからではない）。
+test_violation_vault_replication_prefix_from_source_account if {
+	other := "arn:aws:guardduty:ap-northeast-1:555555555555:detector/cccc"
+	location := json.patch(guardduty_location([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
+	write := json.patch(guardduty_write([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
+	rcs := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [location, write])))
+	replication_deny_said(rcs)
+}

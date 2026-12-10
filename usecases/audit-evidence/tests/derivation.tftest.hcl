@@ -320,6 +320,16 @@ run "both_landings_key_policy_wiring" {
   }
 
   assert {
+    condition = jsonencode({ for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if startswith(s.Sid, "RolesViaS3Replication") }) == jsonencode({
+      RolesViaS3ReplicationRead0  = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"]
+      RolesViaS3ReplicationRead1  = ["arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/*"]
+      RolesViaS3ReplicationWrite0 = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/*"]
+      RolesViaS3ReplicationWrite1 = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/444444444444/GuardDuty/*"]
+    })
+    error_message = "Config と GuardDuty を併せて渡したとき、2つの複製の role の鍵の文が、それぞれの受けの Bucket と保管庫の書き手の prefix を名指していません。"
+  }
+
+  assert {
     condition     = length(module.config_landing) == 1 && length(module.guardduty_landing) == 1
     error_message = "Config と GuardDuty を併せて渡したとき、2つの受けの Bucket が置かれていません。"
   }
