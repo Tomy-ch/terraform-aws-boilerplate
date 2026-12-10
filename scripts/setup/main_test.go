@@ -94,7 +94,12 @@ func Test_entries(t *testing.T) {
 				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
 				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
 			},
-			"account-baseline-preflight-check":  nil,
+			"account-baseline-preflight-check": nil,
+			"account-baseline-deny-probe": {
+				"configservice stop-configuration-recorder", "configservice delete-configuration-recorder", "configservice delete-delivery-channel",
+				"configservice delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
+				"ecr put-registry-scanning-configuration", "ssm update-service-setting", "iam delete-account-alias",
+			},
 			"finops-preflight-check":            nil,
 			"account-baseline-security-contact": {"ssm put-parameter"},
 			"dns-delegation-values":             nil,
@@ -315,6 +320,9 @@ func Test_entries(t *testing.T) {
 		"account-baseline-preflight-check": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return preflightWorld(t, nil)
 		}, "", describeChannel},
+		"account-baseline-deny-probe": {[]string{"-usecase", denyUsecase, "-env", stagingEnv}, func(t *testing.T) *fakeAWS {
+			return denyWorld(t, denyAllSCP(t))
+		}, "tabp\n", denyWrites[0]},
 		"finops-preflight-check": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return finopsWorld(t, nil)
 		}, "", getBudgets},
@@ -412,8 +420,9 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check":                auditFiles(auditRootTF, auditPolicyTF),
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
-		"finops-preflight-check":  opsFiles(),
-		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
+		"account-baseline-deny-probe": denyFiles(t, denyPoliciesTF(t)),
+		"finops-preflight-check":      opsFiles(),
+		"staging-placement-check":     stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 		"output-read-check":         orFiles(),
 		"inspector-preflight-check": inspectorFiles(),
@@ -433,7 +442,7 @@ func Test_entries(t *testing.T) {
 	// 引く partition を資格情報から読む。
 	readsCaller := map[string]bool{
 		"inspector-preflight-check": true, "inspector-member-status": true,
-		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true,
+		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "account-baseline-deny-probe": true,
 		"sectool-aggregator-check": true,
 	}
 
