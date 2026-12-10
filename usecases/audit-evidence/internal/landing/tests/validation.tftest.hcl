@@ -22,14 +22,103 @@ variables {
   notify_topic_arn           = "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-ops-notification"
 }
 
-run "config_source_accounts_rejects_empty" {
+run "writers_reject_neither" {
   command = plan
 
   variables {
     config_source_accounts = []
   }
 
-  expect_failures = [var.config_source_accounts]
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "writers_reject_both" {
+  command = plan
+
+  variables {
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = { "ap-northeast-1" = "76d10d5cf15afcdec2638ed96b47dec7" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "guardduty_rejects_non_account_id" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "33333333333"
+      detectors              = { "ap-northeast-1" = "76d10d5cf15afcdec2638ed96b47dec7" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [var.guardduty]
+}
+
+run "guardduty_rejects_empty_detectors" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = {}
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [var.guardduty]
+}
+
+run "guardduty_rejects_non_region_key" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = { "tokyo" = "76d10d5cf15afcdec2638ed96b47dec7" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [var.guardduty]
+}
+
+run "guardduty_rejects_role_with_path" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = { "ap-northeast-1" = "76d10d5cf15afcdec2638ed96b47dec7" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/ci/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [var.guardduty]
+}
+
+run "guardduty_rejects_opt_in_region" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = { "ap-east-1" = "76d10d5cf15afcdec2638ed96b47dec7" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.this]
 }
 
 run "bucket_rejects_vault_in_other_account" {
@@ -200,4 +289,38 @@ run "config_source_accounts_rejects_non_account_id" {
   }
 
   expect_failures = [var.config_source_accounts]
+}
+
+run "guardduty_rejects_opt_in_region_among_default" {
+  command = plan
+
+  variables {
+    config_source_accounts = []
+    guardduty = {
+      account_id             = "333333333333"
+      detectors              = { "ap-northeast-1" = "aaaa", "me-south-1" = "bbbb" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.this]
+}
+
+# 名前は `<name>-<account>-<region>-an` で、name の33字が Bucket の64字になる。
+run "bucket_rejects_name_of_64_characters" {
+  command = plan
+
+  variables {
+    name = "tabp-log-archive-audit-gd-abcdefg"
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "bucket_accepts_name_of_63_characters" {
+  command = plan
+
+  variables {
+    name = "tabp-log-archive-audit-gd-abcdef"
+  }
 }

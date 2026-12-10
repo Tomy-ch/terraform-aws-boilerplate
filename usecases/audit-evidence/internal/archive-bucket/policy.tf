@@ -9,7 +9,10 @@ locals {
   trail_arn       = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"
   config_accounts = sort(var.writers.config_source_accounts)
   guardduty       = var.writers.guardduty
-  detector_arns   = local.guardduty == null ? [] : [for r, id in local.guardduty.detectors : "arn:${data.aws_partition.current.partition}:guardduty:${r}:${local.guardduty.account_id}:detector/${id}"]
+  replica_prefixes = concat(
+    [for a in local.config_accounts : "${local.bucket_arn}/AWSLogs/${a}/Config/*"],
+    local.guardduty == null ? [] : ["${local.bucket_arn}/AWSLogs/${local.guardduty.account_id}/GuardDuty/*"],
+  )
 
   # Bucket と鍵の設定の変更の拒否は、Bucket Policy ではなく SCP が持つ（audit-evidence/ADR-0102 決定6）。
   deny_statements = [
@@ -81,17 +84,17 @@ locals {
       Resource  = local.objects
       Condition = { Null = { "s3:object-lock-event-hold" = "false" } }
     },
-    # 複製で書けるのは Config の受けの Bucket から届く prefix だけにする（audit-evidence/ADR-0102 決定1）。保持と mode の
+    # 複製で書けるのは、受けの Bucket から届く書き手ごとの prefix だけにする（audit-evidence/ADR-0102 決定1）。保持と mode の
     # 条件キーは s3:ReplicateObject に無いので、replica が保持を運べないことは複製元が Object Lock を持たないことで保つ。
     merge(concat(
       [{
-        Sid       = "DenyReplicationOutsideConfig"
+        Sid       = "DenyReplicationOutsideLandings"
         Effect    = "Deny"
         Principal = "*"
         Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
       }],
-      [for r in [local.objects] : { Resource = r } if length(local.config_accounts) == 0],
-      [for a in [local.config_accounts] : { NotResource = [for x in a : "${local.bucket_arn}/AWSLogs/${x}/Config/*"] } if length(a) > 0],
+      [for r in [local.objects] : { Resource = r } if length(local.replica_prefixes) == 0],
+      [for p in [local.replica_prefixes] : { NotResource = p } if length(p) > 0],
     )...),
   ]
 
@@ -129,74 +132,14 @@ locals {
   ]
 }
 
-# 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の4文。Deny は Principal を
-# GuardDuty に限るので、CloudTrail の書き込みに当たらない（audit-evidence/ADR-0102 決定5）。
-locals {
-  guardduty_statements = flatten([for g in local.guardduty == null ? [] : [local.guardduty] : [
-    {
-      Sid       = "DenyGuardDutyUnencryptedObjectUploads"
-      Effect    = "Deny"
-      Principal = { Service = "guardduty.amazonaws.com" }
-      Action    = "s3:PutObject"
-      Resource  = local.objects
-      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
-    },
-    {
-      Sid       = "DenyGuardDutyIncorrectEncryptionHeader"
-      Effect    = "Deny"
-      Principal = { Service = "guardduty.amazonaws.com" }
-      Action    = "s3:PutObject"
-      Resource  = local.objects
-      Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } }
-    },
-    {
-      Sid       = "AWSGuardDutyGetBucketLocation"
-      Effect    = "Allow"
-      Principal = { Service = "guardduty.amazonaws.com" }
-      Action    = "s3:GetBucketLocation"
-      Resource  = local.bucket_arn
-      Condition = { StringEquals = {
-        "aws:SourceAccount" = g.account_id
-        "aws:SourceArn"     = local.detector_arns
-      } }
-    },
-    {
-      Sid       = "AWSGuardDutyWrite"
-      Effect    = "Allow"
-      Principal = { Service = "guardduty.amazonaws.com" }
-      Action    = "s3:PutObject"
-      Resource  = "${local.bucket_arn}/AWSLogs/${g.account_id}/GuardDuty/*"
-      Condition = { StringEquals = {
-        "aws:SourceAccount" = g.account_id
-        "aws:SourceArn"     = local.detector_arns
-      } }
-    },
-  ]])
-}
-
 resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.guardduty_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements)
   })
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
   depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
-
-  lifecycle {
-    # opt-in のリージョンの GuardDuty は Regional の service principal で書く（GuardDuty User Guide「Exporting generated
-    # findings to Amazon S3」）。文はその principal を組まないので受けない。
-    precondition {
-      condition     = alltrue([for r, _ in local.guardduty == null ? {} : local.guardduty.detectors : contains(module.default_regions.by_partition[data.aws_partition.current.partition], r)])
-      error_message = "writers.guardduty.detectors は、既定で有効なリージョン（modules/default-regions。opt-in でないもの）だけにしてください。"
-    }
-  }
-}
-
-module "default_regions" {
-  source = "../../../../modules/default-regions"
-
-  home_region = data.aws_region.current.region
 }

@@ -3,7 +3,9 @@
 # e38a8e0a（tag）: tag は共通の単一入力でだけ付ける（ADR-0204 決定5）。この module はその入力を持たない。撤回: 共通の tag 入力を配線したとき。
 
 locals {
-  rule_id = "config-to-vault"
+  rule_id = local.guardduty == null ? "config-to-vault" : "guardduty-to-vault"
+  # 保管庫の、この書き手の prefix にだけ複製する（audit-evidence/ADR-0106 決定4）。
+  vault_writer_prefixes = local.guardduty == null ? [for a in local.config_accounts : "${local.vault_arn}/AWSLogs/${a}/Config/*"] : ["${local.vault_arn}/AWSLogs/${local.guardduty.account_id}/GuardDuty/*"]
 }
 
 # trust に条件を付けない（audit-evidence/ADR-0106 決定4）。
@@ -48,10 +50,10 @@ resource "aws_iam_role_policy" "replication" {
         Resource = "${local.bucket_arn}/*"
       },
       {
-        Sid      = "ReplicateConfig"
+        Sid      = "Replicate${local.writer_label}"
         Effect   = "Allow"
         Action   = ["s3:ReplicateObject", "s3:ReplicateTags"]
-        Resource = [for a in local.config_accounts : "${local.vault_arn}/AWSLogs/${a}/Config/*"]
+        Resource = local.vault_writer_prefixes
       },
     ]
   })

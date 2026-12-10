@@ -100,7 +100,7 @@ variable "management_account_id" {
 }
 
 variable "log_archive_account_id" {
-  description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey を与えない。"
+  description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey と、security の GuardDuty の finding の書き出し先（log-archive の GuardDuty の受けの Bucket）の S3 の権限を与えない。"
   type        = string
   default     = null
 }

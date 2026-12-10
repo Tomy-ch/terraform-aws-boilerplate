@@ -26,7 +26,7 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
    - アクセスログの delivery がただ1つで、Log Group へ送ること
    - `env/log-archive/main.tf` の `config_source_envs` が空でなければ、Config の受けの Bucket（`<project>-log-archive-audit-cfg-<アカウント ID>-<region>-an`）について次も出す（空なら受けの Bucket を読まない）
      - Object Lock が有効でないこと（Config は Object Lock の既定の保持を持つ Bucket へ配信できない。[audit-evidence/ADR-0106](../../usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md)）
-     - Bucket Policy の文の Sid と Effect が `usecases/audit-evidence/internal/config-landing/policy.tf` の文と一致し、Config の配信元ごとの文（`AWSConfigBucketDelivery<アカウント ID>`）が `config_source_envs` の数だけ在ること
+     - Bucket Policy の文の Sid と Effect が `usecases/audit-evidence/internal/landing/policy.tf` の文と一致し、Config の配信元ごとの文（`AWSConfigBucketDelivery<アカウント ID>`）が `config_source_envs` の数だけ在ること
      - 複製のルールがただ1つの `config-to-vault` で、Enabled で、送り先が保管庫であること
      - 複製の失敗と滞りの alarm（`<project>-log-archive-audit-cfg-replication-failed`・`-delayed`）がそれぞれただ1つで、3つの通知先がどれも ops-notification の Topic だけであること。状態は見ない（複製が無い間は metrics が出ない）
 
@@ -68,7 +68,7 @@ make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の pr
 行に出るのは、env の名前・件数・渡した `SINCE` の時刻・保持の日数と起点の差で、アカウントの ID・object の key・Bucket の名前は出ない。aws の失敗の行は、error code と操作の名前だけである。宣言の配信元が在り、対応表を読めたときは、資格情報のアカウントが対応表の log-archive でなければ、受けの Bucket を読む前に 1 で止まる。別のアカウントの資格情報では、多くはその前に、保管庫が見つからず 2 で止まる。この入口が保証しないことは次のとおりである。
 
 - 配信元ごとに読む object は1つである。region ごとの配信と、その後も配信が続いていることは見ない
-- 配信の文の、`aws:SourceAccount` のほかの条件（`s3:x-amz-acl`）は見ない。受けの Bucket の配信元ごとでない文も見ない（書き手の前の確認が Sid と Effect を見る。文の全体は、宣言の側を `usecases/audit-evidence/internal/config-landing/tests/` の Unit Test が固定する）
+- 配信の文の、`aws:SourceAccount` のほかの条件（`s3:x-amz-acl`）は見ない。受けの Bucket の配信元ごとでない文も見ない（書き手の前の確認が Sid と Effect を見る。文の全体は、宣言の側を `usecases/audit-evidence/internal/landing/tests/` の Unit Test が固定する）
 - key の日の段が `SINCE` の前日より古い object は、`LastModified` が `SINCE` 以後でも数えない
 - 宣言の配信元が0件のときは、受けの Bucket と Bucket Policy が残っていても読まない
 - 別の組織に同じ名前の環境が在る場合は見分けない

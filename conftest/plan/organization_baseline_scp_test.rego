@@ -79,7 +79,6 @@ inspector_policy(address, doc) := change(address, "aws_organizations_policy", {
 	"content": json.marshal(doc),
 })
 
-
 unused_not_actions := ["iam:*", "organizations:*", "sts:*"]
 
 unused_account_ids := {
@@ -145,6 +144,8 @@ vault_role_actions := [
 
 vault_batch_replication := "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication"
 
+vault_gd_batch_replication := "arn:aws:iam::*:role/tabp-log-archive-audit-gd-batch-replication"
+
 # policies.tf の9つの文と同じ形。
 vault_statements := [
 	{"Sid": "Bucket", "Effect": "Deny", "Action": vault_bucket_actions, "Resource": "arn:aws:s3:::tabp-log-archive-audit-*", "Condition": object.union(vault_exception, {"Null": {"aws:AssumedRoot": "true"}})},
@@ -153,9 +154,9 @@ vault_statements := [
 	{"Sid": "Log", "Effect": "Deny", "Action": vault_log_actions, "Resource": vault_log_resources, "Condition": vault_exception},
 	{"Sid": "ResourcePolicy", "Effect": "Deny", "Action": ["logs:DeleteResourcePolicy", "logs:PutResourcePolicy"], "Resource": "*", "Condition": object.union(vault_exception, {"StringEquals": {"aws:PrincipalAccount": "222222222222"}})},
 	{"Sid": "Alarm", "Effect": "Deny", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutLogAlarm", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"], "Resource": "arn:aws:cloudwatch:*:*:alarm:tabp-log-archive-audit*", "Condition": vault_exception},
-	{"Sid": "Inventory", "Effect": "Deny", "Action": "s3:PutInventoryConfiguration", "Resource": "arn:aws:s3:::tabp-log-archive-audit-*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-log-archive-ci-apply", vault_batch_replication]}}},
+	{"Sid": "Inventory", "Effect": "Deny", "Action": "s3:PutInventoryConfiguration", "Resource": "arn:aws:s3:::tabp-log-archive-audit-*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-log-archive-ci-apply", vault_batch_replication, vault_gd_batch_replication]}}},
 	{"Sid": "Role", "Effect": "Deny", "Action": vault_role_actions, "Resource": "arn:aws:iam::*:role/tabp-log-archive-audit-*", "Condition": vault_exception},
-	{"Sid": "ReplicationRolePass", "Effect": "Deny", "Action": "iam:PassRole", "Resource": "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication", "Condition": vault_exception},
+	{"Sid": "ReplicationRolePass", "Effect": "Deny", "Action": "iam:PassRole", "Resource": ["arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication", "arn:aws:iam::*:role/tabp-log-archive-audit-gd-replication"], "Condition": vault_exception},
 ]
 
 sandbox_address := "module.o.aws_organizations_account.this[\"sandbox\"]"
@@ -917,7 +918,7 @@ kind_labels := ["そのほか", "Config"]
 
 exception_wants := ["メンバーの env の CI の apply の role", "メンバーの env の CI の apply の role と sandbox の Config の検証の role"]
 
-expected_exceptions := [{v | some v in apply_roles("tabp")}, {v | some v in apply_roles("tabp")} | {config_role}]
+expected_exceptions := [{v | some v in apply_roles("tabp")}, ({v | some v in apply_roles("tabp")} | {config_role})]
 
 r1(n) := sprintf("[PLAN-ORG-09] deny-baseline-stop の文が %d つです。Config の Action の文と、そのほかの Action の文の2つだけにしてください", [n])
 
@@ -969,6 +970,7 @@ test_pass_baseline_stop_exception_order if {
 
 test_pass_baseline_stop_follows_sandbox_id if {
 	statements := swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), ["arn:aws:iam::555555555555:role/tabp-sandbox-ci-integration-config"])))
+
 	# deny-enable-region の使うリージョンの外への要求の拒否の例外も sandbox のアカウントの ID で名指すので、同じ ID に揃える。
 	unused := json.patch(unused_statement, [{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": [replace(v, "444444444444:", "555555555555:") | some v in unused_exceptions]}])
 	rcs := replace_rc(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})), policy("deny-enable-region", {"Type": "SERVICE_CONTROL_POLICY", "Statement": [enable_region_statement, unused]}))
@@ -1158,7 +1160,7 @@ test_violation_baseline_stop_exception_elements if {
 test_violation_baseline_stop_third_statement if {
 	third := baseline_statement("DenyBaselineConfigStopAgain", baseline_config_actions, apply_roles("tabp"))
 	got := baseline_violations([other_statement, config_statement, third])
-	got == ({r1(3), r_exception(2, 1, set(), {config_role})} | {r8(a) | some a in lower_set(baseline_config_actions)})
+	got == {r1(3), r_exception(2, 1, set(), {config_role})} | {r8(a) | some a in lower_set(baseline_config_actions)}
 }
 
 test_violation_baseline_stop_single_statement if {
@@ -1410,6 +1412,8 @@ test_violation_vault_narrow_resource if {
 test_violation_vault_narrow_role_resource if {
 	vault_has(vault_with(7, with_key(vault_statements[7], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-*")), "[PLAN-ORG-11] protect-log-vault が iam:deleterole を role について")
 	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を replication-role について")
+	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を guardduty-replication-role について")
+	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-gd-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を replication-role について")
 	vault_has(vault_with(6, with_key(vault_statements[6], "Resource", "arn:aws:s3:::tabp-log-archive-audit-cfg-*")), "[PLAN-ORG-11] protect-log-vault が s3:putinventoryconfiguration を inventory について")
 }
 
@@ -1425,6 +1429,7 @@ test_violation_vault_inventory_other_exception if {
 	every v in [
 		"arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication",
 		"arn:aws:iam::*:role/zzz-log-archive-audit-cfg-batch-replication",
+		"arn:aws:iam::*:role/tabp-log-archive-audit-gd-replication",
 		"arn:aws:iam::*:role/tabp-log-archive-audit-*",
 	] {
 		vault_has(vault_with(6, with_key(vault_statements[6], "Condition", {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-log-archive-ci-apply", v]}})), "[PLAN-ORG-11] protect-log-vault の条件 ArnNotLike")
@@ -2147,7 +2152,6 @@ test_violation_detection_security_account_unknown if {
 test_violation_detection_empty_statement if {
 	detection_has([], "[PLAN-ORG-12] deny-detection-stop が guardduty:deletedetector を any について拒んでいません")
 }
-
 
 # Inspector の有効化の policy（PLAN-ORG-13 と、Inspector の policy に掛かる PLAN-ORG-00・-01・-02）。
 base_without_inspector := [c | some c in base; c.address != inspector_address]
