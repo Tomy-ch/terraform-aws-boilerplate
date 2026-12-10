@@ -130,7 +130,7 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。
 
-finding の書き出しはいま外している（[security-tooling の README](../../usecases/security-tooling/README.md#finding-の書き出しを外している理由と戻す条件)）。戻すまで、この手順は行わない。入口は、書き出し先の module の呼び出しが無いので、宣言の読みで止まる。
+finding の書き出しはいま外している（[security-tooling の README](../../usecases/security-tooling/README.md#finding-の書き出しを外している理由と戻す条件)）。戻すまで、この手順は行わない。打っても、入口はアカウントと組織と共有の ID の一覧を読んだ後、書き出し先の module の呼び出しが無いので宣言の読みで誤りとして止まり、GuardDuty は呼ばない。
 
 ```sh
 make setup-security-tooling-export-check PROFILE=<security の profile>

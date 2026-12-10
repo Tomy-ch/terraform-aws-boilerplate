@@ -106,7 +106,7 @@ unsupported:
 ## 依存するユースケースと apply の順序
 
 - ユースケース: `audit-evidence`（log-archive のアカウント）、`ops-notification`（security のアカウント）、`organization-baseline`（委任管理者の指定、アカウントの ID の一覧の共有）、`deployment-identity`（security のアカウントの apply の role と permissions boundary）
-- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、GuardDuty の finding の通知の rule と queue の権限、finding の書き出し先の権限、Config の aggregator の権限と Config への PassRole、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す。保管庫の Bucket Policy と鍵の Key Policy が、`writers.guardduty` の detector の書き出しを許す）、CloudTrail と Config の信頼アクセス（人の手順 3.9）と、Config の委任管理者の指定（管理アカウントの identity root）
+- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、GuardDuty の finding の通知の rule と queue の権限、finding の書き出し先の権限（書き出し先を root から呼ぶとき）、Config の aggregator の権限と Config への PassRole、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す。書き出し先を root から呼ぶときは、保管庫の Bucket Policy と鍵の Key Policy が、`writers.guardduty` の detector の書き出しを許す）、CloudTrail と Config の信頼アクセス（人の手順 3.9）と、Config の委任管理者の指定（管理アカウントの identity root）
 - 判断 Issue: #473（このユースケース）、#610（break-glass と root の通知）
 
 ## 検証方法
@@ -157,7 +157,7 @@ mock では検出できない故障モード:
 - 原因の候補（どれかは確定していない）
   - [security-tooling/ADR-0104](docs/adr/0104-guardduty-finding-export.md) の公式推奨からの逸脱2つ（書き出しの前に folder を作らないこと、設定する主体に `s3:GetBucketLocation`・`s3:PutObject` を与えないこと）
   - Object Lock の既定の保持を持つ保管庫への書き込み（Amazon S3 User Guide は、保持の掛かる upload に `Content-MD5` か checksum の header を求める。同じ保管庫への Config の確かめの書き込みは受け付けられない。audit-evidence/ADR-0106）
-- 呼ばない間も残すもの: 内部 module `internal/finding-export` とその Unit Test、人の入口 `make setup-security-tooling-export-check`（呼び出しが無い間は、宣言の読みで止まる）、security の CI の role の書き出し先の権限（`deployment-identity`）、保管庫の Bucket Policy と鍵の Key Policy の GuardDuty の文（log-archive の `writers.guardduty`）
+- 呼ばない間も残すもの: 内部 module `internal/finding-export` とその Unit Test、人の入口 `make setup-security-tooling-export-check`（呼び出しが無い間は、アカウントと組織と共有の ID の一覧を読んだ後、宣言の読みで誤りとして止まり、GuardDuty は呼ばない）、security の CI の role の書き出し先の権限（`deployment-identity`）、保管庫の Bucket Policy と鍵の Key Policy の GuardDuty の文（log-archive の `writers.guardduty`）
 - 戻す条件: 原因を確かめ、保管庫の Bucket Policy を弱めずに書ける宛先（Config と同じ受けの Bucket と複製の形。audit-evidence/ADR-0106）を log-archive へ当てた後に、宛先をそこへ向けて呼び出しを戻す。宛先を変えるので、ADR-0104 の改定を伴う
 
 ## 保証しないもの
@@ -169,7 +169,7 @@ mock では検出できない故障モード:
 - trail が配信先へ実際に届くこと（実環境の観測）
 - 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ、trail の Log Group の鍵の rotation の無効化と grant の作成、GuardDuty の finding の書き出し先の作成・変更・削除）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
 - GuardDuty の finding の通知について: GuardDuty が有効であること、provider の region のほかのリージョンの finding の通知、EventBridge が dead-letter queue へ書けること、alarm の通知が人に届くこと（alarm は finding と同じ Topic に依る）、Topic が受け取った後の配送、経路が壊れていた間の通知の送り直し、通知がちょうど1回届くこと。一覧は [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の保証範囲が持つ
-- GuardDuty の finding が保管庫へ書き出されること。書き出しは外しており、finding は GuardDuty にだけ 90 日残る
+- GuardDuty の finding が保管庫へ書き出されること。書き出しを外している間、このユースケースは書き出し先を置かない
 - Config の aggregator について: 委任管理者から、いまの登録のまま作れること、Config が role を引き受けられること、集まるアカウントとリージョンの範囲、集めたデータが残ること、`deny-detection-stop` を Security の OU に付けるまでの間に、security のほかの主体が role と aggregator を変えないこと。一覧は [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
