@@ -597,6 +597,15 @@ test_violation_unused_regions_break_glass_exceptions if { # v1.0.0 で削除: #1
 	} # v1.0.0 で削除: #141
 } # v1.0.0 で削除: #141
 
+# break-glass の role の path が plan で決まらなければ、6つを組めないので、CI の role の 12 だけの文でも落とす。 v1.0.0 で削除: #141
+test_violation_unused_regions_break_glass_unknown if { # v1.0.0 で削除: #141
+	bg := "module.b.aws_iam_role.this" # v1.0.0 で削除: #141
+	unknown := {"address": bg, "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-break-glass"}, "after_unknown": {"path": true}}} # v1.0.0 で削除: #141
+	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": unused_ci_exceptions}]) # v1.0.0 で削除: #141
+	inp := fixture.plan(array.concat(array.concat([c | some c in base; c.address != bg], [unknown]), array.concat([policy(k, d) | some k, d in docs], valid_attachments))) # v1.0.0 で削除: #141
+	fixture.has("[PLAN-ORG-15] v1.0.0 までの break-glass の role の例外の6つを", p.deny) with input as inp with data.policy_plan as pp(decl) # v1.0.0 で削除: #141
+} # v1.0.0 で削除: #141
+
 # 12個すべてを別の project に揃えても、policy の名前の project と違えば落とす。
 test_violation_unused_regions_exceptions_other_project if {
 	others := [replace(v, "role/tabp-", "role/other-") | some v in unused_exceptions]

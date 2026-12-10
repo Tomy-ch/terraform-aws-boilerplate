@@ -1537,6 +1537,11 @@ unused_extra_exceptions := want if { # v1.0.0 で削除: #141
 	count(want) == 6 # v1.0.0 で削除: #141
 } # v1.0.0 で削除: #141
 
+# 6つを組めないと、追加の例外は既定の空になり、CI の role の 12 だけの文も通るので、組めないことを落とす。 v1.0.0 で削除: #141
+deny contains unused_break_glass_unknown_message if count(unused_extra_exceptions) != 6 # v1.0.0 で削除: #141
+
+unused_break_glass_unknown_message := "[PLAN-ORG-15] v1.0.0 までの break-glass の role の例外の6つを、宣言のアカウントの ID と plan の break-glass の role の path と名前から組めません" if content("deny-enable-region") # v1.0.0 で削除: #141
+
 declared_account_id(env) := after(accounts[env].address).id
 
 # not の中の関数の呼び出しは not の外へ出されるので、ID が未定義のとき規則ごと黙る。比べは別の規則に置く。

@@ -193,7 +193,10 @@ func run(args []string, out io.Writer, d deps) error {
 	}
 
 	// session の role は plan か apply で必ず何かを呼ぶので、event が1件も見えないのは、反映の遅れか取りこぼしである。
+	// 引けなかったリージョンが在れば、そこに event が在りうるので名指す。
 	if found.seen == 0 {
+		printUnreadRegions(out, found.unreadRegions)
+
 		return errNoEvents
 	}
 
@@ -510,15 +513,22 @@ func report(out io.Writer, f keyFindings, keys int, memberChecked, raw bool) err
 			"例外の CI の role のそこでの失敗は、この手順では読めません\n", len(f.memberSkipped), strings.Join(f.memberSkipped, "・"))
 	}
 
-	if len(f.unreadRegions) > 0 {
-		fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
-			"そのリージョンの失敗は、この手順では読めません\n", len(f.unreadRegions), strings.Join(f.unreadRegions, "・"))
-	}
+	printUnreadRegions(out, f.unreadRegions)
 
 	_, err := fmt.Fprintf(out, "CloudTrail: session の key %d 件、メンバーの key %d 件、読めた event %d 件、失敗した event %d 件\n",
 		keys, len(f.members), f.seen, len(f.failed))
 
 	return err
+}
+
+// printUnreadRegions は、session の key を引けなかった使うリージョンの外のリージョンを名指します。
+func printUnreadRegions(out io.Writer, regions []string) {
+	if len(regions) == 0 {
+		return
+	}
+
+	fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
+		"そのリージョンの失敗は、この手順では読めません\n", len(regions), strings.Join(regions, "・"))
 }
 
 // eventLine は、失敗した event を公開の文法の1行にします。

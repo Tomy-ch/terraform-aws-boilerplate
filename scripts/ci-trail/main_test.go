@@ -377,6 +377,23 @@ func Test_run(t *testing.T) {
 		assert.Contains(t, out.String(), "⚠️ session の key を、使うリージョンの外の 1 リージョン（us-west-2）で引けませんでした。")
 	})
 
+	t.Run("使うリージョンで event が0件で、外のリージョンで引けなければ、errNoEvents とともにそのリージョンを名指す", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			calls []string
+			out   bytes.Buffer
+		)
+
+		responses := map[string][]byte{
+			"AttributeValue=AssumeRoleWithWebIdentity":                        trailJSON(t, assumed("gha-8-1", sessionKey)),
+			"--region us-west-2 --lookup-attributes AttributeKey=AccessKeyId": nil,
+		}
+
+		require.ErrorIs(t, run(baseArgs(t), &out, testDeps(t, responses, &calls)), errNoEvents)
+		assert.Contains(t, out.String(), "⚠️ session の key を、使うリージョンの外の 1 リージョン（us-west-2）で引けませんでした。")
+	})
+
 	// メンバーでは、使うリージョンの外の人の要求を SCP が拒むので、使うリージョン（root の region と us-east-1）だけを引く。
 	t.Run("メンバーの key は使うリージョンだけで引き、引かなかったリージョンを名指す", func(t *testing.T) {
 		t.Parallel()
@@ -934,5 +951,28 @@ func Test_eventLine(t *testing.T) {
 		line := eventLine(eventOf(t, deniedEvent("us-east-1")))
 		assert.True(t, publicdiag.Valid(line), line)
 		assert.NotContains(t, line, "111111111111")
+	})
+}
+
+func Test_printUnreadRegions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("引けなかったリージョンを数と名前で出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		printUnreadRegions(&out, []string{"eu-west-1", "us-west-2"})
+		assert.Equal(t, "⚠️ session の key を、使うリージョンの外の 2 リージョン（eu-west-1・us-west-2）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
+			"そのリージョンの失敗は、この手順では読めません\n", out.String())
+	})
+
+	t.Run("無ければ何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		printUnreadRegions(&out, nil)
+		assert.Empty(t, out.String())
 	})
 }
