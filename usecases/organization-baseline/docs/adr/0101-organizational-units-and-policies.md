@@ -53,7 +53,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 12. 使うリージョンの外への要求の拒否は、AWS の例の SCP（aws-samples/service-control-policy-examples の「Deny access to AWS based on the requested AWS Region」）の形で書く。`Effect` は Deny、`NotAction` は例の一覧のまま、`Resource` は `"*"`、条件は `StringNotEquals aws:RequestedRegion`（使うリージョン）と `ArnNotLike aws:PrincipalArn`（例外）に、決定8 のための `Null aws:AssumedRoot = "true"` を足す。例外は、既定で有効な全リージョンの統制を読み書きするメンバーの env の CI の plan・apply の role で、名前とその env のアカウントの ID の両方で限る。break-glass の role は例外にしない（決定9・11）。PolicyStaging で試す間は、この文を別の SCP `deny-unused-regions` に置き、最終の付け先へ広げる変更で `deny-enable-region` へ移して `deny-unused-regions` を消す。別の SCP のまま広げると、最終の付け先に Sandbox を含むので PolicyStaging に写しが残り、PolicyStaging の SCP が上限に達して次の policy を試せない（決定4）。
     v1.0.0 までは、メンバーの env の break-glass の role を例外に足す（決定9 の但し書き）。 <!-- v1.0.0 で削除: #141 -->
 13. Amazon Inspector の有効化の policy（`inspector-scans`）で、Inspector の scan を有効にする。有効にする scan type と、scan type ごとのリージョンは security-tooling/ADR-0401 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 決定8 の使うリージョンの内に限る。`disable_in_regions` は空とし、`ALL_SUPPORTED` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。付けは Inspector の委任管理者の指定の後に行う。管理アカウントには付けない。
-14. Amazon GuardDuty の有効化の policy（`guardduty-enablement`）で、GuardDuty と保護プランを有効にする。有効にする保護プランとリージョンは security-tooling/ADR-0402 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 決定8 の使うリージョンの内に限り、リージョンごとのブロックで書き、`default` のブロックを置かない。`disabled` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。付けは GuardDuty の委任管理者の指定の後に行う。
+14. Amazon GuardDuty の有効化の policy（`guardduty-enablement`）で、GuardDuty と保護プランを有効にする。有効にする保護プランとリージョンは security-tooling/ADR-0402 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 決定8 の使うリージョンの内に限り、リージョンごとのブロックで書き、`default` のブロックを置かない。`disabled` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。管理アカウントには直に付け、付ける前に、管理アカウントに GuardDuty の service-linked role を同じ root で置く（role が無ければ、policy は管理アカウントで GuardDuty を有効にしない）。付けは GuardDuty の委任管理者の指定の後に行う。
 
 ## 公式推奨からの逸脱
 
@@ -138,7 +138,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 保証しないこと: `deny-detection-stop` の下で、有効化の policy がサービスを有効にできること。付けた時点の sandbox には、この SCP が効いていなかった。policy による有効化を行う主体を、AWS の文書は述べない
 - 保証しないこと: 新しい組織を一から立てるとき、信頼アクセスと委任管理者の指定の前に、型の有効化を AWS が受け入れること
 - 保証しないこと: 管理アカウントの Inspector。この policy は OU に付き、管理アカウントは OU に入れない
-- 保証しないこと: 管理アカウントの GuardDuty。この policy は OU に付き、管理アカウントは OU に入れない
+- 保証しないこと: 管理アカウントに role を置いた直後の付けで、GuardDuty が role を見つけること（IAM の反映の遅れ）
 - 保証しないこと: メンバーと委任管理者が、policy の持つ scan type を止める操作を拒まれること（AWS の仕様。拒まれなければ止まる要求なので、実環境で試さない）。型を無効にしたときと、policy を外したときの動き
 
 ## 検証方法
