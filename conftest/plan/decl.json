@@ -585,9 +585,13 @@
           "DenyLockoutSafetyBypass",
           "DenyBootstrapAnomalyDetectionChange",
           "DenyBaselineOutsideRegions",
-          "DenyBaselineConfigOutsideUsedRegions",
-          "DenyFindingExportOutsideUsedRegions"
+          "DenyBaselineConfigOutsideUsedRegions"
         ],
+        "env_only_apply_denies": {
+          "security": [
+            "DenyFindingExportOutsideUsedRegions"
+          ]
+        },
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
         "image_registry_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]"
