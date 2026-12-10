@@ -31,7 +31,7 @@ const (
 	auditLandingPolicyFile = "internal/landing/policy.tf"
 	// auditReplicationRule は、受けの Bucket から保管庫への複製のルールの ID（audit-evidence/ADR-0106 決定3）。
 	auditReplicationRule = "config-to-vault"
-	// auditRetryDescription は、複製に失敗した版を運ぶ job の Description。確認はこれで job を見分ける。
+	// auditRetryDescription は、Config の受けの Bucket の複製に失敗した版を運ぶ job の Description。
 	auditRetryDescription = auditReplicationRule + " FAILED retry"
 	// auditConfigDelivery は、Config の配信元のアカウントごとの文の Sid の接頭辞（Sid は接頭辞にアカウント ID を続ける）。
 	auditConfigDelivery = "AWSConfigBucketDelivery"
@@ -64,8 +64,27 @@ type auditVault struct {
 
 	landing           string
 	landingARN        string
+	landingRule       string
 	replicationAlarms []string
 	batchRoleARN      string
+}
+
+// landingWriter は、受けの Bucket の書き手の種類（audit-evidence/ADR-0106 決定1）。token は名前の
+// `<project>-<env>-audit-<token>`、rule は複製のルールの ID（決定3）、label は出力に使う書き手の名前。
+type landingWriter struct {
+	token string
+	rule  string
+	label string
+}
+
+var (
+	configLanding    = landingWriter{token: "cfg", rule: auditReplicationRule, label: "Config"}
+	guarddutyLanding = landingWriter{token: "gd", rule: "guardduty-to-vault", label: "GuardDuty"}
+)
+
+// retryDescription は、その書き手の受けの Bucket の複製に失敗した版を運ぶ job の Description。確認はこれで job を見分ける。
+func (w landingWriter) retryDescription() string {
+	return w.rule + " FAILED retry"
 }
 
 func readCaller(c *client) (auditCaller, error) {
@@ -324,10 +343,15 @@ func literalText(expr hclsyntax.Expression) string {
 	return v.AsString()
 }
 
-// auditNames は、log-archive のアカウント la の保管庫の名前を組む。
+// auditNames は、log-archive のアカウント la の保管庫と Config の受けの Bucket の名前を組む。
 func auditNames(project, region string, la auditCaller) auditVault {
+	return auditNamesFor(project, region, la, configLanding)
+}
+
+// auditNamesFor は、log-archive のアカウント la の保管庫と、書き手 w の受けの Bucket の名前を組む。
+func auditNamesFor(project, region string, la auditCaller, w landingWriter) auditVault {
 	base := project + "-" + auditEnv + "-audit"
-	landing := base + "-cfg"
+	landing := base + "-" + w.token
 	suffix := "-" + la.account + "-" + region + "-an"
 	bucket := base + suffix
 	source := base + "-access-log"
@@ -348,6 +372,7 @@ func auditNames(project, region string, la auditCaller) auditVault {
 
 		landing:           landing + suffix,
 		landingARN:        s3ARN + landing + suffix,
+		landingRule:       w.rule,
 		replicationAlarms: []string{landing + "-replication-failed", landing + "-replication-delayed"},
 		batchRoleARN:      "arn:" + la.partition + ":iam::" + la.account + ":role/" + landing + "-batch-replication",
 	}
@@ -656,9 +681,9 @@ func readLandingReplication(c *client, v auditVault) ([]replicationRule, error) 
 	return resp.Config.Rules, nil
 }
 
-// replicatesToVault は、複製のルールがただ1つの auditReplicationRule で、Enabled で保管庫へ送ること。
+// replicatesToVault は、複製のルールがただ1つの受けの Bucket のルールで、Enabled で保管庫へ送ること。
 func replicatesToVault(rules []replicationRule, v auditVault) bool {
-	return len(rules) == 1 && rules[0].ID == auditReplicationRule && rules[0].Status == "Enabled" && rules[0].Destination.Bucket == v.bucketARN
+	return len(rules) == 1 && rules[0].ID == v.landingRule && rules[0].Status == "Enabled" && rules[0].Destination.Bucket == v.bucketARN
 }
 
 func checkLandingReplication(c *client, r *report, v auditVault) error {
@@ -667,8 +692,8 @@ func checkLandingReplication(c *client, r *report, v auditVault) error {
 		return err
 	}
 
-	one := len(rules) == 1 && rules[0].ID == auditReplicationRule
-	r.check(one, fmt.Sprintf("受けの Bucket の複製のルールがただ1つの %s（%d 件）", auditReplicationRule, len(rules)))
+	one := len(rules) == 1 && rules[0].ID == v.landingRule
+	r.check(one, fmt.Sprintf("受けの Bucket の複製のルールがただ1つの %s（%d 件）", v.landingRule, len(rules)))
 
 	if one {
 		r.check(replicatesToVault(rules, v), "複製のルールが Enabled で、送り先が保管庫")
@@ -812,22 +837,22 @@ func checkAuditDescribeKey(o options, c *client, w io.Writer) error {
 	return r.result()
 }
 
-// retryConfigReplication は、log-archive のアカウントの資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
-// 運ぶ S3 Batch Replication の job を作る（audit-evidence/ADR-0106 決定8）。manifest は S3 が生成し、manifest と
+// retryReplication は、log-archive のアカウントの資格情報で、書き手 w の受けの Bucket の複製の状態が FAILED の版を
+// 保管庫へ運ぶ S3 Batch Replication の job を作る（audit-evidence/ADR-0106 決定8）。manifest は S3 が生成し、manifest と
 // 完了の report を保存しない。名前は資格情報のアカウントから組むので、受けの Bucket（アカウント ID を名前に持つ）と
 // 保管庫への複製のルールが読めることを、資格情報が log-archive のアカウントであることの確かめにする。FAILED の版が
 // 在るかは読まないので、確認を受ければ毎回 job を作る。
-func retryConfigReplication(o options, c *client, t *terminal) error {
+func retryReplication(o options, c *client, t *terminal, w landingWriter) error {
 	la, err := readCaller(c)
 	if err != nil {
 		return err
 	}
 
-	v := auditNames(o.project, o.region, la)
+	v := auditNamesFor(o.project, o.region, la, w)
 
 	rules, err := readLandingReplication(c, v)
 	if xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchBucket") {
-		return xerrors.Wrap(errPrecondition, "受けの Bucket "+v.landing+" がありません。資格情報が log-archive のアカウントのものか、env/log-archive の config_source_envs が空でないかを確かめてください")
+		return xerrors.Wrap(errPrecondition, w.label+" の受けの Bucket "+v.landing+" がありません。資格情報が log-archive のアカウントのものか、env/log-archive がその書き手を渡しているかを確かめてください")
 	}
 
 	if err != nil {
@@ -835,7 +860,7 @@ func retryConfigReplication(o options, c *client, t *terminal) error {
 	}
 
 	if !replicatesToVault(rules, v) {
-		return xerrors.Wrap(errPrecondition, "受けの Bucket "+v.landing+" に、保管庫へ送る Enabled の複製のルール "+auditReplicationRule+" がただ1つ在る形ではありません。apply の状態を確かめてください")
+		return xerrors.Wrap(errPrecondition, "受けの Bucket "+v.landing+" に、保管庫へ送る Enabled の複製のルール "+w.rule+" がただ1つ在る形ではありません。apply の状態を確かめてください")
 	}
 
 	role := v.batchRoleARN[strings.LastIndex(v.batchRoleARN, "/")+1:]
@@ -856,7 +881,7 @@ func retryConfigReplication(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	id, err := createReplicationJob(o, c, v, la)
+	id, err := createReplicationJob(o, c, v, la, w)
 	if err != nil {
 		return err
 	}
@@ -893,7 +918,7 @@ func retryConfigReplication(o options, c *client, t *terminal) error {
 
 // createReplicationJob は、create-job を起動して job の ID を返す。ClientRequestToken は起動の時刻から組み、
 // 起動ごとに別の job にする。
-func createReplicationJob(o options, c *client, v auditVault, la auditCaller) (string, error) {
+func createReplicationJob(o options, c *client, v auditVault, la auditCaller, w landingWriter) (string, error) {
 	generator, err := json.Marshal(map[string]any{"S3JobManifestGenerator": map[string]any{
 		"ExpectedBucketOwner":  la.account,
 		"SourceBucket":         v.landingARN,
@@ -907,12 +932,12 @@ func createReplicationJob(o options, c *client, v auditVault, la auditCaller) (s
 		return "", err
 	}
 
-	token := "config-replication-retry-" + o.now().UTC().Format("20060102T150405.000000000Z")
+	token := strings.ToLower(w.label) + "-replication-retry-" + o.now().UTC().Format("20060102T150405.000000000Z")
 
 	res, err := c.call("", "s3control", "create-job", "--account-id", la.account, "--no-confirmation-required",
 		"--operation", `{"S3ReplicateObject":{}}`, "--report", `{"Enabled":false}`, "--manifest-generator", string(generator),
 		"--priority", "10", "--role-arn", v.batchRoleARN, "--client-request-token", token,
-		"--description", auditRetryDescription)
+		"--description", w.retryDescription())
 	if err != nil {
 		return "", err
 	}
@@ -928,10 +953,10 @@ func createReplicationJob(o options, c *client, v auditVault, la auditCaller) (s
 	return resp.JobID, nil
 }
 
-// checkConfigReplicationRetry は、log-archive のアカウントの資格情報で、retryConfigReplication が作った job のうち
+// checkReplicationRetry は、log-archive のアカウントの資格情報で、retryReplication が書き手 lw について作った job のうち
 // 最も新しいもの（list-jobs が返す90日以内）が Complete で、失敗した task が無いことを確かめる。job は完了の report を
 // 保存しないので、版ごとの失敗の理由は読めない（audit-evidence/ADR-0106 の保証範囲）。
-func checkConfigReplicationRetry(c *client, w io.Writer) error {
+func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
 	la, err := readCaller(c)
 	if err != nil {
 		return err
@@ -956,14 +981,14 @@ func checkConfigReplicationRetry(c *client, w io.Writer) error {
 		return err
 	}
 
-	r := newReport(w, "Config の複製に失敗した版を運ぶ job")
+	r := newReport(w, lw.label+" の複製に失敗した版を運ぶ job")
 
 	latest := -1
 
 	var latestAt time.Time
 
 	for i, j := range resp.Jobs {
-		if j.Description != auditRetryDescription || j.Operation != "S3ReplicateObject" {
+		if j.Description != lw.retryDescription() || j.Operation != "S3ReplicateObject" {
 			continue
 		}
 

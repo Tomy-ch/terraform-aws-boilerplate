@@ -98,3 +98,10 @@ job を作るには、log-archive のアカウントで `s3:CreateJob` と、Bat
 4. 作った日と job の ID、3 の `✅`・`❌` の行と件数を issue か Pull Request に記録する。break-glass の使用として、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順5 の出力と一緒に残す
 
 job は完了の report を保存しないので、版ごとの失敗の理由は残らない。失敗した task が在れば、原因を CloudTrail と複製の metrics から探し、直してから 2 からやり直す。job の ID の12桁の数字の並びは出力で伏せられうる。
+
+GuardDuty の受けの Bucket の複製の失敗（alarm `<project>-log-archive-audit-gd-replication-failed`）も、同じ手順で行う。Batch Replication の role は `<project>-log-archive-audit-gd-batch-replication`、複製のルールは `guardduty-to-vault` で、入口は次の2つである。
+
+```sh
+make setup-audit-evidence-guardduty-replication-retry PROFILE=<log-archive の break-glass の role の profile>
+make setup-audit-evidence-guardduty-replication-retry-check PROFILE=<log-archive の read-only の profile>
+```

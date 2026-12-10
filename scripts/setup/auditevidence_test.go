@@ -704,9 +704,47 @@ func Test_auditNames(t *testing.T) {
 
 			landing:           auditLanding,
 			landingARN:        "arn:aws:s3:::" + auditLanding,
+			landingRule:       "config-to-vault",
 			replicationAlarms: replicationAlarmNames,
 			batchRoleARN:      auditBatchARN,
 		}, auditNames(testProject, testRegion, auditCaller{account: auditLA, partition: "aws"}))
+	})
+}
+
+func Test_auditNamesFor(t *testing.T) {
+	t.Parallel()
+
+	t.Run("GuardDuty の書き手は gd の受けの Bucket と複製のルールと role を組み、保管庫の名前は同じ", func(t *testing.T) {
+		t.Parallel()
+
+		la := auditCaller{account: auditLA, partition: "aws"}
+		got := auditNamesFor(testProject, testRegion, la, guarddutyLanding)
+		gd := "tabp-log-archive-audit-gd"
+		assert.Equal(t, gd+"-"+auditLA+"-"+testRegion+"-an", got.landing)
+		assert.Equal(t, "arn:aws:s3:::"+gd+"-"+auditLA+"-"+testRegion+"-an", got.landingARN)
+		assert.Equal(t, "guardduty-to-vault", got.landingRule)
+		assert.Equal(t, []string{gd + "-replication-failed", gd + "-replication-delayed"}, got.replicationAlarms)
+		assert.Equal(t, "arn:aws:iam::"+auditLA+":role/"+gd+"-batch-replication", got.batchRoleARN)
+		assert.Equal(t, auditNames(testProject, testRegion, la).bucketARN, got.bucketARN)
+	})
+
+	t.Run("Config の書き手は auditNames と同じ", func(t *testing.T) {
+		t.Parallel()
+
+		la := auditCaller{account: auditLA, partition: "aws"}
+		assert.Equal(t, auditNames(testProject, testRegion, la), auditNamesFor(testProject, testRegion, la, configLanding))
+	})
+}
+
+func Test_landingWriter_retryDescription(t *testing.T) {
+	t.Parallel()
+
+	t.Run("複製のルールの ID に FAILED retry を続ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "config-to-vault FAILED retry", configLanding.retryDescription())
+		assert.Equal(t, auditRetryDescription, configLanding.retryDescription())
+		assert.Equal(t, "guardduty-to-vault FAILED retry", guarddutyLanding.retryDescription())
 	})
 }
 
@@ -2079,7 +2117,28 @@ func retryWorld(t *testing.T) *fakeAWS {
 	return f
 }
 
-func Test_retryConfigReplication(t *testing.T) {
+// gdRetry は、Config の受けの Bucket の名前・複製のルール・job の token を、GuardDuty の受けの Bucket のものに替える。
+func gdRetry(x string) string {
+	return strings.NewReplacer("-audit-cfg-", "-audit-gd-", "config-to-vault", "guardduty-to-vault", "config-replication-retry-", "guardduty-replication-retry-").Replace(x)
+}
+
+// gdRetryWorld は、retryWorld の GuardDuty の受けの Bucket の版。
+func gdRetryWorld(t *testing.T) *fakeAWS {
+	t.Helper()
+
+	create := gdRetry(createJob)
+	f := newFakeAWS(t, map[string]awsResult{
+		callerIdentity:          callerOf(auditLA),
+		gdRetry(getReplication): replicationOf(t, [3]string{"guardduty-to-vault", "Enabled", "arn:aws:s3:::" + auditBucket}),
+		gdRetry(getBatchRole):   ok(`{"Role":{"RoleName":"` + gdRetry(auditBatch) + `"}}`),
+		create:                  ok(`{"JobId":"job-1"}`),
+	})
+	f.onWrite(create, map[string]awsResult{describeJob: ok(`{"Job":{"JobId":"job-1","Status":"New"}}`)})
+
+	return f
+}
+
+func Test_retryReplication(t *testing.T) {
 	t.Parallel()
 
 	run := func(t *testing.T, f *fakeAWS, input string) (string, error) {
@@ -2090,7 +2149,7 @@ func Test_retryConfigReplication(t *testing.T) {
 		o.now = func() time.Time { return testNow }
 		o.sleep = func(time.Duration) {}
 
-		err := retryConfigReplication(o, testClient(f, "s3control create-job"), term)
+		err := retryReplication(o, testClient(f, "s3control create-job"), term, configLanding)
 
 		return out.String(), err
 	}
@@ -2104,6 +2163,35 @@ func Test_retryConfigReplication(t *testing.T) {
 		assert.Equal(t, []string{createJob}, f.writes())
 		assert.Contains(t, out, "受けの Bucket "+auditLanding+" の、複製の状態が FAILED の版")
 		assert.Contains(t, out, "✅ job job-1 を作りました（状態 New）")
+	})
+
+	t.Run("GuardDuty の書き手は gd の受けの Bucket と role と複製のルールで job を作る", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdRetryWorld(t)
+		term, out := tty("tabp\n")
+		o := testOptions()
+		o.now = func() time.Time { return testNow }
+		o.sleep = func(time.Duration) {}
+		require.NoError(t, retryReplication(o, testClient(f, "s3control create-job"), term, guarddutyLanding))
+		assert.Equal(t, []string{gdRetry(createJob)}, f.writes())
+		assert.Contains(t, out.String(), "受けの Bucket "+gdRetry(auditLanding)+" の、複製の状態が FAILED の版")
+	})
+
+	t.Run("GuardDuty の受けの Bucket が無ければ書き手の名前を添えて errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			callerIdentity: callerOf(auditLA),
+			"s3api get-bucket-replication --bucket tabp-log-archive-audit-gd-" + auditLA + "-" + testRegion + "-an": fail(t, "An error occurred (NoSuchBucket)"),
+		})
+		term, _ := tty("tabp\n")
+		o := testOptions()
+		o.now = func() time.Time { return testNow }
+		err := retryReplication(o, testClient(f, "s3control create-job"), term, guarddutyLanding)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "GuardDuty の受けの Bucket")
+		assert.Empty(t, f.writes())
 	})
 
 	t.Run("確認の入力が違えば書かない", func(t *testing.T) {
@@ -2121,7 +2209,7 @@ func Test_retryConfigReplication(t *testing.T) {
 		f := retryWorld(t)
 		o := testOptions()
 		o.now = func() time.Time { return testNow }
-		err := retryConfigReplication(o, testClient(f, "s3control create-job"), newTerminal(strings.NewReader("tabp\n"), &bytes.Buffer{}, false))
+		err := retryReplication(o, testClient(f, "s3control create-job"), newTerminal(strings.NewReader("tabp\n"), &bytes.Buffer{}, false), configLanding)
 		require.ErrorIs(t, err, errNotTerminal)
 		assert.Empty(t, f.writes())
 	})
@@ -2212,7 +2300,7 @@ func Test_createReplicationJob(t *testing.T) {
 			return r
 		}
 
-		id, err := createReplicationJob(o, c, auditTestNames(), auditCaller{auditLA, "aws"})
+		id, err := createReplicationJob(o, c, auditTestNames(), auditCaller{auditLA, "aws"}, configLanding)
 
 		return id, f, err
 	}
@@ -2274,7 +2362,7 @@ func Test_createReplicationJob(t *testing.T) {
 		f := newFakeAWS(t, nil)
 		o := testOptions()
 		o.now = func() time.Time { return testNow }
-		_, err := createReplicationJob(o, testClient(f), auditTestNames(), auditCaller{auditLA, "aws"})
+		_, err := createReplicationJob(o, testClient(f), auditTestNames(), auditCaller{auditLA, "aws"}, configLanding)
 		require.ErrorIs(t, err, errNotAllowed)
 		assert.Empty(t, f.calls)
 	})
@@ -2300,8 +2388,24 @@ func jobsOf(t *testing.T, jobs ...map[string]any) awsResult {
 	return ok(auditJSON(t, map[string]any{"Jobs": jobs}))
 }
 
-func Test_checkConfigReplicationRetry(t *testing.T) {
+func Test_checkReplicationRetry(t *testing.T) {
 	t.Parallel()
+
+	t.Run("GuardDuty の確認は Config の job を数えない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			callerIdentity: callerOf(auditLA),
+			listJobs:       jobsOf(t, retryJob("cfg", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
+		})
+
+		var out bytes.Buffer
+
+		err := checkReplicationRetry(testClient(f), &out, guarddutyLanding)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ この入口が作った job が90日以内に在る")
+		assert.Contains(t, out.String(), "GuardDuty の複製に失敗した版を運ぶ job")
+	})
 
 	run := func(t *testing.T, r awsResult) (string, error) {
 		t.Helper()
@@ -2309,7 +2413,7 @@ func Test_checkConfigReplicationRetry(t *testing.T) {
 		var out bytes.Buffer
 
 		f := newFakeAWS(t, map[string]awsResult{callerIdentity: callerOf(auditLA), listJobs: r})
-		err := checkConfigReplicationRetry(testClient(f), &out)
+		err := checkReplicationRetry(testClient(f), &out, configLanding)
 
 		return out.String(), err
 	}
@@ -2417,7 +2521,7 @@ func Test_checkConfigReplicationRetry(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{callerIdentity: ok(`{}`)})
-		err := checkConfigReplicationRetry(testClient(f), &bytes.Buffer{})
+		err := checkReplicationRetry(testClient(f), &bytes.Buffer{}, configLanding)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Equal(t, []string{callerIdentity}, f.joined())
 	})

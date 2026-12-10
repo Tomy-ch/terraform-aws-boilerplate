@@ -34,3 +34,11 @@ setup-audit-evidence-config-replication-retry:
 .PHONY: setup-audit-evidence-config-replication-retry-check ## 複製の失敗の後: config-replication-retry が作った最新の job が Complete で、失敗した task が無い（PROFILE=<log-archive の read-only の profile>）
 setup-audit-evidence-config-replication-retry-check:
 	$(call SETUP_AUDIT_RUN,audit-config-replication-retry-check,)
+
+.PHONY: setup-audit-evidence-guardduty-replication-retry ## GuardDuty の受けの Bucket の複製の失敗の後: 複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作る（PROFILE=<log-archive の break-glass の role の profile>）
+setup-audit-evidence-guardduty-replication-retry:
+	$(call SETUP_AUDIT_RUN,audit-guardduty-replication-retry,)
+
+.PHONY: setup-audit-evidence-guardduty-replication-retry-check ## GuardDuty の受けの Bucket の複製の失敗の後: guardduty-replication-retry が作った最新の job が Complete で、失敗した task が無い（PROFILE=<log-archive の read-only の profile>）
+setup-audit-evidence-guardduty-replication-retry-check:
+	$(call SETUP_AUDIT_RUN,audit-guardduty-replication-retry-check,)

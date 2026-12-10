@@ -49,44 +49,46 @@ func Test_entries(t *testing.T) {
 		t.Parallel()
 
 		want := map[string][]string{
-			"member-emails":                        {"ssm put-parameter"},
-			"member-emails-check":                  nil,
-			"member-email-update":                  {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
-			"account-quota-check":                  nil,
-			"member-accounts-check":                nil,
-			"stacksets-access":                     {"cloudformation activate-organizations-access"},
-			"stacksets-access-check":               nil,
-			"stack-instances-check":                nil,
-			"service-access":                       {"organizations enable-aws-service-access"},
-			"service-access-check":                 nil,
-			"ram-sharing":                          {"ram enable-sharing-with-aws-organization"},
-			"ram-sharing-check":                    nil,
-			"delegated-admin-check":                nil,
-			"inspector-preflight-check":            nil,
-			"inspector-status":                     nil,
-			"inspector-member-status":              nil,
-			"inspector-check":                      nil,
-			"organization-check":                   nil,
-			"identity-center-check":                nil,
-			"identity-center-user-check":           nil,
-			"identity-center-principals":           {"ssm put-parameter"},
-			"break-glass-login":                    {"iam create-login-profile"},
-			"break-glass-check":                    nil,
-			"break-glass-usage-check":              nil,
-			"bootstrap-contacts":                   {"account put-contact-information", "account put-alternate-contact"},
-			"bootstrap-anomaly-tag":                {"ce tag-resource"},
-			"bootstrap-env-secrets":                {"gh secret set"},
-			"member-env-secrets":                   {"gh secret set"},
-			"ops-chatbot-role-check":               nil,
-			"ops-workspace-check":                  nil,
-			"ops-subscriptions-check":              nil,
-			"ops-resubscribe":                      {"chatbot update-slack-channel-configuration"},
-			"audit-vault-check":                    nil,
-			"audit-describe-key-check":             nil,
-			"audit-writer-check":                   nil,
-			"audit-config-replication-retry":       {"s3control create-job"},
-			"audit-config-replication-retry-check": nil,
-			"staging-placement-check":              nil,
+			"member-emails":                           {"ssm put-parameter"},
+			"member-emails-check":                     nil,
+			"member-email-update":                     {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
+			"account-quota-check":                     nil,
+			"member-accounts-check":                   nil,
+			"stacksets-access":                        {"cloudformation activate-organizations-access"},
+			"stacksets-access-check":                  nil,
+			"stack-instances-check":                   nil,
+			"service-access":                          {"organizations enable-aws-service-access"},
+			"service-access-check":                    nil,
+			"ram-sharing":                             {"ram enable-sharing-with-aws-organization"},
+			"ram-sharing-check":                       nil,
+			"delegated-admin-check":                   nil,
+			"inspector-preflight-check":               nil,
+			"inspector-status":                        nil,
+			"inspector-member-status":                 nil,
+			"inspector-check":                         nil,
+			"organization-check":                      nil,
+			"identity-center-check":                   nil,
+			"identity-center-user-check":              nil,
+			"identity-center-principals":              {"ssm put-parameter"},
+			"break-glass-login":                       {"iam create-login-profile"},
+			"break-glass-check":                       nil,
+			"break-glass-usage-check":                 nil,
+			"bootstrap-contacts":                      {"account put-contact-information", "account put-alternate-contact"},
+			"bootstrap-anomaly-tag":                   {"ce tag-resource"},
+			"bootstrap-env-secrets":                   {"gh secret set"},
+			"member-env-secrets":                      {"gh secret set"},
+			"ops-chatbot-role-check":                  nil,
+			"ops-workspace-check":                     nil,
+			"ops-subscriptions-check":                 nil,
+			"ops-resubscribe":                         {"chatbot update-slack-channel-configuration"},
+			"audit-vault-check":                       nil,
+			"audit-describe-key-check":                nil,
+			"audit-writer-check":                      nil,
+			"audit-config-replication-retry":          {"s3control create-job"},
+			"audit-config-replication-retry-check":    nil,
+			"audit-guardduty-replication-retry":       {"s3control create-job"},
+			"audit-guardduty-replication-retry-check": nil,
+			"staging-placement-check":                 nil,
 			"staging-probe": {
 				"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
 				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
@@ -134,7 +136,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 33, checks)
+		assert.Equal(t, 34, checks)
 	})
 
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
@@ -280,6 +282,13 @@ func Test_entries(t *testing.T) {
 			return newFakeAWS(t, map[string]awsResult{
 				callerIdentity: callerOf(auditLA),
 				listJobs:       jobsOf(t, retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
+			})
+		}, "", listJobs},
+		"audit-guardduty-replication-retry": {nil, gdRetryWorld, "tabp\n", gdRetry(createJob)},
+		"audit-guardduty-replication-retry-check": {nil, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, map[string]awsResult{
+				callerIdentity: callerOf(auditLA),
+				listJobs:       jobsOf(t, retryJob("j", guarddutyLanding.retryDescription(), "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
 			})
 		}, "", listJobs},
 		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {

@@ -90,7 +90,7 @@
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
 //	sectool-export-check        使うリージョン（-region と us-east-1）の各リージョンに GuardDuty の detector と finding の書き出し先が
-//	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
+//	                            1つずつ在り、書き出し先が GuardDuty の受けの Bucket へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
 //	sectool-retired-regions-check   security の資格情報で、使うリージョン（-region と us-east-1）の外の各リージョンに GuardDuty の
 //	                            detector と Security Hub が無いことを、読み取りだけで確かめる
 //	sectool-retired-regions-disable security の break-glass の role の資格情報で、使うリージョンの外の各リージョンの finding の無い
@@ -136,6 +136,8 @@
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
 //	                         job が Complete で、失敗した task が無い
+//	audit-guardduty-replication-retry GuardDuty の受けの Bucket の複製の失敗の後: audit-config-replication-retry と同じ
+//	audit-guardduty-replication-retry-check audit-guardduty-replication-retry の後: audit-config-replication-retry-check と同じ
 //
 // env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
 // ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
@@ -505,13 +507,24 @@ var entries = map[string]entry{
 	},
 	"audit-config-replication-retry-check": {
 		run: func(_ options, c *client, t *terminal, _ organization) error {
-			return checkConfigReplicationRetry(c, t.out)
+			return checkReplicationRetry(c, t.out, configLanding)
 		},
 	},
 	"audit-config-replication-retry": {
 		writes: []string{"s3control create-job"}, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return retryConfigReplication(o, c, t)
+			return retryReplication(o, c, t, configLanding)
+		},
+	},
+	"audit-guardduty-replication-retry-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkReplicationRetry(c, t.out, guarddutyLanding)
+		},
+	},
+	"audit-guardduty-replication-retry": {
+		writes: []string{"s3control create-job"}, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return retryReplication(o, c, t, guarddutyLanding)
 		},
 	},
 	"staging-placement-check": {
