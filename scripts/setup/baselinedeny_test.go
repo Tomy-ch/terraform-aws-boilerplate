@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (
@@ -240,7 +243,10 @@ func Test_probeBaselineDeny(t *testing.T) {
 		_, untestedOut, found := strings.Cut(out, "# 試さない Action\n")
 		require.True(t, found)
 		assert.Equal(t, len(baselineDenyPlan.untested), strings.Count(untestedOut, "\n"))
-		assert.Contains(t, untestedOut, "  ec2:ModifyVpcBlockPublicAccessOptions: ")
+
+		for _, u := range baselineDenyPlan.untested {
+			assert.Contains(t, untestedOut, "  "+u.name+": "+u.reason+"\n")
+		}
 	})
 
 	t.Run("要求のそれぞれは前提の読み取りの直後に打ち、書き込みの後に同じ対象を読み直さない", func(t *testing.T) {
@@ -250,11 +256,10 @@ func Test_probeBaselineDeny(t *testing.T) {
 		_, err := runDeny(t, f, denyOptions(denyFiles(t, denyPoliciesTF(t))), "tabp\n", true)
 		require.NoError(t, err)
 
-		ops := f.ops()
-		first := slices.Index(ops, "configservice stop-configuration-recorder")
-		require.Positive(t, first)
 		assert.Equal(t, []string{
-			"configservice stop-configuration-recorder",
+			"sts get-caller-identity",
+			"iam get-role", "iam list-attached-role-policies", "iam list-role-policies",
+			"configservice list-configuration-recorders", "configservice stop-configuration-recorder",
 			"configservice list-configuration-recorders", "configservice delete-configuration-recorder",
 			"configservice describe-delivery-channels", "configservice delete-delivery-channel",
 			"configservice describe-retention-configurations", "configservice delete-retention-configuration",
@@ -262,7 +267,13 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"emr get-block-public-access-configuration", "emr put-block-public-access-configuration",
 			"ssm get-service-setting", "ssm update-service-setting",
 			"iam list-account-aliases", "iam delete-account-alias",
-		}, ops[first:])
+		}, f.ops())
+
+		for _, c := range f.calls {
+			if !isRead(nil, stripCommon(c)) {
+				assert.Equal(t, []string{"--output", "json", "--region", testRegion}, c[len(c)-4:])
+			}
+		}
 	})
 
 	t.Run("拒まれなかった要求は、その行を ❌ にして errNG で終え、ほかの行は判定する", func(t *testing.T) {
@@ -281,29 +292,32 @@ func Test_probeBaselineDeny(t *testing.T) {
 		assert.Equal(t, len(denyWrites)-1, strings.Count(out, "✅"))
 	})
 
-	t.Run("SCP でない拒否・種類を載せない拒否・拒否でない失敗は、どれも ❌", func(t *testing.T) {
+	t.Run("SCP でない拒否・種類を載せない拒否・拒否でない失敗は、どれも理由を添えて ❌", func(t *testing.T) {
 		t.Parallel()
 
-		for name, stderr := range map[string]func(p denyProbe) string{
-			"identity-based": func(p denyProbe) string { return deniedBy(asStaging(p), "identity-based") },
-			"種類なし":           func(p denyProbe) string { return deniedBy(asStaging(p), "") },
-			"拒否でない": func(denyProbe) string {
+		for name, c := range map[string]struct {
+			stderr func(p denyProbe) string
+			why    string
+		}{
+			"ID ベースの policy による拒否": {func(p denyProbe) string { return deniedBy(asStaging(p), "identity-based") }, "SCP でない policy（explicit:identity-based）が拒んだ"},
+			"種類を載せない拒否":            {func(p denyProbe) string { return deniedBy(asStaging(p), "") }, "拒まれたが、応答が policy の種類を載せないので、SCP の拒否と確かめられない"},
+			"拒否でない失敗": {func(denyProbe) string {
 				return "An error occurred (NoSuchEntity) when calling the DeleteAccountAlias operation: x"
-			},
+			}, "拒否でない失敗 NoSuchEntity（DeleteAccountAlias）"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 
 				f := denyWorld(t, func(p denyProbe) awsResult {
 					if p.action == "iam:DeleteAccountAlias" {
-						return fail(t, stderr(p))
+						return fail(t, c.stderr(p))
 					}
 
 					return fail(t, deniedBy(asStaging(p), "service control"))
 				})
 				out, err := runDeny(t, f, denyOptions(denyFiles(t, denyPoliciesTF(t))), "tabp\n", true)
 				require.ErrorIs(t, err, errNG)
-				assert.Contains(t, out, "❌ deny-baseline-stop / DenyBaselineStop / iam:DeleteAccountAlias: ")
+				assert.Contains(t, out, "❌ deny-baseline-stop / DenyBaselineStop / iam:DeleteAccountAlias: aws iam delete-account-alias: "+c.why+"\n")
 			})
 		}
 	})
@@ -396,6 +410,21 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"inline policy を持つ": {func(_ *options, f *fakeAWS) {
 				f.responses["iam list-role-policies --role-name tabp-break-glass"] = ok(`{"PolicyNames":["x"]}`)
 			}, "tabp\n", true, errPrecondition},
+			"inline policy の一覧の欄が無い": {func(_ *options, f *fakeAWS) {
+				f.responses["iam list-role-policies --role-name tabp-break-glass"] = ok(`{}`)
+			}, "tabp\n", true, errAWSResponse},
+			"inline policy の一覧が null": {func(_ *options, f *fakeAWS) {
+				f.responses["iam list-role-policies --role-name tabp-break-glass"] = ok(`{"PolicyNames":null}`)
+			}, "tabp\n", true, errAWSResponse},
+			"inline policy の一覧を読めない": {func(_ *options, f *fakeAWS) {
+				f.responses["iam list-role-policies --role-name tabp-break-glass"] = fail(t, "An error occurred (AccessDenied) when calling the ListRolePolicies operation: x")
+			}, "tabp\n", true, errAWSFailed},
+			"managed policy の一覧を読めない": {func(_ *options, f *fakeAWS) {
+				f.responses["iam list-attached-role-policies --role-name tabp-break-glass"] = fail(t, "An error occurred (AccessDenied) when calling the ListAttachedRolePolicies operation: x")
+			}, "tabp\n", true, errAWSFailed},
+			"managed policy の一覧に続きの頁が在る": {func(_ *options, f *fakeAWS) {
+				f.responses["iam list-attached-role-policies --role-name tabp-break-glass"] = ok(`{"AttachedPolicies":[{"PolicyArn":"` + denyAdminARN + `"}],"IsTruncated":true}`)
+			}, "tabp\n", true, errAWSResponse},
 			"inline policy の一覧に続きの頁が在る": {func(_ *options, f *fakeAWS) {
 				f.responses["iam list-role-policies --role-name tabp-break-glass"] = ok(`{"PolicyNames":[],"IsTruncated":true}`)
 			}, "tabp\n", true, errAWSResponse},
@@ -419,13 +448,147 @@ func Test_probeBaselineDeny(t *testing.T) {
 				o := denyOptions(denyFiles(t, denyPoliciesTF(t)))
 				c.mutate(&o, f)
 
-				_, err := runDeny(t, f, o, c.input, c.isTTY)
+				out, err := runDeny(t, f, o, c.input, c.isTTY)
 				require.ErrorIs(t, err, c.want)
 				assert.Empty(t, f.writes())
+
+				if !xerrors.Is(c.want, errNotConfirmed) && !xerrors.Is(c.want, errNotTerminal) {
+					assert.NotContains(t, out, "project の名前")
+				}
+			})
+		}
+	})
+
+	t.Run("宣言と読み取りが別の値で一致すれば、その値を送る", func(t *testing.T) {
+		t.Parallel()
+
+		files := denyFiles(t, denyPoliciesTF(t))
+		files[path.Join(denyUsecase, accountControlsFile)] = strings.Replace(denyAccountTF, "block_public_policy     = true", "block_public_policy     = false", 1)
+		files[path.Join(denyUsecase, regionalControlsFile)] = strings.Replace(strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 23", 1),
+			`setting_value = "Disable"`, `setting_value = "Enable"`, 1)
+
+		m := denyReads()
+		m["s3control get-public-access-block --account-id "+stagingAccount] = ok(`{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,` +
+			`"IgnorePublicAcls":true,"BlockPublicPolicy":false,"RestrictPublicBuckets":true}}`)
+		m["emr get-block-public-access-configuration"] = ok(`{"BlockPublicAccessConfiguration":{"BlockPublicSecurityGroupRules":true,` +
+			`"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}}`)
+		m["ssm get-service-setting --setting-id "+sharingSettingID] = ok(`{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`)
+
+		want := slices.Clone(denyWrites)
+		want[4] = "s3control put-public-access-block --account-id " + stagingAccount +
+			" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=true"
+		want[5] = `emr put-block-public-access-configuration --block-public-access-configuration {"BlockPublicSecurityGroupRules":true,"PermittedPublicSecurityGroupRuleRanges":[{"MinRange":22,"MaxRange":23}]}`
+		want[6] = "ssm update-service-setting --setting-id " + sharingSettingID + " --setting-value Enable"
+
+		for _, w := range want {
+			m[w] = fail(t, "An error occurred (AccessDenied) when calling the X operation: x")
+		}
+
+		f := newFakeAWS(t, m)
+		_, err := runDeny(t, f, denyOptions(files), "tabp\n", true)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, want, f.writes())
+	})
+
+	t.Run("一覧に続きがあるか null なら、その行だけ試さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			key, resp string
+			skipped   []int
+		}{
+			"recorder の一覧に続きの頁が在る":  {"configservice list-configuration-recorders", `{"ConfigurationRecorderSummaries":[],"NextToken":"t"}`, []int{0, 1}},
+			"retention の一覧に続きの頁が在る": {"configservice describe-retention-configurations", `{"RetentionConfigurations":[],"NextToken":"t"}`, []int{3}},
+			"alias の一覧に続きが在る":       {"iam list-account-aliases", `{"AccountAliases":[],"IsTruncated":true}`, []int{7}},
+			"alias の一覧が null":       {"iam list-account-aliases", `{"AccountAliases":null}`, []int{7}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				f := denyWorld(t, denyAllSCP(t))
+				f.responses[c.key] = ok(c.resp)
+
+				out, err := runDeny(t, f, denyOptions(denyFiles(t, denyPoliciesTF(t))), "tabp\n", true)
+				require.ErrorIs(t, err, errNG)
+
+				want := slices.DeleteFunc(slices.Clone(denyWrites), func(w string) bool {
+					return slices.ContainsFunc(c.skipped, func(i int) bool { return denyWrites[i] == w })
+				})
+				assert.Equal(t, want, f.writes())
+
+				for _, i := range c.skipped {
+					assert.Contains(t, out, "❌ "+denyLabel(baselineDenyPlan.probes[i], denyNamesOf(t))+" を試していない（")
+				}
+			})
+		}
+	})
+
+	t.Run("前提の読み取りを起動できなければ、打たずに中断する", func(t *testing.T) {
+		t.Parallel()
+
+		f := denyWorld(t, denyAllSCP(t))
+		f.responses["configservice describe-delivery-channels"] = awsResult{err: os.ErrPermission}
+
+		_, err := runDeny(t, f, denyOptions(denyFiles(t, denyPoliciesTF(t))), "tabp\n", true)
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Equal(t, denyWrites[:2], f.writes())
+		assert.Equal(t, "configservice describe-delivery-channels", f.ops()[len(f.ops())-1])
+	})
+
+	t.Run("要求を起動できなければ、後の要求を打たずに中断する", func(t *testing.T) {
+		t.Parallel()
+
+		f := denyWorld(t, func(p denyProbe) awsResult {
+			if p.action == "config:DeleteDeliveryChannel" {
+				return awsResult{err: os.ErrPermission}
+			}
+
+			return fail(t, deniedBy(asStaging(p), "service control"))
+		})
+
+		_, err := runDeny(t, f, denyOptions(denyFiles(t, denyPoliciesTF(t))), "tabp\n", true)
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Equal(t, denyWrites[:3], f.writes())
+	})
+
+	t.Run("宣言のファイルが欠けるか壊れていれば、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			src      *string
+			notExist bool
+		}{
+			"regional-controls が無い":    {nil, true},
+			"regional-controls が壊れている": {ptr("resource {"), false},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				files := denyFiles(t, denyPoliciesTF(t))
+				key := path.Join(denyUsecase, regionalControlsFile)
+
+				if c.src == nil {
+					delete(files, key)
+				} else {
+					files[key] = *c.src
+				}
+
+				f := newFakeAWS(t, nil)
+				_, err := runDeny(t, f, denyOptions(files), "tabp\n", true)
+				require.ErrorIs(t, err, errHCL)
+
+				if c.notExist {
+					require.ErrorIs(t, err, os.ErrNotExist)
+				}
+
+				assert.Empty(t, f.calls)
 			})
 		}
 	})
 }
+
+func ptr(s string) *string { return &s }
 
 func boolInt(b bool) int {
 	if b {
@@ -509,6 +672,47 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 				Condition = local.vault_exception
 			}, {`, 1), nil, "試す文 DenyBaselineStop の Resource に、試しの要求の名前が当たらない",
 			},
+			"試す要求が0件": {
+				policies, func(p denyPlan) denyPlan {
+					for _, q := range p.probes {
+						p.untested = append(slices.Clone(p.untested), stagingUntested{q.action, "x"})
+					}
+
+					p.probes = nil
+
+					return p
+				}, "文 DenyBaselineStop を試す要求が無い、deny-baseline-stop の文 DenyBaselineConfigStop を試す要求が無い",
+			},
+			"試さない理由が0件": {
+				policies, func(p denyPlan) denyPlan {
+					p.untested = nil
+
+					return p
+				}, "config:PutConfigurationRecorder が、試す要求と試さない理由のちょうど一方を持たない",
+			},
+			"同じ Action を2回試す": {
+				policies, func(p denyPlan) denyPlan {
+					p.probes = append(slices.Clone(p.probes), p.probes[len(p.probes)-1])
+
+					return p
+				}, "iam:DeleteAccountAlias を試す要求が 2 件在る",
+			},
+			"試す Sid が deny-baseline-stop に無い": {
+				policies, func(p denyPlan) denyPlan {
+					p.probes = slices.Clone(p.probes)
+					p.probes[0].sid = "DenyRootUser"
+
+					return p
+				}, "試す文 DenyRootUser が deny-baseline-stop に無い",
+			},
+			"重なりの理由が空": {
+				policies, func(p denyPlan) denyPlan {
+					p.overlaps = slices.Clone(p.overlaps)
+					p.overlaps[0].reason = ""
+
+					return p
+				}, "重なりの文 DenyRootUser の理由が空",
+			},
 			"試さない理由が空": {
 				policies, func(p denyPlan) denyPlan {
 					p.untested = slices.Clone(p.untested)
@@ -591,6 +795,45 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 
 func Test_requireBaselineDenyCaller(t *testing.T) {
 	t.Parallel()
+
+	t.Run("入口から起動しても、対象外の資格情報では aws の書き込みを1つも起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			key  string
+			r    awsResult
+			want error
+			ops  []string
+		}{
+			"別の role": {"sts get-caller-identity", ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`),
+				errPrecondition, []string{"sts get-caller-identity"}},
+			"ACTIVE でない": {"account get-account-information", ok(`{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`),
+				errPrecondition, []string{"sts get-caller-identity", "account get-account-information"}},
+			"別のアカウント": {"account get-account-information", ok(`{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`),
+				errPrecondition, []string{"sts get-caller-identity", "account get-account-information"}},
+			"資格情報を読めない": {"sts get-caller-identity", fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: x"),
+				errAWSFailed, []string{"sts get-caller-identity"}},
+			"アカウントを読めない": {"account get-account-information", fail(t, "An error occurred (AccessDenied) when calling the GetAccountInformation operation: x"),
+				errAWSFailed, []string{"sts get-caller-identity", "account get-account-information"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				f := denyWorld(t, denyAllSCP(t))
+				f.responses[c.key] = c.r
+
+				d := testDeps(f, "tabp\n", nil)
+				d.readFile = readFiles(denyFiles(t, denyPoliciesTF(t)))
+
+				var out bytes.Buffer
+
+				err := run([]string{"account-baseline-deny-probe", "-project", testProject, "-region", testRegion, "-usecase", denyUsecase, "-env", stagingEnv}, &out, d)
+				require.ErrorIs(t, err, c.want)
+				assert.Equal(t, c.ops, f.ops())
+				assert.Empty(t, f.writes())
+			})
+		}
+	})
 
 	t.Run("ACTIVE の sandbox の break-glass の role のセッションなら、試す先を出して通す", func(t *testing.T) {
 		t.Parallel()
@@ -913,6 +1156,7 @@ func Test_readEMR(t *testing.T) {
 		"port が範囲の外":                   strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 65536", 1),
 		"min_range が max_range より大きい":  strings.Replace(denyRegionalTF, "min_range = 22", "min_range = 23", 1),
 		"範囲の block が読まない argument を持つ": strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 22\n\t\tx = 1", 1),
+		"範囲の block が子の block を持つ":      strings.Replace(denyRegionalTF, "max_range = 22", "max_range = 22\n\t\tx {}", 1),
 		"読まない argument を持つ":            strings.Replace(denyRegionalTF, "block_public_security_group_rules = true", "block_public_security_group_rules = true\n\tcount = 0", 1),
 	} {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
@@ -971,7 +1215,9 @@ func Test_overlapProblems(t *testing.T) {
 	t.Parallel()
 
 	n := denyNamesOf(t)
-	probe := func(action string) denyProbe {
+	probe := func(t *testing.T, action string) denyProbe {
+		t.Helper()
+
 		i := slices.IndexFunc(baselineDenyPlan.probes, func(p denyProbe) bool { return p.action == action })
 		require.GreaterOrEqual(t, i, 0)
 
@@ -981,7 +1227,7 @@ func Test_overlapProblems(t *testing.T) {
 	t.Run("Action と名前に当たる文が overlaps の理由を持てば、何も返さない", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Empty(t, overlapProblems(n.decl, baselineDenyPlan, probe("ssm:UpdateServiceSetting"), n))
+		assert.Empty(t, overlapProblems(n.decl, baselineDenyPlan, probe(t, "ssm:UpdateServiceSetting"), n))
 	})
 
 	t.Run("overlaps に理由の無い文が当たれば、その文を名指す", func(t *testing.T) {
@@ -989,7 +1235,7 @@ func Test_overlapProblems(t *testing.T) {
 
 		plan := baselineDenyPlan
 		plan.overlaps = slices.DeleteFunc(slices.Clone(plan.overlaps), func(u stagingUntested) bool { return u.name == "DenyUnusedRegions" })
-		got := overlapProblems(n.decl, plan, probe("ssm:UpdateServiceSetting"), n)
+		got := overlapProblems(n.decl, plan, probe(t, "ssm:UpdateServiceSetting"), n)
 		assert.Equal(t, []string{"deny-enable-region の文 DenyUnusedRegions も ssm:UpdateServiceSetting に当たり、拒否の出どころを見分けられない"}, got)
 	})
 
@@ -998,7 +1244,7 @@ func Test_overlapProblems(t *testing.T) {
 
 		plan := baselineDenyPlan
 		plan.overlaps = nil
-		got := overlapProblems(n.decl, plan, probe("iam:DeleteAccountAlias"), n)
+		got := overlapProblems(n.decl, plan, probe(t, "iam:DeleteAccountAlias"), n)
 		assert.Equal(t, []string{
 			"data-perimeter-prod-resources の文 DenyProdResources も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない",
 			"deny-bootstrap-role の文 DenyOrganizationAccountAccessRole も iam:DeleteAccountAlias に当たり、拒否の出どころを見分けられない",

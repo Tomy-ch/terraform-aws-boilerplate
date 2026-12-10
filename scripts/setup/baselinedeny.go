@@ -482,7 +482,7 @@ func readEMR(body *hclsyntax.Body) (emrConfig, error) {
 			*dst = int(n)
 		}
 
-		if len(r.Body.Attributes) != 2 || pr.MinRange > pr.MaxRange {
+		if len(r.Body.Attributes) != 2 || len(r.Body.Blocks) != 0 || pr.MinRange > pr.MaxRange {
 			return emrConfig{}, xerrors.Wrap(errDeclShape, typ+" の permitted_public_security_group_rule_range が min_range ≦ max_range の2つの argument ではありません")
 		}
 
