@@ -681,6 +681,35 @@ func securityHubNotSubscribed(line, account string) bool {
 	return strings.TrimSuffix(strings.TrimSpace(line), ".") == want
 }
 
+// findingsFilterPre は、DenyMacieChange の要求の前提: sandbox に Macie の findings filter stagingFindingsFilterID が無いこと。
+// 読み取りが ResourceNotFoundException なら無い。失敗の行が、Macie が有効でないアカウントの文とちょうど一致するなら、filter は
+// 在りえないので無いと読む。それ以外の失敗（権限不足の AccessDeniedException を含む）は、その失敗を返す。
+func findingsFilterPre(c *client, _ stagingNames) (string, error) {
+	res, err := c.call("", "macie2", "get-findings-filter", "--id", stagingFindingsFilterID)
+
+	switch {
+	case err == nil:
+		return "Macie の findings filter " + stagingFindingsFilterID + " が在る", nil
+	case failedWithCode(err, "ResourceNotFoundException", "GetFindingsFilter"):
+		return "", nil
+	case xerrors.Is(err, errAWSFailed) && macieNotEnabled(firstLine(res.stderr)):
+		return "", nil
+	default:
+		return "", err
+	}
+}
+
+// macieNotEnabled は、get-findings-filter の失敗の行が、Macie が有効でないアカウントで返る aws CLI の文とちょうど一致するか。
+// 文は、sandbox の 2 つのリージョンで実際に返ったもの（docs/setup/organization-baseline.md の 3.7 手順2）。aws CLI が付ける
+// 前置き（aws: [ERROR]: ）の有無だけを許す。
+func macieNotEnabled(line string) bool {
+	const want = "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."
+
+	line = strings.TrimSpace(line)
+
+	return line == want || line == "aws: [ERROR]: "+want
+}
+
 // stagingProbes は、stagingProbePlan の試す要求。
 var stagingProbes = []stagingProbe{
 	// 前提の読み取りは、一覧の欄の無い応答を、無いと確かめられないので在るとして扱う。
@@ -731,7 +760,7 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
-	absentProbe(stagingProbe{
+	{
 		policy: "deny-detection-stop", sid: "DenyMacieChange", action: "macie2:UpdateFindingsFilter", operation: "UpdateFindingsFilter",
 		resource: func(n stagingNames) string {
 			return n.arn("macie2", n.region, "findings-filter/"+stagingFindingsFilterID)
@@ -739,9 +768,8 @@ var stagingProbes = []stagingProbe{
 		args: func(stagingNames) []string {
 			return []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}
 		},
-	}, "ResourceNotFoundException", "GetFindingsFilter", func(stagingNames) []string {
-		return []string{"macie2", "get-findings-filter", "--id", stagingFindingsFilterID}
-	}, func(stagingNames) string { return "Macie の findings filter " + stagingFindingsFilterID }),
+		pre: findingsFilterPre,
+	},
 	{
 		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
 		resource: findingAggregatorARN,

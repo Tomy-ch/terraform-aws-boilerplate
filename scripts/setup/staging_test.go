@@ -1398,6 +1398,88 @@ func Test_securityHubNotSubscribed(t *testing.T) {
 	})
 }
 
+func Test_macieNotEnabled(t *testing.T) {
+	t.Parallel()
+
+	line := "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."
+
+	t.Run("Macie が有効でない文とちょうど一致すれば true。aws CLI の前置きと前後の空白は許す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, macieNotEnabled(line))
+		assert.True(t, macieNotEnabled("aws: [ERROR]: "+line))
+		assert.True(t, macieNotEnabled(" "+line+"\n"))
+	})
+
+	t.Run("権限不足・別の operation・別の code・句点の欠け・後ろの続きは false", func(t *testing.T) {
+		t.Parallel()
+
+		for _, l := range []string{
+			"An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: arn:aws:sts::" + stagingAccount + ":assumed-role/x/y is not authorized to perform: macie2:GetFindingsFilter",
+			"An error occurred (AccessDeniedException) when calling the UpdateFindingsFilter operation: Macie is not enabled.",
+			"An error occurred (ValidationException) when calling the GetFindingsFilter operation: Macie is not enabled.",
+			"An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled",
+			line + " in this Region",
+			"x " + line,
+		} {
+			assert.False(t, macieNotEnabled(l), l)
+		}
+	})
+}
+
+func Test_findingsFilterPre(t *testing.T) {
+	t.Parallel()
+
+	get := "macie2 get-findings-filter --id " + stagingFindingsFilterID
+
+	pre := func(t *testing.T, r awsResult) (string, error) {
+		t.Helper()
+
+		return findingsFilterPre(testClient(newFakeAWS(t, map[string]awsResult{get: r})), stagingNamesOf(t))
+	}
+
+	t.Run("filter が在れば試さない", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, ok(`{}`))
+		require.NoError(t, err)
+		assert.Equal(t, "Macie の findings filter "+stagingFindingsFilterID+" が在る", skip)
+	})
+
+	t.Run("ResourceNotFoundException なら試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingsFilter operation: x"))
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// sandbox の 2 つのリージョンで実際に返った文（2026-12-11）。
+	t.Run("Macie が有効でない文なら、filter は在りえないので試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."))
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("権限不足の AccessDeniedException は、試さずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("aws を起動できなければ、stderr が有効でない文でも起動の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, awsResult{err: xerrors.New("exec: aws: not found"), stderr: "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."})
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Empty(t, skip)
+	})
+}
+
 func Test_findingAggregatorPre(t *testing.T) {
 	t.Parallel()
 
