@@ -527,8 +527,8 @@ func printUnreadRegions(out io.Writer, regions []string) {
 		return
 	}
 
-	fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
-		"そのリージョンの失敗は、この手順では読めません\n", len(regions), strings.Join(regions, "・"))
+	fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。そのリージョンの event は確かめていません"+
+		"（メンバーの profile なら、SCP が拒んだことが考えられます）\n", len(regions), strings.Join(regions, "・"))
 }
 
 // eventLine は、失敗した event を公開の文法の1行にします。

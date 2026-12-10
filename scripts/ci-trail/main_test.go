@@ -963,8 +963,8 @@ func Test_printUnreadRegions(t *testing.T) {
 		var out bytes.Buffer
 
 		printUnreadRegions(&out, []string{"eu-west-1", "us-west-2"})
-		assert.Equal(t, "⚠️ session の key を、使うリージョンの外の 2 リージョン（eu-west-1・us-west-2）で引けませんでした。メンバーの profile なら SCP が拒みます。"+
-			"そのリージョンの失敗は、この手順では読めません\n", out.String())
+		assert.Equal(t, "⚠️ session の key を、使うリージョンの外の 2 リージョン（eu-west-1・us-west-2）で引けませんでした。そのリージョンの event は確かめていません"+
+			"（メンバーの profile なら、SCP が拒んだことが考えられます）\n", out.String())
 	})
 
 	t.Run("無ければ何も出さない", func(t *testing.T) {
