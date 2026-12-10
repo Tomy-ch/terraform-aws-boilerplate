@@ -483,6 +483,17 @@ deny contains msg if {
 
 # folder を書く role の例外（audit-evidence/ADR-0106 決定6・9）。例外は、サービスでない主体の書き込みの Deny から1つの role を
 # 外す形と、その role の書き込みを folder の key に限る Deny の対だけで、role は受けの Bucket のアカウントの CI の apply の role。
+# GuardDuty の Allow の要求元のアカウントは、その文が名指す detector の ARN のアカウントと同じであること（違えば、
+# GuardDuty の要求は2つの条件を同時に満たせない）。
+deny contains msg if {
+	some s in guardduty_allows(guardduty_body)
+	accounts := {v | some v in lib.limiting_values(s, "aws:sourceaccount")}
+	detector_accounts := {split(d, ":")[4] | some d in lib.limiting_values(s, "aws:sourcearn")}
+	count(detector_accounts) > 0
+	accounts != detector_accounts
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の aws:SourceAccount %v が、aws:SourceArn の detector のアカウント %v と一致しません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", ""), accounts, detector_accounts])
+}
+
 # folder は書き込みを許す detector の ARN のアカウントとリージョンの組から組む（Allow の要求元のアカウントとリージョンを
 # 別々に集めて掛け合わせると、detector の無いアカウントの folder を通してしまう）。
 expected_folders := {sprintf("%s/AWSLogs/%s/GuardDuty/%s/", [guardduty_arn, split(d, ":")[4], split(d, ":")[3]]) | some d in guardduty_sources(guardduty_body, "s3:putobject")}
@@ -582,6 +593,14 @@ guardduty_expiration_keeps_folders(rule) if {
 	filters[0].object_size_greater_than == 0
 }
 
+guardduty_expiration_keeps_folders(rule) if {
+	filters := object.get(rule, "filter", [])
+	count(filters) == 1
+	ands := object.get(filters[0], "and", [])
+	count(ands) == 1
+	ands[0].object_size_greater_than == 0
+}
+
 guardduty_expiration_rules := [rule |
 	some rule in object.get(after("guardduty_lifecycle_configuration"), "rule", [])
 	rule.status == "Enabled"
@@ -603,7 +622,7 @@ expires_current(e) if {
 deny contains msg if {
 	after("guardduty_lifecycle_configuration")
 	count(guardduty_expiration_rules) == 0
-	msg := sprintf("[PLAN-AUDIT-07] %s が、日数で失効させる有効な規則を持ちません", [address("guardduty_lifecycle_configuration")])
+	msg := sprintf("[PLAN-AUDIT-07] %s が、日数か日付で失効させる有効な規則を持ちません", [address("guardduty_lifecycle_configuration")])
 }
 
 deny contains msg if {

@@ -1158,7 +1158,7 @@ test_violation_guardduty_expiration_without_size_filter if {
 
 test_violation_guardduty_lifecycle_without_expiration if {
 	every rules in [[], [{"id": "x", "status": "Disabled", "expiration": [{"days": 1}]}]] {
-		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": rules})), sprintf("%s が、日数で失効させる有効な規則を持ちません", [decl.guardduty_lifecycle_configuration]))
+		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": rules})), sprintf("%s が、日数か日付で失効させる有効な規則を持ちません", [decl.guardduty_lifecycle_configuration]))
 	}
 }
 
@@ -1223,4 +1223,17 @@ test_violation_guardduty_landing_policy_not_string if {
 test_violation_vault_replication_deny_without_config_prefix_with_both if {
 	gd_only := json.patch(replication_deny([]), [{"op": "replace", "path": "/NotResource", "value": [sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn])]}])
 	replication_deny_said(replace(valid_full, bucket_policy(array.concat(denies, [gd_only, trail_write]))))
+}
+
+test_pass_guardduty_expiration_size_in_and_block if {
+	rule := {"id": "and", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": 0, "prefix": "AWSLogs/"}], "object_size_greater_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 0, "date": "2030-01-01T00:00:00Z", "expired_object_delete_marker": false}]}
+	rules := array.concat(guardduty_lifecycle(0).change.after.rule, [rule])
+	count(msgs(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": rules})))) == 0
+}
+
+test_violation_guardduty_source_account_differs_from_detector if {
+	other := "arn:aws:guardduty:ap-northeast-1:555555555555:detector/cccc"
+	location := json.patch(guardduty_location([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
+	write := json.patch(guardduty_write([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "444444444444"}])
+	said07(replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [location, write]))), sprintf("%s の GuardDuty の Allow AWSGuardDutyWrite の aws:SourceAccount", [decl.guardduty_landing_bucket_policy]))
 }
