@@ -20,7 +20,7 @@ apply_identity_address := "module.x.aws_iam_role_policy.apply_identity"
 governance_address := "module.x.aws_iam_policy.governance_2[0]"
 
 di := {
-	"used_region_services": ["config", "ecr", "guardduty", "inspector2", "securityhub"],
+	"used_region_services": ["config", "ecr", "guardduty", "inspector2", "macie2", "securityhub"],
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
 	"apply_identity_role": {"policy": apply_identity_address, "managed_policies": [governance_address]},
@@ -169,10 +169,10 @@ test_violation_other_deny_on_used_regions if {
 	fixture.has("[PLAN-REGION-01] p.json: module.x.aws_iam_policy.workload_3 の Allow が、ARN の region を * にして access-analyzer:createanalyzer", msgs)
 }
 
-# 委任管理者の service（guardduty・inspector2・securityhub）も使うリージョンに限る。
+# 委任管理者の service（guardduty・inspector2・macie2・securityhub）も使うリージョンに限る。
 test_delegated_admin_services_follow_used_regions if {
 	hub := "arn:aws:securityhub:*:123456789012:hub/default"
-	actions := ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
+	actions := ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "macie2:ListOrganizationAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
 	ok := world(
 		[region_deny(["config:DescribeConfigurationRecorders"], regions), region_deny(actions, regions), {"Effect": "Allow", "Action": "securityhub:ListOrganizationAdminAccounts", "Resource": hub}],
 		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
@@ -183,7 +183,7 @@ test_delegated_admin_services_follow_used_regions if {
 		[region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)],
 	)
 	msgs := messages_for(wide, di, regions)
-	fixture.has(sprintf("[PLAN-REGION-02] p.json: plan の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["guardduty:listorganizationadminaccounts", "inspector2:listdelegatedadminaccounts", "securityhub:listorganizationadminaccounts"], [], ["ap-northeast-2"]]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: plan の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["guardduty:listorganizationadminaccounts", "inspector2:listdelegatedadminaccounts", "macie2:listorganizationadminaccounts", "securityhub:listorganizationadminaccounts"], [], ["ap-northeast-2"]]), msgs)
 	fixture.has("[PLAN-REGION-01] p.json: module.x.aws_iam_role_policy.this[\"plan\"] の Allow が、ARN の region を * にして securityhub:listorganizationadminaccounts", msgs)
 }
 
@@ -244,7 +244,7 @@ test_violation_used_services_malformed if {
 # 宣言の一覧は、ADR-0209 決定1 の費用の掛かる検知と記録の service と、その委任管理者の service。ecr を数えるのは、registry の
 # ENHANCED のスキャンが Inspector の検知だから。
 test_declared_used_region_services if {
-	data.policy_plan.deployment_identity.used_region_services == ["config", "ecr", "guardduty", "inspector2", "securityhub"]
+	data.policy_plan.deployment_identity.used_region_services == ["config", "ecr", "guardduty", "inspector2", "macie2", "securityhub"]
 }
 
 # Config と registry のスキャンの設定の Action を1つの Deny にまとめても、使うリージョンに限る service どうしなので混ぜたことにならない。
