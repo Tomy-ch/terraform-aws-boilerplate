@@ -93,8 +93,8 @@ run "replication" {
   command = apply
 
   assert {
-    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : [r.id, one(r.filter).prefix, one(r.destination).bucket]] == [["guardduty-to-vault", "AWSLogs/", var.vault]]
-    error_message = "GuardDuty の受けの Bucket の複製のルールが、AWSLogs/ を保管庫へ運ぶ guardduty-to-vault の1ルールになっていません。"
+    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : [r.id, one(r.filter).prefix, one(r.destination).bucket, one(one(r.destination).encryption_configuration).replica_kms_key_id]] == [["guardduty-to-vault", "AWSLogs/", var.vault, var.kms_key_arn]]
+    error_message = "GuardDuty の受けの Bucket の複製のルールが、AWSLogs/ を証跡の鍵で保管庫へ運ぶ guardduty-to-vault の1ルールになっていません。"
   }
 
   assert {
@@ -122,13 +122,20 @@ run "alarms" {
     }
     error_message = "GuardDuty の受けの Bucket の複製の alarm の名前・説明・複製のルールが違います。"
   }
+
+  assert {
+    condition = alltrue([for a in aws_cloudwatch_metric_alarm.replication : a.dimensions.SourceBucket == "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an" && a.dimensions.DestinationBucket == "tabp-log-archive-audit-123456789012-ap-northeast-1-an" && alltrue([
+      for x in [a.alarm_actions, a.ok_actions, a.insufficient_data_actions] : x == toset([var.notify_topic_arn])
+    ])])
+    error_message = "GuardDuty の受けの Bucket の複製の alarm が、受けの Bucket と保管庫の組を見て、すべての遷移を入力の Topic へ知らせていません。"
+  }
 }
 
 run "bucket_policy" {
   command = apply
 
   assert {
-    condition = jsondecode(aws_s3_bucket_policy.this.policy).Statement == [
+    condition = jsondecode(aws_s3_bucket_policy.this.policy).Version == "2012-10-17" && jsondecode(aws_s3_bucket_policy.this.policy).Statement == [
       { Sid = "DenyInsecureTransport", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [var.landing, "${var.landing}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
       { Sid = "DenyObjectWriteByNonService", Effect = "Deny", Principal = "*", Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { Bool = { "aws:PrincipalIsAWSService" = "false" }, ArnNotEquals = { "aws:PrincipalArn" = var.writer } } },
       { Sid = "DenyObjectDeletion", Effect = "Deny", Principal = "*", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = "${var.landing}/*" },

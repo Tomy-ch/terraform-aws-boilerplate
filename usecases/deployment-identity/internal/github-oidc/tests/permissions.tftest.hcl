@@ -3855,8 +3855,15 @@ run "finding_notification_in_us_east_1" {
     ]
     error_message = "provider の region が us-east-1 のとき、aggregator の4つの文の Resource と条件が、us-east-1 の aggregator と、Config が引き受ける role の1つと、us-east-1 の endpoint への一覧になっていません。"
   }
-}
 
+  assert {
+    condition = [for st in jsondecode(aws_iam_policy.security_tooling[0].policy).Statement : [st.Sid, st.Resource] if startswith(st.Sid, "FindingExportDestination")] == [
+      ["FindingExportDestinationLocation", "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-us-east-1-an"],
+      ["FindingExportDestinationWrite", "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-us-east-1-an/AWSLogs/123456789012/GuardDuty/*"],
+    ]
+    error_message = "provider の region が us-east-1 のとき、書き出し先の Bucket の S3 の文が、us-east-1 の GuardDuty の受けの Bucket を名指していません。"
+  }
+}
 run "security_tooling_in_security" {
   command = apply
 
@@ -4797,6 +4804,11 @@ run "storage_permissions_in_dev" {
       ]
     ]))
     error_message = "dev の apply の role が、s3:PutBucketObjectLockConfiguration を許しています。"
+  }
+  # GuardDuty の受けの Bucket の folder は log-archive にだけ在る。
+  assert {
+    condition     = length([for d in [aws_iam_policy.workload_read.policy, aws_iam_policy.workload_read_2.policy] : 1 if strcontains(d, "ReadGuardDutyFolders") || strcontains(d, "audit-gd-")]) == 0
+    error_message = "dev の読み取りの policy に、GuardDuty の受けの Bucket の folder の読み取りがあります。"
   }
 }
 

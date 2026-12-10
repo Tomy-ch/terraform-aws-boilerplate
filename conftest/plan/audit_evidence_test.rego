@@ -1202,3 +1202,25 @@ test_violation_folder_for_account_without_detector if {
 	rcs := replace(valid_full, guardduty_landing_policy_raw(array.concat([base[0], base[1], base[2], extra], array.concat(guardduty_denies, [location, guardduty_write([detector])]))))
 	folder_said(rcs)
 }
+
+test_violation_guardduty_landing_allow_source_not_limited if {
+	every c in [
+		{},
+		{"StringEquals": {"aws:SourceAccount": "*", "aws:SourceArn": [detector]}},
+		{"StringLike": {"aws:SourceAccount": "444444444444", "aws:SourceArn": "arn:aws:guardduty:*:444444444444:detector/*"}},
+	] {
+		broken := json.patch(guardduty_location([detector]), [{"op": "replace", "path": "/Condition", "value": c}])
+		said07(replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [broken, guardduty_write([detector])]))), sprintf("%s の Allow AWSGuardDutyGetBucketLocation が、aws:SourceArn か aws:SourceAccount で要求元を", [decl.guardduty_landing_bucket_policy]))
+	}
+}
+
+test_violation_guardduty_landing_policy_not_string if {
+	every after in [{}, {"policy": null}, {"policy": 42}] {
+		said07(replace(valid_full, change(decl.guardduty_landing_bucket_policy, after)), sprintf("%s の policy が plan で決まらないか", [decl.guardduty_landing_bucket_policy]))
+	}
+}
+
+test_violation_vault_replication_deny_without_config_prefix_with_both if {
+	gd_only := json.patch(replication_deny([]), [{"op": "replace", "path": "/NotResource", "value": [sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn])]}])
+	replication_deny_said(replace(valid_full, bucket_policy(array.concat(denies, [gd_only, trail_write]))))
+}

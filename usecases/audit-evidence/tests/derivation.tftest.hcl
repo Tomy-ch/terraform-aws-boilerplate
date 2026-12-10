@@ -287,3 +287,40 @@ run "describe_key_absent_without_outside_accounts" {
     error_message = "受けの Bucket が無いのに、証跡の鍵が複製の role に暗号操作を許しています。"
   }
 }
+
+# Config と GuardDuty を併せて渡したとき、証跡の鍵が2つの複製の role をどちらも名指す（audit-evidence/ADR-0106 決定4）。
+run "both_landings_key_policy_wiring" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222"]
+      guardduty = {
+        account_id = "444444444444"
+        detectors  = { "ap-northeast-1" = "aaaa" }
+      }
+    }
+  }
+
+  assert {
+    condition = jsonencode({ for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => sort(s.Principal.AWS) if startswith(s.Sid, "RolesViaS3Replication") }) == jsonencode({
+      RolesViaS3ReplicationRead0  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+      RolesViaS3ReplicationRead1  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"]
+      RolesViaS3ReplicationWrite0 = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+      RolesViaS3ReplicationWrite1 = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"]
+    })
+    error_message = "Config と GuardDuty を併せて渡したとき、証跡の鍵が2つの複製の role の読みと書きを名指していません。"
+  }
+
+  assert {
+    condition     = length(module.config_landing) == 1 && length(module.guardduty_landing) == 1
+    error_message = "Config と GuardDuty を併せて渡したとき、2つの受けの Bucket が置かれていません。"
+  }
+}

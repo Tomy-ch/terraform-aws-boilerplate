@@ -1413,6 +1413,7 @@ test_violation_vault_narrow_role_resource if {
 	vault_has(vault_with(7, with_key(vault_statements[7], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-*")), "[PLAN-ORG-11] protect-log-vault が iam:deleterole を role について")
 	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を replication-role について")
 	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を guardduty-replication-role について")
+	vault_has(vault_with(8, with_key(vault_statements[8], "Resource", "arn:aws:iam::*:role/tabp-log-archive-audit-gd-replication")), "[PLAN-ORG-11] protect-log-vault が iam:passrole を replication-role について")
 	vault_has(vault_with(6, with_key(vault_statements[6], "Resource", "arn:aws:s3:::tabp-log-archive-audit-cfg-*")), "[PLAN-ORG-11] protect-log-vault が s3:putinventoryconfiguration を inventory について")
 }
 

@@ -305,3 +305,22 @@ run "guardduty_rejects_opt_in_region_among_default" {
 
   expect_failures = [aws_s3_bucket_policy.this]
 }
+
+# 名前は `<name>-<account>-<region>-an` で、name の33字が Bucket の64字になる。
+run "bucket_rejects_name_of_64_characters" {
+  command = plan
+
+  variables {
+    name = "tabp-log-archive-audit-gd-abcdefg"
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "bucket_accepts_name_of_63_characters" {
+  command = plan
+
+  variables {
+    name = "tabp-log-archive-audit-gd-abcdef"
+  }
+}
