@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 const policyOK = "package infra_code\n\ndeny contains msg if {\n\tmsg := \"IC010 [未分類の型] x\"\n}\n"

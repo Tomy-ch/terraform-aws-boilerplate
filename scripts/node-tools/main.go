@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errUsage = xerrors.New("usage: node-tools <exec|lock-check|mise-npm-disabled> [flags]")

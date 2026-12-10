@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errUndecided = xerrors.New("❌ 判定できない段があります")

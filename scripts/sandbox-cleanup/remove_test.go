@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
+	"terraform-aws-boilerplate/scripts/lib/leftover"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

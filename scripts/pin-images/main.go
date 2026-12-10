@@ -38,13 +38,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cooldown"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/ghfiles"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lockfile"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/yamlblock"
+	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/cooldown"
+	"terraform-aws-boilerplate/scripts/lib/ghfiles"
+	"terraform-aws-boilerplate/scripts/lib/lockfile"
+	"terraform-aws-boilerplate/scripts/lib/toolrun"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/yamlblock"
+
 	"gopkg.in/yaml.v3"
 )
 

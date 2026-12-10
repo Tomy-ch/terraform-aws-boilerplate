@@ -24,8 +24,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/shellcheck"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/shellcheck"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 
 	"gopkg.in/yaml.v3"
 )

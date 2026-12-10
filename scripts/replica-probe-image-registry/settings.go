@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // retainedImages は、fixture が渡すタグ付きのイメージを残す件数。

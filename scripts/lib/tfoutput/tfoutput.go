@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
 )
 
 // usecases/state-backend の Bucket の name（`<project>-<env>-<種類>`）の末尾。state・plan の出力・apply の出力。

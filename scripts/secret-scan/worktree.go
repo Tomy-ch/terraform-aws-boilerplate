@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitenv"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/gitenv"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // runTrufflehogWorktree は、commit 前の作業ツリーを trufflehog filesystem で走査します。filesystem は .gitignore を

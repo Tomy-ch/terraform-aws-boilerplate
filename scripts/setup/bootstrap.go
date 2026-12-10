@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/anomaly"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/anomaly"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (

@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // BareKeyPattern は TOML の裸キーに使える文字です。仕様が許すのは ASCII 英数字と `_` `-` だけで、

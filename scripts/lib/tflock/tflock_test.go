@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tflock"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
 )
 
 const decl = "# provider の版の正本\n[aws]\nsource = \"hashicorp/aws\"\nversion = \"6.73.0\"\n"
