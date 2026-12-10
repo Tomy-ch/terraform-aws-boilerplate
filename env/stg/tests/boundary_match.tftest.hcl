@@ -1,5 +1,4 @@
-# root が名前の規則から組んだ ARN（ops-notification と image-registry の permissions boundary、image-registry の鍵の管理の
-# role、OIDC provider）が、送り側の deployment-identity の output と一致することを、両方を同じテストで走らせて確かめる
+# root が組んだ ARN は、同じテストで送り側の output と照らす
 # （ADR-0102 決定16 のただし書き）。deployment-identity の入力は identity root（env/stg/identity）と同じ project と env にする。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {

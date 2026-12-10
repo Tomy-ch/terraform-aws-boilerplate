@@ -193,10 +193,8 @@ denies_image_deletion(p) if {
 	not s.Condition
 }
 
-# 主体としてだけ使う2つの識別子（apply の role と GitHub Actions の OIDC provider の ARN）は、env が名前の規則から組んで渡す。
-# IAM の条件はそれを同じ値に限らないので、plan が独立に読むアカウントと partition と固定の名前から組んだ値と照らす（ADR-0102 決定16）。
-# 照らす元は、同じ instance の鍵の Key Policy の AccountKeyAdministration の文である。modules/kms が自身の data から組み、
-# env が渡す ARN を通らない。
+# 照らす元のアカウントと partition は、同じ usecase の instance の鍵の AccountKeyAdministration から取り、env が渡した主体の
+# ARN からは取らない（ADR-0102 決定16）。
 deny contains msg if {
 	some i in registry_instances
 	not source(i.path, i.instance)
@@ -215,7 +213,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ECR-14] %s: %s の信頼条件の文が、Principal の Federated に arn:<partition>:iam::<account>:oidc-provider/token.actions.githubusercontent.com だけを名指していません（<partition> と <account> は鍵の AccountKeyAdministration の値）", [c.path, c.rc.address])
 }
 
-# 文書は名前から組んだ ARN だけを参照し、作成でも plan で決まる（internal/repository）。読めないまま通さない。
+# repository policy と push の inline policy は、作成の plan でも読めるよう computed な ARN に依存させない（internal/repository）。
 deny contains msg if {
 	some address in [cfg.repository_policy, cfg.publisher.policy]
 	some c in lib.changes
@@ -231,7 +229,6 @@ registry_instances contains {"path": c.path, "instance": usecase_instance(c.rc.a
 	lib.strip_index(c.rc.address) in ({a | some a in declared} | {cfg.publisher.role})
 }
 
-# 同じ instance の鍵の Key Policy は1つに限る。2つの文書が同じ値を持っても、どちらかに決めない。
 key_policy_addresses(path, instance) := {c.rc.address |
 	some c in principal_changes(cfg.key_policy)
 	c.path == path
@@ -279,7 +276,7 @@ name_prefix(c) := prefix if {
 	prefix != ""
 }
 
-# CI の実 plan は <env>-workload.json の名前で渡る。その root では、名前の接頭辞がその env で終わる。
+# CI が渡す plan のファイルの名前 <env>-workload.json に依る。名前を変えるときは workload_env も合わせる。
 workload_env(path) := m[1] if {
 	m := regex.find_all_string_submatch_n(`^(dev|stg|prd|sandbox)-workload$`, lib.root_name(path), 1)[0]
 }
@@ -300,7 +297,7 @@ document_of(c) := r.body if {
 	r.document.address == c.rc.address
 }
 
-# 条件の kms:ViaService が ECR を名指すか、wildcard で ECR に当たりうる文。
+# kms:ViaService に * か ? があれば、pattern を展開せず ECR 経由として扱う。
 via_ecr(x) if {
 	is_object(x)
 	some kv in object.get(x, "Condition", {})

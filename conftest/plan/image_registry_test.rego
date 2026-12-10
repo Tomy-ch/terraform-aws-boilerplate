@@ -325,7 +325,6 @@ test_extra_statement_without_resource_not_ecr_11 if {
 	}
 }
 
-# 実 plan（terraform show -json）の形。照合の元は、同じファイルの root の data source の値である。
 test_pass_real_plan_shapes if {
 	every shape in real.shapes {
 		count(p.deny) == 0 with input as real.plan(shape)
@@ -449,7 +448,6 @@ test_violation_key_policy_principal if {
 
 ecr_other := "arn:aws:iam::123456789012:role/tabp-dev-ci-plan"
 
-# 2つの文のほかに、ECR 経由の許可を別の主体へ足す文も落とす。
 test_violation_key_policy_extra_ecr_statement if {
 	every extra in [
 		object.union(ecr_grant({"AWS": ecr_other}), {"Sid": "Extra"}),
@@ -469,7 +467,7 @@ test_pass_key_policy_other_service_statement if {
 	not fixture.has("[PLAN-ECR-13]", msgs)
 }
 
-# <env>-workload の root では、名前の接頭辞がその env で終わる。repository と鍵の主体が揃って別の env でも落とす。
+# repository と鍵の主体が同じ誤った env を指す入力にし、両者の一致だけでは通らないことを確かめる。
 test_violation_env_of_root if {
 	stg := "arn:aws:iam::123456789012:role/tabp-stg-ci-apply"
 	rcs := [repository({"name": "tabp-stg/api", "force_delete": false}), lifecycle(lifecycle_doc([count_rule(30)])), valid_repository_policy, role, key_policy([administration, ecr_grant({"AWS": [stg]}), ecr_describe({"AWS": [stg]})])]
@@ -514,7 +512,6 @@ test_violation_federated if {
 	}
 }
 
-# 文のどれか1つでも別の provider を名指せば落とす（順を問わない）。
 test_violation_federated_second_statement if {
 	good := json.unmarshal(trust_of({"Federated": provider_arn})).Statement[0]
 	bad := object.union(good, {"Principal": {"Federated": "arn:aws:iam::210987654321:oidc-provider/token.actions.githubusercontent.com"}})

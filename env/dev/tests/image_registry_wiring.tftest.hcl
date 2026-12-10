@@ -1,4 +1,3 @@
-# image-registry の配線: env が渡す入力（論理名・repository と role の名前）と、root の output が module の戻り値をそのまま渡すこと。
 # 名前の規則から組む3つの ARN の送り側との照合は boundary_match.tftest.hcl、実 plan での主体の照合は plan.image_registry が持つ。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {

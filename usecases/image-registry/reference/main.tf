@@ -6,7 +6,7 @@ data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
-# env の workload root と同じく、3つの ARN を送り側の名前の規則とアカウント・partition から組む（ADR-0102 決定16）。
+# 渡す ARN は、deployment-identity の公開の名前の規則に合わせる（ADR-0102 決定16）。
 locals {
   account_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}"
 }

@@ -1223,7 +1223,6 @@ test_violation_workload_root_create_plan_document_unknown if {
 	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
 }
 
-# 宣言した ops-notification と image-registry の鍵だけの workload root（dev・stg・prd・sandbox）を、宣言そのものから組んだ作成の plan で回す。
 # 宣言の鍵の名前や組の address が CI の plan のファイルとずれると、ここが落ちる。
 ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd", "sandbox"]}
 
@@ -1871,8 +1870,6 @@ test_pass_dlq_reader_differs_from_output_reader if {
 	count(dlq_messages_declaring(dlq_declared, [root, sqs_sender, r], object.union(dlq_declaration, {"dlq_reader_permission_set": "tabp-read-only"}))) == 0
 }
 
-# image-registry の鍵の Key Policy（apply の role に ECR 経由の grant の作成と DescribeKey だけを許す）を、workload root の
-# 実 plan の作成・変更なし・読み戻しの形で回す。
 test_pass_image_registry_key_policy_in_workload_root if {
 	every shape in real.shapes {
 		registry := [rc | some rc in real.resource_changes(shape); rc.type in {"aws_kms_key", "aws_kms_key_policy"}]

@@ -243,7 +243,6 @@ run "role_arns_do_not_read_computed_arn" {
   }
 }
 
-# env が名前の規則から組む OIDC provider の ARN と、plan で照らせる（ADR-0102 決定16）。
 run "oidc_provider_arn_does_not_read_computed_arn" {
   command = plan
 

@@ -92,7 +92,6 @@ test_violation_owner_id_disagrees if {
 	fixture.has("[PLAN-PUBTRUST-08]", p.deny) with input as trust([statement({"StringEquals": e})])
 }
 
-# 実 plan（terraform show -json）の作成・変更なし・読み戻しの形。
 test_pass_real_plan_shapes if {
 	every shape in real.shapes {
 		count(p.deny) == 0 with input as real.plan(shape)

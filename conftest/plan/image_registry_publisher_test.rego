@@ -200,7 +200,6 @@ test_pass_forgotten_publisher if {
 	count(pub05_of(fixture.plan([base[0], publisher(null)]))) == 1
 }
 
-# 実 plan（terraform show -json）の作成・変更なし・読み戻しの形。
 test_pass_real_plan_shapes if {
 	every shape in real.shapes {
 		count(p.deny) == 0 with input as real.plan(shape)

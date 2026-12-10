@@ -1,6 +1,5 @@
-# image-registry を呼ぶ workload root の実 plan（terraform show -json）の最小の形。plan.image_registry・
-# plan.image_registry_publisher・plan.publisher_trust のテストが共有する。shape は作成（create）・変更なし（no-op）・
-# 読み戻し（readback。書かない欄が ""・0・{}・[] で返り、1要素の配列が文字列で返る）のどれか。
+# terraform show -json の形に合わせる。作成では computed な値を after_unknown に置き、読み戻しでは書かない欄の既定値と、1要素の
+# Principal.AWS が文字列で返る形を保つ。
 package plan.image_registry_fixture
 
 import data.plan.lib
