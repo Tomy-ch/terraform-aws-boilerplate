@@ -406,6 +406,8 @@ jobs:
             access-analyzer.us-east-2.amazonaws.com
             access-analyzer.us-west-1.amazonaws.com
             access-analyzer.us-west-2.amazonaws.com
+            api.ecr.ap-northeast-1.amazonaws.com
+            api.ecr.us-east-1.amazonaws.com
             config.ap-northeast-1.amazonaws.com
             config.us-east-1.amazonaws.com
             ec2.ap-northeast-1.amazonaws.com
@@ -563,6 +565,8 @@ jobs:
             access-analyzer.us-east-2.amazonaws.com
             access-analyzer.us-west-1.amazonaws.com
             access-analyzer.us-west-2.amazonaws.com
+            api.ecr.ap-northeast-1.amazonaws.com
+            api.ecr.us-east-1.amazonaws.com
             config.ap-northeast-1.amazonaws.com
             config.us-east-1.amazonaws.com
             ec2.ap-northeast-1.amazonaws.com

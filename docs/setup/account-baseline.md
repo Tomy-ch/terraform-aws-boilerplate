@@ -115,5 +115,6 @@ make setup-account-baseline-deny-probe PROFILE=<sandbox の break-glass の role
   | 行（Action） | 受け入れる変更 |
   | --- | --- |
   | `config:StopConfigurationRecorder`・`config:DeleteConfigurationRecorder`・`config:DeleteDeliveryChannel`・`config:DeleteRetentionConfiguration`・`s3:PutAccountPublicAccessBlock`・`elasticmapreduce:PutBlockPublicAccessConfiguration`・`ssm:UpdateServiceSetting`・`iam:DeleteAccountAlias` | #22 |
+  | `ecr:PutRegistryScanningConfiguration` | #1235 |
 
 - 打たない Action は、理由とともに「# 試さない Action」の下に出る
