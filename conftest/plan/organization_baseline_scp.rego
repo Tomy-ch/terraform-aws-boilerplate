@@ -938,7 +938,7 @@ detection_key_aliases := {
 }
 
 # Resource "*" の文が拒んでよいサービス。ほかのサービスの Action を拒むと、sandbox の掃除を妨げる。
-detection_wildcard_services := {"guardduty", "inspector2", "securityhub", "config"}
+detection_wildcard_services := {"guardduty", "inspector2", "macie2", "securityhub", "config"}
 
 detection_required contains [a, "any"] if {
 	some a in {
@@ -950,6 +950,14 @@ detection_required contains [a, "any"] if {
 		"inspector2:createfilter", "inspector2:disable", "inspector2:disassociatemember", "inspector2:enable",
 		"inspector2:updateconfiguration", "inspector2:updateec2deepinspectionconfiguration", "inspector2:updatefilter",
 		"inspector2:updateorgec2deepinspectionconfiguration", "inspector2:updateorganizationconfiguration",
+		"macie2:batchupdateautomateddiscoveryaccounts", "macie2:createallowlist", "macie2:createfindingsfilter",
+		"macie2:deletemember", "macie2:disablemacie", "macie2:disassociatefromadministratoraccount",
+		"macie2:disassociatefrommasteraccount", "macie2:disassociatemember", "macie2:enablemacie",
+		"macie2:putclassificationexportconfiguration", "macie2:putfindingspublicationconfiguration",
+		"macie2:updateallowlist", "macie2:updateautomateddiscoveryconfiguration", "macie2:updateclassificationscope",
+		"macie2:updatefindingsfilter", "macie2:updatemaciesession", "macie2:updatemembersession",
+		"macie2:updateorganizationconfiguration", "macie2:updateresourceprofile", "macie2:updateresourceprofiledetections",
+		"macie2:updatesensitivityinspectiontemplate",
 		"securityhub:batchdisablestandards", "securityhub:batchupdateautomationrules",
 		"securityhub:batchupdatestandardscontrolassociations", "securityhub:createautomationrule",
 		"securityhub:createfindingaggregator", "securityhub:deleteconfigurationpolicy", "securityhub:deletefindingaggregator",
@@ -1273,7 +1281,7 @@ deny contains msg if {
 
 deny contains msg if {
 	inspector_doc
-	not is_object(enablement)
+	not is_object(object.get(object.get(inspector_doc, "inspector", {}), "enablement", null))
 	msg := sprintf("[PLAN-ORG-13] %s の文書の enablement が object ではありません", [inspector_key])
 }
 

@@ -159,6 +159,35 @@ locals {
           Condition = local.detection_exception
         },
         {
+          Sid    = "DenyMacieChange"
+          Effect = "Deny"
+          Action = [
+            "macie2:BatchUpdateAutomatedDiscoveryAccounts",
+            "macie2:CreateAllowList",
+            "macie2:CreateFindingsFilter",
+            "macie2:DeleteMember",
+            "macie2:DisableMacie",
+            "macie2:DisassociateFromAdministratorAccount",
+            "macie2:DisassociateFromMasterAccount",
+            "macie2:DisassociateMember",
+            "macie2:EnableMacie",
+            "macie2:PutClassificationExportConfiguration",
+            "macie2:PutFindingsPublicationConfiguration",
+            "macie2:UpdateAllowList",
+            "macie2:UpdateAutomatedDiscoveryConfiguration",
+            "macie2:UpdateClassificationScope",
+            "macie2:UpdateFindingsFilter",
+            "macie2:UpdateMacieSession",
+            "macie2:UpdateMemberSession",
+            "macie2:UpdateOrganizationConfiguration",
+            "macie2:UpdateResourceProfile",
+            "macie2:UpdateResourceProfileDetections",
+            "macie2:UpdateSensitivityInspectionTemplate",
+          ]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
           Sid    = "DenySecurityHubChange"
           Effect = "Deny"
           Action = [

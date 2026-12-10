@@ -1651,6 +1651,19 @@ detection_statements := [
 		"Sid": "NotificationAlias", "Effect": "Deny", "Action": ["kms:DeleteAlias", "kms:UpdateAlias"],
 		"Resource": notification_alias, "Condition": detection_exception,
 	},
+	{
+		"Sid": "Macie", "Effect": "Deny", "Action": [
+			"macie2:BatchUpdateAutomatedDiscoveryAccounts", "macie2:CreateAllowList", "macie2:CreateFindingsFilter",
+			"macie2:DeleteMember", "macie2:DisableMacie", "macie2:DisassociateFromAdministratorAccount",
+			"macie2:DisassociateFromMasterAccount", "macie2:DisassociateMember", "macie2:EnableMacie",
+			"macie2:PutClassificationExportConfiguration", "macie2:PutFindingsPublicationConfiguration",
+			"macie2:UpdateAllowList", "macie2:UpdateAutomatedDiscoveryConfiguration", "macie2:UpdateClassificationScope",
+			"macie2:UpdateFindingsFilter", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession",
+			"macie2:UpdateOrganizationConfiguration", "macie2:UpdateResourceProfile",
+			"macie2:UpdateResourceProfileDetections", "macie2:UpdateSensitivityInspectionTemplate",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
 ]
 
 notification_key_alias := "alias/tabp-security-sec-guardduty-*"
@@ -2269,6 +2282,11 @@ test_violation_inspector_document_shape if {
 	] {
 		only(inspector_msgs(inspector_input(doc), decl), "[PLAN-ORG-13]")
 	}
+}
+
+# 空の文書でも、enablement の形の誤りを名指す（enablement が未定義のまま not で黙らない）。
+test_violation_inspector_empty_document if {
+	fixture.has("[PLAN-ORG-13] inspector-scans の文書の enablement が object ではありません", inspector_msgs(inspector_input({}), decl))
 }
 
 test_violation_inspector_scan_types if {

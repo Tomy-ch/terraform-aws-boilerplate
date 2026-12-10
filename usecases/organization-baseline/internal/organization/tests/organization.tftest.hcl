@@ -947,6 +947,35 @@ run "detection_scp" {
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
       {
+        Sid    = "DenyMacieChange"
+        Effect = "Deny"
+        Action = [
+          "macie2:BatchUpdateAutomatedDiscoveryAccounts",
+          "macie2:CreateAllowList",
+          "macie2:CreateFindingsFilter",
+          "macie2:DeleteMember",
+          "macie2:DisableMacie",
+          "macie2:DisassociateFromAdministratorAccount",
+          "macie2:DisassociateFromMasterAccount",
+          "macie2:DisassociateMember",
+          "macie2:EnableMacie",
+          "macie2:PutClassificationExportConfiguration",
+          "macie2:PutFindingsPublicationConfiguration",
+          "macie2:UpdateAllowList",
+          "macie2:UpdateAutomatedDiscoveryConfiguration",
+          "macie2:UpdateClassificationScope",
+          "macie2:UpdateFindingsFilter",
+          "macie2:UpdateMacieSession",
+          "macie2:UpdateMemberSession",
+          "macie2:UpdateOrganizationConfiguration",
+          "macie2:UpdateResourceProfile",
+          "macie2:UpdateResourceProfileDetections",
+          "macie2:UpdateSensitivityInspectionTemplate",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
         Sid    = "DenySecurityHubChange"
         Effect = "Deny"
         Action = [
@@ -1131,6 +1160,7 @@ run "detection_scp_project" {
 
   assert {
     condition = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Resource] == [
+      "*",
       "*",
       "*",
       "*",
