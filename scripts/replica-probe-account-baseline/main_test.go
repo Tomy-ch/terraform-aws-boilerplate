@@ -38,7 +38,7 @@ func Test_steps(t *testing.T) {
 		return []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
 	}
 
-	// removed は記録に依らない（Test_removed）。
+	// preflight と removed は記録に依らない（Test_preflight・Test_removed）。
 	for _, name := range []string{"recording", "delivery"} {
 		t.Run("枠を通して "+name+" を呼ぶと、記録が無ければ何も起動せず、結果に 2 を置く", func(t *testing.T) {
 			t.Parallel()
@@ -76,7 +76,8 @@ func Test_steps(t *testing.T) {
 			calls:  slices.Concat([]string{slrCall}, regionCalls(home), regionCalls(other)),
 			record: true,
 		},
-		"delivery": {responses: deliveryResponses(), record: true},
+		"delivery":  {responses: deliveryResponses(), record: true},
+		"preflight": {responses: preflightResponses(), calls: preflightCalls()},
 		"removed": {
 			responses: map[string]replicatest.Result{
 				retentionCall(home): {Out: noRetention}, retentionCall(other): {Out: noRetention}, slrCall: cliError("NoSuchEntity", "GetRole"),

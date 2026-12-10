@@ -228,6 +228,43 @@ func Test_run(t *testing.T) {
 		}, h.launched())
 	})
 
+	// 作る前の段（pre_probes）は apply の前に起動し、0 で終わらなければ、何も作らずに verdict へ進む。
+	preDecl := strings.Replace(postDecl, `"probes":["e2e"],`, `"pre_probes":["before"],"probes":["e2e"],`, 1)
+	preSteps := strings.Replace(postSteps, `{"steps":[`, `{"steps":[{"name":"before","flags":["region"]},`, 1)
+	beforeCall := call{probeB, slices.Concat([]string{"before"}, common, []string{"-region", region})}
+
+	t.Run("作る前の段が 0 で終われば、apply の前に起動し、残りの段を順に起動する", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(preDecl, preSteps)
+
+		require.Equal(t, 0, h.run(validArgs))
+		assert.Equal(t, []call{
+			listCall, projectCall, beforeCall, applyCall, presentCall, driftCall, e2eCall, clean,
+			{probeB, slices.Concat([]string{"after"}, common, []string{"-fixture", sbDir + "replica"})},
+			residueCall, verdictCall,
+		}, h.launched())
+	})
+
+	for name, setup := range map[string]func(h *harness){
+		"1 で終わる": func(h *harness) { h.stepCode["before"] = 1 },
+		"2 で終わる": func(h *harness) { h.stepCode["before"] = 2 },
+		"起動できない": func(h *harness) { h.stepErr["before"] = true },
+	} {
+		t.Run("作る前の段が"+name+"なら、apply から後を起動せずに verdict の終了コードで終える", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(preDecl, preSteps)
+			setup(h)
+			h.stepCode["verdict"] = 1
+
+			code := h.run(validArgs)
+			assert.NotZero(t, code)
+			assert.Equal(t, []call{listCall, projectCall, beforeCall, verdictCall}, h.launched())
+			assert.Contains(t, h.out.String(), "❌ 作る前の確かめ（before）が通らないので、apply から後の段を起動しません")
+		})
+	}
+
 	t.Run("別の usecase では、その usecase の binary・fixture・lock を使い、相対の -bin を起動した directory から絶対にする", func(t *testing.T) {
 		t.Parallel()
 

@@ -1,13 +1,10 @@
 package main
 
 import (
-	"encoding/json"
-	"strconv"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // removedAttempts と removedInterval は、destroy の後に service-linked role が読めなくなるのを待つ回数と間隔（IAM の結果整合）。
@@ -31,7 +28,7 @@ func removed(c clock) func(*replica.Stage) error {
 		for _, region := range regions {
 			s.Report.Scope(publicdiag.Field{Name: "region", Value: region})
 
-			err := checkNoRetention(s, region)
+			err := checkAbsent(s, region, retentionAfter)
 
 			s.Report.Scope()
 
@@ -44,64 +41,23 @@ func removed(c clock) func(*replica.Stage) error {
 	}
 }
 
-// checkNoRetention は、region に retention configuration が1つも無いことを確かめます。
-func checkNoRetention(s *replica.Stage, region string) error {
-	raw, err := s.Env.AWS("configservice", "describe-retention-configurations", "--region", region, "--output", "json")
-	if err != nil {
-		return err
-	}
-
-	// 「残っていない」と読む応答なので、同じ key の重なりと、在って null の頁の欄も読めない応答にする。
-	var body map[string]json.RawMessage
-
-	var configurations []json.RawMessage
-
-	switch {
-	case replica.DuplicateKeyExact(raw) || json.Unmarshal(raw, &body) != nil:
-		return xerrors.Wrap(replica.ErrResponse, "configservice describe-retention-configurations")
-	case json.Unmarshal(body["RetentionConfigurations"], &configurations) != nil || configurations == nil:
-		return xerrors.Wrap(replica.ErrResponse, "configservice describe-retention-configurations")
-	}
-
-	if token, ok := body["NextToken"]; ok {
-		var next *string
-		if json.Unmarshal(token, &next) != nil || next == nil || *next != "" {
-			return xerrors.Wrap(replica.ErrResponse, "configservice describe-retention-configurations: 続きの頁が在るか、頁の欄を読めない")
-		}
-	}
-
-	if n := len(configurations); n == 0 {
-		s.Report.OK("region に retention configuration が残っていない")
-	} else {
-		s.Report.Fail("region に retention configuration が destroy の後に残っている", publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})
-	}
-
-	return nil
-}
-
-// awaitSLRGone は、Config の service-linked role の get-role が NoSuchEntity で拒まれるまで、removedAttempts 回まで待ちます。
-// 最後まで読めれば NG。ほかの理由で拒まれれば、判定できないとして ErrResponse を返す。
+// awaitSLRGone は、Config の service-linked role が無い（slrAbsent）と読めるまで、removedAttempts 回まで待ちます。最後まで
+// 在れば NG。
 func awaitSLRGone(s *replica.Stage, c clock) error {
 	for i := range removedAttempts {
 		if i > 0 {
 			c.sleep(removedInterval)
 		}
 
-		_, ae, err := replica.Try(s.Env.AWS, "iam", "get-role", "--role-name", slrName, "--output", "json")
-
-		switch {
-		case err != nil:
+		absent, err := slrAbsent(s)
+		if err != nil {
 			return err
-		case ae == nil:
-			continue
-		case replica.Field(ae.Fields, "code") == "NoSuchEntity":
+		}
+
+		if absent {
 			s.Report.OK("Config の service-linked role が残っていない")
 
 			return nil
-		default:
-			s.Report.Line("Config の service-linked role を読めない", ae.Fields)
-
-			return xerrors.Wrap(replica.ErrResponse, "iam get-role")
 		}
 	}
 

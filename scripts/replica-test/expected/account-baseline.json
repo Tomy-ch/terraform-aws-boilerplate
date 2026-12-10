@@ -36,6 +36,7 @@
   "residue": [
     { "kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24 }
   ],
+  "pre_probes": ["preflight"],
   "probes": ["recording", "delivery"],
   "post_probes": ["removed"],
   "destroy": ["clean"]

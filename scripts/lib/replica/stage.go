@@ -351,7 +351,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 	}
 
 	if registered := slices.Sorted(maps.Keys(steps)); !slices.Equal(registered, slices.Sorted(slices.Values(decl.ProbeSteps()))) {
-		return args, xerrors.Wrap(ErrDeclaration, "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+		return args, xerrors.Wrap(ErrDeclaration, "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 	}
 
 	if !decl.RunPattern().MatchString(args.Run) {

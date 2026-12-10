@@ -42,6 +42,7 @@ const declJSON = `{"usecase":"account-baseline","name_prefix":"itab","project_ma
 "config-recorder":{"names":[{"name":"sandbox","output":"recorder_name"},{"name":"sandbox","output":"recorder_name_us_east_1","region":"us-east-1"}],"delete":"none"},
 "config-delivery-channel":{"names":[{"name":"sandbox","output":"delivery_channel_name"},{"name":"sandbox","output":"delivery_channel_name_us_east_1","region":"us-east-1"}],"delete":"none"}},
 "residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"pre_probes":["preflight"],
 "probes":["recording","delivery"],
 "post_probes":["removed"],
 "destroy":["clean"]}`

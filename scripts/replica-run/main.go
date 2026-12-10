@@ -6,9 +6,10 @@
 //
 // 宣言は `scripts/replica-test/expected/<usecase>.json`（起動した directory からの相対）で、その usecase が -usecase と同じでなければ
 // 段を起動しない。起動の前に、引数の形、宣言、profile から組む検証の role の ARN と -resident の形（子と同じ規則）、2つの binary、検証の中身の段の登録（`replica-probe-<usecase> steps`）が宣言の probes と
-// post_probes とちょうど同じこと、段が受ける fixture の directory、環境の CI_ACCOUNT_ID を確かめ、どれかが当たらなければ
-// 段を1つも起動せずに 2 で終える。次に `replica-test project` で複製の project を受け取り、失敗すれば後を起動せずに 2 で終える。
-// その後はどの段が失敗しても、後片付け（destroy・residue）を含む残りの段を順に起動し、最後に `replica-test verdict` の
+// pre_probes・probes・post_probes の和とちょうど同じこと、段が受ける fixture の directory、環境の CI_ACCOUNT_ID を確かめ、どれかが
+// 当たらなければ段を1つも起動せずに 2 で終える。次に `replica-test project` で複製の project を受け取り、失敗すれば後を起動せずに
+// 2 で終える。作る前の段（pre_probes）のどれかが 0 で終わらないか起動できなければ、apply から後を起動しない（何も作らずに止まる）。
+// apply から後は、どの段が失敗しても、後片付け（destroy・residue）を含む残りの段を順に起動し、最後に `replica-test verdict` の
 // 終了コードで終える。段を起動できなかったときは、verdict が 0 か 1 でも 2 にする。
 //
 // 段の引数は、閉じた集合から組む: 共通の -decl・-run・-work、driver の段の -region・-fixture（usecase の検証の fixture
@@ -148,12 +149,21 @@ func run(argv []string, d deps) int {
 
 	launched := true
 
-	for _, step := range p.decl.Steps() {
+	for i, step := range p.decl.Steps() {
 		path, args := p.stepArgs(step, runName)
-		if _, _, err := d.exec(child{path: path, args: args, env: p.env}); err != nil {
+
+		_, code, err := d.exec(child{path: path, args: args, env: p.env})
+		if err != nil {
 			publish(d.stdout, xerrors.Wrap(errLaunch, step), runName)
 
 			launched = false
+		}
+
+		// 作る前の確かめが通らなければ、何も作らない。verdict は、起動しなかった段の結果の欠けを赤にする。
+		if i < len(p.decl.PreProbes) && (err != nil || code != 0) {
+			fmt.Fprintln(d.stdout, "❌ 作る前の確かめ（"+step+"）が通らないので、apply から後の段を起動しません")
+
+			break
 		}
 	}
 
@@ -319,7 +329,7 @@ func (p plan) integration(name string) string {
 	return filepath.Join(p.root, "usecases", p.decl.Usecase, "tests", "integration", name)
 }
 
-// loadSpecs は、検証の中身の段の登録を読み、宣言の probes と post_probes とちょうど同じ集合かを確かめます。
+// loadSpecs は、検証の中身の段の登録を読み、宣言の pre_probes・probes・post_probes とちょうど同じ集合かを確かめます。
 func (p *plan) loadSpecs(d deps) error {
 	name := probePrefix + p.decl.Usecase
 
@@ -339,7 +349,7 @@ func (p *plan) loadSpecs(d deps) error {
 	}
 
 	if !slices.Equal(slices.Sorted(maps.Keys(p.specs)), slices.Sorted(slices.Values(p.decl.ProbeSteps()))) {
-		return xerrors.Wrap(errPrecond, name+" の段の登録が、宣言の probes と post_probes と違う")
+		return xerrors.Wrap(errPrecond, name+" の段の登録が、宣言の pre_probes・probes・post_probes と違う")
 	}
 
 	return nil

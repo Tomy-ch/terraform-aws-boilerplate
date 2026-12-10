@@ -934,7 +934,7 @@ func Test_Main(t *testing.T) {
 			assert.Equal(t, "2\n", string(s.fs.Files[resultPath(step)]), step)
 		}
 
-		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+		assert.Contains(t, s.out.String(), "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 	})
 
 	t.Run("destroy の後の段を宣言する usecase の binary は、probes と post_probes の和の段を持つ", func(t *testing.T) {
@@ -947,7 +947,7 @@ func Test_Main(t *testing.T) {
 		s.fs.Files["decl.json"] = []byte(withPost)
 
 		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, ok), commonArgs("e2e"), s.env), "後の段を持たない binary")
-		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+		assert.Contains(t, s.out.String(), "宣言の pre_probes・probes・post_probes が、"+tool+" の持つ段と違います")
 
 		steps := probes("e2e", nil, ok)
 		steps["after"] = replica.Step{Tool: replica.ToolAWS, Run: ok}

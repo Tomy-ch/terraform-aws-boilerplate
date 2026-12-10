@@ -541,25 +541,33 @@ func TestDeclaration_invalidSteps(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct{ old, new string }{
-		"probes が空":                   {`["backend-write", "e2e", "deny"]`, `[]`},
-		"probes の重なり":                 {`["backend-write", "e2e", "deny"]`, `["e2e", "e2e"]`},
-		"probes が形の外":                 {`["backend-write", "e2e", "deny"]`, `["E2E"]`},
-		"probes が共通の段と同じ名前":           {`["backend-write", "e2e", "deny"]`, `["residue"]`},
-		"probes が destroy の段と同じ名前":    {`["backend-write", "e2e", "deny"]`, `["destroy-clean"]`},
-		"probes が段の登録を出す目的と同じ名前":      {`["backend-write", "e2e", "deny"]`, `["steps"]`},
-		"post_probes が段の登録を出す目的と同じ名前": {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["steps"],`},
-		"post_probes が空の配列":           {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": [],`},
-		"post_probes が null":          {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": null,`},
-		"大文字の POST_PROBES が null":     {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "POST_PROBES": null,`},
-		"Post_Probes が空の配列":           {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "Post_Probes": [],`},
-		"post_probes の重なり":            {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["after", "after"],`},
-		"post_probes が形の外":            {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["After"],`},
-		"post_probes が共通の段と同じ名前":      {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["residue"],`},
-		"post_probes が probes と同じ名前":  {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["e2e"],`},
-		"destroy が空":                  {`["not-empty", "empty-versions", "clean"]`, `[]`},
-		"destroy が2段":                 {`["not-empty", "empty-versions", "clean"]`, `["not-empty", "clean"]`},
-		"destroy の順が違う":               {`["not-empty", "empty-versions", "clean"]`, `["empty-versions", "not-empty", "clean"]`},
-		"destroy に clean が無い":         {`["not-empty", "empty-versions", "clean"]`, `["not-empty"]`},
+		"probes が空":                      {`["backend-write", "e2e", "deny"]`, `[]`},
+		"probes の重なり":                    {`["backend-write", "e2e", "deny"]`, `["e2e", "e2e"]`},
+		"probes が形の外":                    {`["backend-write", "e2e", "deny"]`, `["E2E"]`},
+		"probes が共通の段と同じ名前":              {`["backend-write", "e2e", "deny"]`, `["residue"]`},
+		"probes が destroy の段と同じ名前":       {`["backend-write", "e2e", "deny"]`, `["destroy-clean"]`},
+		"probes が段の登録を出す目的と同じ名前":         {`["backend-write", "e2e", "deny"]`, `["steps"]`},
+		"post_probes が段の登録を出す目的と同じ名前":    {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["steps"],`},
+		"post_probes が空の配列":              {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": [],`},
+		"post_probes が null":             {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": null,`},
+		"大文字の POST_PROBES が null":        {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "POST_PROBES": null,`},
+		"Post_Probes が空の配列":              {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "Post_Probes": [],`},
+		"post_probes の重なり":               {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["after", "after"],`},
+		"post_probes が形の外":               {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["After"],`},
+		"post_probes が共通の段と同じ名前":         {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["residue"],`},
+		"post_probes が probes と同じ名前":     {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["e2e"],`},
+		"pre_probes が空の配列":               {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": [],`},
+		"大文字の PRE_PROBES が null":         {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "PRE_PROBES": null,`},
+		"pre_probes の重なり":                {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["before", "before"],`},
+		"pre_probes が形の外":                {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["Before"],`},
+		"pre_probes が共通の段と同じ名前":          {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["apply"],`},
+		"pre_probes が段の登録を出す目的と同じ名前":     {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["steps"],`},
+		"pre_probes が probes と同じ名前":      {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["e2e"],`},
+		"pre_probes が post_probes と同じ名前": {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["edge"], "post_probes": ["edge"],`},
+		"destroy が空":                     {`["not-empty", "empty-versions", "clean"]`, `[]`},
+		"destroy が2段":                    {`["not-empty", "empty-versions", "clean"]`, `["not-empty", "clean"]`},
+		"destroy の順が違う":                  {`["not-empty", "empty-versions", "clean"]`, `["empty-versions", "not-empty", "clean"]`},
+		"destroy に clean が無い":            {`["not-empty", "empty-versions", "clean"]`, `["not-empty"]`},
 	} {
 		t.Run(name+"は誤り", func(t *testing.T) {
 			t.Parallel()
@@ -590,6 +598,28 @@ func TestDeclaration_invalidSteps(t *testing.T) {
 		d, err := read(t, replaced(t, probes, probes+` "Post_Probes": ["after"],`))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"after"}, d.PostProbes)
+	})
+
+	t.Run("空の pre_probes を、その理由で拒む", func(t *testing.T) {
+		t.Parallel()
+
+		const probes = `"probes": ["backend-write", "e2e", "deny"],`
+
+		_, err := read(t, replaced(t, probes, probes+` "Pre_Probes": [],`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.ErrorContains(t, err, "pre_probes（持たない usecase は欄を書かない）")
+	})
+
+	t.Run("作る前の段（pre_probes）を受け、欄が無ければ持たない", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, replaced(t, `"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "pre_probes": ["before"],`))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"before"}, d.PreProbes)
+
+		d, err = read(t, replaced(t, `"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"],`))
+		require.NoError(t, err)
+		assert.Nil(t, d.PreProbes)
 	})
 
 	t.Run("destroy の後の段（post_probes）を受け、欄が無ければ持たない", func(t *testing.T) {
@@ -647,6 +677,18 @@ func TestDeclaration_Steps(t *testing.T) {
 		assert.Equal(t, []string{"apply", "present", "drift", "probe", "destroy-clean", "after", "residue"}, d.Steps())
 	})
 
+	t.Run("pre_probes は apply の前に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		d.Destroy = []string{"clean"}
+		d.Probes = []string{"probe"}
+		d.PreProbes = []string{"before"}
+		d.PostProbes = []string{"after"}
+
+		assert.Equal(t, []string{"before", "apply", "present", "drift", "probe", "destroy-clean", "after", "residue"}, d.Steps())
+	})
+
 	t.Run("返した一覧を書き換えても宣言は変わらない", func(t *testing.T) {
 		t.Parallel()
 
@@ -669,6 +711,16 @@ func TestDeclaration_ProbeSteps(t *testing.T) {
 		assert.Equal(t, []string{"backend-write", "e2e", "deny", "after"}, d.ProbeSteps())
 	})
 
+	t.Run("pre_probes・probes・post_probes の順に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		d.PreProbes = []string{"before"}
+		d.PostProbes = []string{"after"}
+
+		assert.Equal(t, []string{"before", "backend-write", "e2e", "deny", "after"}, d.ProbeSteps())
+	})
+
 	t.Run("後の段を持たない宣言は、probes だけを返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -676,7 +728,7 @@ func TestDeclaration_ProbeSteps(t *testing.T) {
 	})
 }
 
-func Test_emptyPostProbes(t *testing.T) {
+func Test_emptySteps(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
@@ -694,9 +746,16 @@ func Test_emptyPostProbes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, c.want, emptyPostProbes([]byte(c.raw), Declaration{PostProbes: c.post}))
+			assert.Equal(t, c.want, emptySteps([]byte(c.raw), "post_probes", c.post))
 		})
 	}
+
+	t.Run("名指した欄だけを見る", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, emptySteps([]byte(`{"pre_probes":[]}`), "pre_probes", nil))
+		assert.False(t, emptySteps([]byte(`{"pre_probes":[]}`), "post_probes", nil))
+	})
 }
 
 func TestDeclaration_DestroysVersions(t *testing.T) {

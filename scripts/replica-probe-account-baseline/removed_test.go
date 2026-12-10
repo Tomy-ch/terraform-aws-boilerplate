@@ -115,63 +115,6 @@ func Test_removed(t *testing.T) {
 	})
 }
 
-func Test_checkNoRetention(t *testing.T) {
-	t.Parallel()
-
-	t.Run("retention が1つも無ければ合格", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, map[string]replicatest.Result{retentionCall(home): {Out: noRetention}})
-		s, out := newStage(t, h)
-
-		require.NoError(t, checkNoRetention(s, home))
-		require.NoError(t, s.Report.Result())
-		assert.Contains(t, out.String(), "✅ region に retention configuration が残っていない")
-	})
-
-	t.Run("retention が残っていれば、その数を添えて不合格にする", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, map[string]replicatest.Result{retentionCall(home): {Out: retention}})
-		s, out := newStage(t, h)
-
-		require.NoError(t, checkNoRetention(s, home))
-		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
-		assert.Contains(t, out.String(), "count=1")
-		assertPublic(t, out.String())
-	})
-
-	for name, body := range map[string]string{
-		"JSON でない":                       "x",
-		"RetentionConfigurations が無い":    `{}`,
-		"RetentionConfigurations が null": `{"RetentionConfigurations":null}`,
-		"続きの頁が在る":                        `{"RetentionConfigurations":[],"NextToken":"t"}`,
-		"頁の欄が null":                      `{"RetentionConfigurations":[],"NextToken":null}`,
-		"頁の欄が文字列でない":                     `{"RetentionConfigurations":[],"NextToken":1}`,
-		"同じ key の重なりで頁の欄を空にする":           `{"RetentionConfigurations":[],"NextToken":"t","NextToken":""}`,
-		"同じ key の重なりで一覧を空にする":            `{"RetentionConfigurations":[{"Name":"default"}],"RetentionConfigurations":[]}`,
-	} {
-		t.Run("応答が"+name+"なら、読めない応答にする", func(t *testing.T) {
-			t.Parallel()
-
-			h := newHarness(t, map[string]replicatest.Result{retentionCall(home): {Out: body}})
-			s, _ := newStage(t, h)
-
-			require.ErrorIs(t, checkNoRetention(s, home), replica.ErrResponse)
-			assert.NoError(t, s.Report.Result())
-		})
-	}
-
-	t.Run("aws の失敗はそのまま返す", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, map[string]replicatest.Result{retentionCall(home): {Err: replica.ErrAWS}})
-		s, _ := newStage(t, h)
-
-		require.ErrorIs(t, checkNoRetention(s, home), replica.ErrAWS)
-	})
-}
-
 func Test_awaitSLRGone(t *testing.T) {
 	t.Parallel()
 

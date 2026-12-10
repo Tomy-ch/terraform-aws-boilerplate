@@ -2,12 +2,13 @@
 // 複製に対して、account-baseline に固有の確かめを段ごとに実行する。段の枠（引数・宣言・記録・公開の行・結果の書き込み）は
 // scripts/lib/replica が持ち、ここは確かめの中身だけを持つ。段の間の順序は make が持つ。
 //
+//	replica-probe-account-baseline preflight -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-account-baseline recording -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-account-baseline delivery -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-account-baseline removed -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //
-// removed は、最後の destroy の後に走る段（宣言の post_probes）。ほかは destroy の前。aws の要求はどれも読み取りで、書き込みを
-// 送らない。
+// preflight は apply の前に走る段（宣言の pre_probes）、removed は最後の destroy の後に走る段（宣言の post_probes）。ほかは
+// apply と destroy の間。aws の要求はどれも読み取りで、書き込みを送らない。
 package main
 
 import (
@@ -27,10 +28,11 @@ type clock struct {
 	sleep func(time.Duration)
 }
 
-// steps は、この binary が持つ段。宣言（scripts/replica-test/expected/account-baseline.json）の probes と post_probes の和と
-// 同じ集合にする（違えば、どの段の起動も 2 で終える）。
+// steps は、この binary が持つ段。宣言（scripts/replica-test/expected/account-baseline.json）の pre_probes・probes・post_probes の
+// 和と同じ集合にする（違えば、どの段の起動も 2 で終える）。
 func steps(c clock) map[string]replica.Step {
 	return map[string]replica.Step{
+		"preflight": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: preflight},
 		"recording": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: recording},
 		"delivery":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: delivery(c)},
 		"removed":   {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: removed(c)},

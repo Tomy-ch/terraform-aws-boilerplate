@@ -76,6 +76,9 @@ type Declaration struct {
 	Residue []Residue           `json:"residue"`
 	// Probes は、この usecase の検証の段。verdict が行を出す順に書く。
 	Probes []string `json:"probes"`
+	// PreProbes は、apply の前に走る検証の段（作る前の確かめ）。どれかが 0 で終わらなければ、検証の入口は apply から後を
+	// 起動しない。持たない usecase は欄を書かない。
+	PreProbes []string `json:"pre_probes,omitempty"`
 	// PostProbes は、最後の destroy と residue の間に走る検証の段。持たない usecase は欄を書かない。
 	PostProbes []string `json:"post_probes,omitempty"`
 	// Destroy は、destroy の段。版の残る Bucket を持つ usecase は3段、ほかは clean だけ。
@@ -177,16 +180,18 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
-	if emptyPostProbes(raw, d) {
-		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": post_probes（持たない usecase は欄を書かない）")
+	for name, steps := range map[string][]string{"pre_probes": d.PreProbes, "post_probes": d.PostProbes} {
+		if emptySteps(raw, name, steps) {
+			return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+name+"（持たない usecase は欄を書かない）")
+		}
 	}
 
 	return d, nil
 }
 
-// emptyPostProbes は、宣言の file raw が post_probes の欄を持つのに、読めた宣言 d の段が0件か（空の配列か null）を返します。
-// 欄の名前は、encoding/json の構造体への読み取りと同じく、大文字小文字を畳んで比べる。
-func emptyPostProbes(raw []byte, d Declaration) bool {
+// emptySteps は、宣言の file raw が欄 name を持つのに、読めた段 steps が0件か（空の配列か null）を返します。欄の名前は、
+// encoding/json の構造体への読み取りと同じく、大文字小文字を畳んで比べる。
+func emptySteps(raw []byte, name string, steps []string) bool {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		return true
@@ -195,10 +200,10 @@ func emptyPostProbes(raw []byte, d Declaration) bool {
 	written := false
 
 	for k := range keys {
-		written = written || strings.EqualFold(k, "post_probes")
+		written = written || strings.EqualFold(k, name)
 	}
 
-	return written && len(d.PostProbes) == 0
+	return written && len(steps) == 0
 }
 
 // DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
@@ -735,14 +740,16 @@ func (d Declaration) invalidSteps() string {
 		}
 	}
 
-	// 段の結果は名前ごとに1つの file なので、2つの一覧をまたいで重なりを拒む。
-	if duplicated(slices.Concat(d.Probes, d.PostProbes)) {
-		return "post_probes（重なりなしで、probes とも重ならない）"
+	// 段の結果は名前ごとに1つの file なので、3つの一覧をまたいで重なりを拒む。
+	if duplicated(slices.Concat(d.PreProbes, d.Probes, d.PostProbes)) {
+		return "pre_probes・post_probes（重なりなしで、ほかの一覧とも重ならない）"
 	}
 
-	for _, p := range d.PostProbes {
-		if !probePattern.MatchString(p) || reservedStep(p) {
-			return "post_probes（形の外か、共通の段か " + ListCommand + " と同じ名前）"
+	for name, steps := range map[string][]string{"pre_probes": d.PreProbes, "post_probes": d.PostProbes} {
+		for _, p := range steps {
+			if !probePattern.MatchString(p) || reservedStep(p) {
+				return name + "（形の外か、共通の段か " + ListCommand + " と同じ名前）"
+			}
 		}
 	}
 
@@ -755,7 +762,7 @@ func (d Declaration) invalidSteps() string {
 
 // Steps は、verdict が結果を読む段の名前を、検証の入口（scripts/replica-run）が起動する順に返します。
 func (d Declaration) Steps() []string {
-	steps := append([]string{StepApply, StepPresent, StepDrift}, d.Probes...)
+	steps := slices.Concat(d.PreProbes, []string{StepApply, StepPresent, StepDrift}, d.Probes)
 
 	if d.DestroysVersions() {
 		steps = append(steps, StepDestroyNotEmpty, StepEmptyVersions)
@@ -766,9 +773,9 @@ func (d Declaration) Steps() []string {
 	return append(append(steps, d.PostProbes...), StepResidue)
 }
 
-// ProbeSteps は、宣言の検証の段を、probes、post_probes の順に返します。
+// ProbeSteps は、宣言の検証の段を、pre_probes、probes、post_probes の順に返します。
 func (d Declaration) ProbeSteps() []string {
-	return slices.Concat(d.Probes, d.PostProbes)
+	return slices.Concat(d.PreProbes, d.Probes, d.PostProbes)
 }
 
 // DestroysVersions は、destroy が、版の残る Bucket で止まる段と版を消す段を持つかを返します。
