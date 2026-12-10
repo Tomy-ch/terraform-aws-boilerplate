@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -87,6 +88,28 @@ func listSteps(tool string, steps map[string]Step, rest []string, w io.Writer) i
 	return 0
 }
 
+// explicitProbeWhen は、段の登録の JSON raw のどれかの段が、when の欄を、pre と post のほかの値（null と空文字を含む）で
+// 書くかを返します。構造体への読み取りは、欄の省略と null と空文字を同じに読む。読めなければ false（ParseSteps が拒む）。
+func explicitProbeWhen(raw []byte) bool {
+	var l struct {
+		Steps []map[string]json.RawMessage `json:"steps"`
+	}
+	if json.Unmarshal(raw, &l) != nil {
+		return false
+	}
+
+	for _, s := range l.Steps {
+		for k, v := range s {
+			var when *string
+			if strings.EqualFold(k, "when") && (json.Unmarshal(v, &when) != nil || when == nil || (*when != WhenPre && *when != WhenPost)) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // ParseSteps は、ListCommand の出力 raw を読み、段の登録を出力の順で返します。知らない欄、JSON の後ろの続き、同じ object の
 // 同じ鍵、段の0件、名前の重なり、形に当たらない段（StepSpec.invalid）は ErrSteps にする。
 func ParseSteps(raw []byte) ([]StepSpec, error) {
@@ -109,6 +132,10 @@ func ParseSteps(raw []byte) ([]StepSpec, error) {
 
 	if len(l.Steps) == 0 {
 		return nil, xerrors.Wrap(ErrSteps, "段が1つも無い")
+	}
+
+	if explicitProbeWhen(raw) {
+		return nil, xerrors.Wrap(ErrSteps, "when は pre か post だけを書く（apply と destroy の間の段は欄を書かない）")
 	}
 
 	names := make([]string, 0, len(l.Steps))

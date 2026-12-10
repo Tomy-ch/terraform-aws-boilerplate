@@ -1086,3 +1086,26 @@ func TestValidUsecase(t *testing.T) {
 		})
 	}
 }
+
+func Test_explicitProbeWhen(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"欄を持たない":         {`{"steps":[{"name":"e2e","flags":[]}]}`, false},
+		"pre と post":     {`{"steps":[{"name":"a","when":"pre","flags":[]},{"name":"b","when":"post","flags":[]}]}`, false},
+		"null で書く":       {`{"steps":[{"name":"e2e","when":null,"flags":[]}]}`, true},
+		"空文字で書く":         {`{"steps":[{"name":"e2e","when":"","flags":[]}]}`, true},
+		"形の外の値":          {`{"steps":[{"name":"e2e","when":"probe","flags":[]}]}`, true},
+		"大文字の WHEN で空文字": {`{"steps":[{"name":"e2e","WHEN":"","flags":[]}]}`, true},
+		"読めない JSON":      {`{`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, explicitProbeWhen([]byte(c.raw)))
+		})
+	}
+}

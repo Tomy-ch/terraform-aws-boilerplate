@@ -140,6 +140,8 @@ func TestParseSteps(t *testing.T) {
 		"名前が形の外":                         `{"steps":[{"name":"E2E","flags":[]}]}`,
 		"区分が形の外":                         `{"steps":[{"name":"e2e","when":"before","flags":[]}]}`,
 		"区分が文字列でない":                      `{"steps":[{"name":"e2e","when":1,"flags":[]}]}`,
+		"区分を null で書く":                   `{"steps":[{"name":"e2e","when":null,"flags":[]}]}`,
+		"区分を空文字で書く":                      `{"steps":[{"name":"e2e","when":"","flags":[]}]}`,
 		"名前が driver の段":                  `{"steps":[{"name":"residue","flags":[]}]}`,
 		"名前が段の登録を出す目的":                   `{"steps":[{"name":"steps","flags":[]}]}`,
 		"知らない flag":                      `{"steps":[{"name":"e2e","flags":["zone"]}]}`,
