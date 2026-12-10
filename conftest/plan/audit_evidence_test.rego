@@ -1259,8 +1259,29 @@ test_violation_guardduty_expiration_with_abort_multipart if {
 	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [merged, rules[1]]})), sprintf("%s の失効の規則 expire-after-replication が、中断した multipart upload の中止を持ちます", [decl.guardduty_lifecycle_configuration]))
 }
 
-# 大きさの filter を持たない規則の中止は通す。
+# 分けた中止の規則が大きさの filter を持つ形。top-level の 0 は書いた値で、and の中は 0 を超える値を数える。
+test_violation_guardduty_abort_multipart_with_size_filter if {
+	rules := guardduty_lifecycle(0).change.after.rule
+	every f in [
+		[object.union(rules[2].filter[0], {"object_size_greater_than": 0})],
+		[object.union(rules[2].filter[0], {"object_size_less_than": 1024})],
+		[object.union(rules[2].filter[0], {"and": [{"object_size_greater_than": 1, "object_size_less_than": 0, "prefix": "AWSLogs/"}]})],
+	] {
+		abort := object.union(rules[2], {"filter": f})
+		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rules[0], rules[1], abort]})), sprintf("%s の規則 abort-incomplete-multipart-upload が、中断した multipart upload の中止と大きさの filter を併せて持ちます", [decl.guardduty_lifecycle_configuration]))
+	}
+}
+
+# 大きさの filter を持たない規則の中止は通す。読み戻しの空の filter（null の list）、and の中の書かない大きさの 0 も同じ。
 test_guardduty_abort_multipart_in_unfiltered_rule if {
+	rules := guardduty_lifecycle(0).change.after.rule
+	every f in [null, [], [object.union(rules[2].filter[0], {"and": [{"object_size_greater_than": 0, "object_size_less_than": 0, "prefix": "AWSLogs/"}]})]] {
+		abort := object.union(rules[2], {"filter": f})
+		count(msgs(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rules[0], rules[1], abort]})))) == 0
+	}
+}
+
+test_guardduty_abort_multipart_in_unfiltered_rule_baseline if {
 	count(msgs(replace(valid_full, guardduty_lifecycle(0)))) == 0
 	rules := guardduty_lifecycle(0).change.after.rule
 	empty_abort := object.union(rules[0], {"abort_incomplete_multipart_upload": []})
