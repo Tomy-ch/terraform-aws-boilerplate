@@ -38,6 +38,13 @@ func readExportRegions(o options) ([]string, error) {
 		return nil, err
 	}
 
+	// count や for_each を持つ module は、置かれないことがあり、読んだ集合が書き出し先を置くリージョンと限らない。
+	for _, meta := range []string{"count", "for_each"} {
+		if _, ok := module.Body.Attributes[meta]; ok {
+			return nil, xerrors.Wrap(errDeclShape, "module "+exportModule+" が "+meta+" を持ちます")
+		}
+	}
+
 	source, err := literalString(module.Body.Attributes["source"])
 	if err != nil {
 		return nil, err
@@ -167,7 +174,7 @@ func readExportRegion(c *client, region string) (exportRegion, error) {
 	return r, nil
 }
 
-func describeExport(r exportRegion) string {
+func describeExport(r exportRegion, vault string) string {
 	switch {
 	case len(r.detectors) != 1:
 		return fmt.Sprintf("%s: GuardDuty の detector が %d 個（1つのはず）", r.region, len(r.detectors))
@@ -179,6 +186,10 @@ func describeExport(r exportRegion) string {
 
 	d := r.destinations[0]
 	line := fmt.Sprintf("%s: 書き出し先 %s が %s", r.region, d.destinationARN, d.status)
+
+	if d.destinationARN != vault {
+		line += "（期待する保管庫の ARN と一致しない）"
+	}
 
 	if d.failureStart > 0 {
 		line += "（書き出せなくなった時刻 " + time.UnixMilli(d.failureStart).UTC().Format(time.RFC3339) + "）"
@@ -226,7 +237,7 @@ func checkFindingExport(o options, c *client, w io.Writer) error {
 			continue
 		}
 
-		r.check(s.healthy(vault), describeExport(s))
+		r.check(s.healthy(vault), describeExport(s, vault))
 	}
 
 	return r.result()

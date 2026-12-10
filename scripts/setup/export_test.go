@@ -103,11 +103,13 @@ func Test_readExportRegions(t *testing.T) {
 	})
 
 	for name, tc := range map[string]struct{ file, src string }{
-		"module finding_export が無い":       {exportFile, "module \"other\" {\n\tsource = \"./x\"\n}\n"},
-		"for_each が var.regions でない":      {"internal/finding-export/" + exportModuleMain, "resource \"aws_guardduty_publishing_destination\" \"this\" {\n\tfor_each = toset([\"us-east-1\"])\n\tregion = each.key\n}\n"},
-		"region が each.key でない":           {"internal/finding-export/" + exportModuleMain, "resource \"aws_guardduty_publishing_destination\" \"this\" {\n\tfor_each = var.regions\n}\n"},
-		"書き出し先の resource が無い":             {"internal/finding-export/" + exportModuleMain, "locals {}\n"},
-		"regions が module の output を引かない": {exportFile, "module \"finding_export\" {\n\tsource = \"./internal/finding-export\"\n\tregions = toset([\"us-east-1\"])\n}\n"},
+		"module finding_export が無い":            {exportFile, "module \"other\" {\n\tsource = \"./x\"\n}\n"},
+		"for_each が var.regions でない":           {"internal/finding-export/" + exportModuleMain, "resource \"aws_guardduty_publishing_destination\" \"this\" {\n\tfor_each = toset([\"us-east-1\"])\n\tregion = each.key\n}\n"},
+		"region が each.key でない":                {"internal/finding-export/" + exportModuleMain, "resource \"aws_guardduty_publishing_destination\" \"this\" {\n\tfor_each = var.regions\n}\n"},
+		"書き出し先の resource が無い":                  {"internal/finding-export/" + exportModuleMain, "locals {}\n"},
+		"module finding_export が count を持つ":    {exportFile, strings.Replace(exportTF, "source = \"./internal/finding-export\"", "source = \"./internal/finding-export\"\n\tcount = 0", 1)},
+		"module finding_export が for_each を持つ": {exportFile, strings.Replace(exportTF, "source = \"./internal/finding-export\"", "source = \"./internal/finding-export\"\n\tfor_each = toset([])", 1)},
+		"regions が module の output を引かない":      {exportFile, "module \"finding_export\" {\n\tsource = \"./internal/finding-export\"\n\tregions = toset([\"us-east-1\"])\n}\n"},
 	} {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -263,11 +265,12 @@ func Test_readExportRegion(t *testing.T) {
 func Test_describeExport(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "ap-northeast-1: GuardDuty の detector が 0 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1"}))
-	assert.Equal(t, "ap-northeast-1: 書き出し先が無い", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}}))
-	assert.Equal(t, "ap-northeast-1: 書き出し先が 2 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{}, {}}}))
-	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が PUBLISHING", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: exportVaultARN}}}))
-	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が STOPPED（書き出せなくなった時刻 2025-12-06T05:46:40Z）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "STOPPED", destinationARN: exportVaultARN, failureStart: 1765000000000}}}))
+	assert.Equal(t, "ap-northeast-1: GuardDuty の detector が 0 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1"}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先が無い", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先が 2 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{}, {}}}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が PUBLISHING", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: exportVaultARN}}}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 arn:aws:s3:::other が PUBLISHING（期待する保管庫の ARN と一致しない）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: "arn:aws:s3:::other"}}}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が STOPPED（書き出せなくなった時刻 2025-12-06T05:46:40Z）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "STOPPED", destinationARN: exportVaultARN, failureStart: 1765000000000}}}, exportVaultARN))
 }
 
 func Test_checkFindingExport(t *testing.T) {
@@ -306,6 +309,26 @@ func Test_checkFindingExport(t *testing.T) {
 		require.NoError(t, checkFindingExport(o, c, &out))
 		assert.Equal(t, []string{"us-east-1"}, calledRegionsOf(f, listExportDetectors))
 	})
+
+	for name, mutate := range map[string]func(map[string]string){
+		"export.tf が無い":       func(files map[string]string) { delete(files, path.Join(testUsecase, exportFile)) },
+		"export.tf が HCL でない": func(files map[string]string) { files[path.Join(testUsecase, exportFile)] = "module {" },
+	} {
+		t.Run(name+"なら、GuardDuty を読まずに errHCL", func(t *testing.T) {
+			t.Parallel()
+
+			f := exportWorld(t)
+			files := exportFiles()
+			mutate(files)
+			o := exportOptions()
+			o.readFile = readFiles(files)
+
+			var out bytes.Buffer
+
+			require.ErrorIs(t, checkFindingExport(o, testClient(f), &out), errHCL)
+			assert.Empty(t, calledRegionsOf(f, listExportDetectors))
+		})
+	}
 
 	t.Run("宣言が読めなければ、GuardDuty を読まずに errDeclShape", func(t *testing.T) {
 		t.Parallel()
@@ -414,7 +437,7 @@ func Test_checkFindingExport(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkFindingExport(exportOptions(), testClient(f), &out), errNG)
-		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 arn:aws:s3:::tabp-log-archive-audit-999999999999-ap-northeast-1-an が PUBLISHING")
+		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 arn:aws:s3:::tabp-log-archive-audit-999999999999-ap-northeast-1-an が PUBLISHING（期待する保管庫の ARN と一致しない）")
 	})
 
 	t.Run("security のアカウントでなければ読まない", func(t *testing.T) {
