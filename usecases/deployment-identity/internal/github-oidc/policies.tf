@@ -263,15 +263,16 @@ locals {
   chatbot_slr_read_statements = [for s in [
     { Sid = "ReadChatbotServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = local.chatbot_slr_arn },
   ] : s if data.aws_partition.current.partition == "aws"]
-  # account-baseline の構成物（決定13）。リージョンごとの構成物は repository-wide/ADR-0209 の集合のすべてに在り、ARN の region を
-  # `*` にして、DenyBaselineOutsideRegions で集合に限る（ADR-0209 決定4、repository-wide/ADR-0301 決定11 の但し書き）。
+  # account-baseline の構成物（決定13）。リージョンごとの構成物は、Config が使うリージョンに、ほかが repository-wide/ADR-0209 の
+  # 集合のすべてに在る。ARN の region を `*` にして、region の Deny で限る（ADR-0209 決定4、repository-wide/ADR-0301 決定11 の但し書き）。
   # 集合を持たない partition では account-baseline を plan できないので、リージョンごとの文と Deny を置かない（account-baseline/ADR-0101 決定2）。
   baseline_regions   = sort(tolist(lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([]))))
   baseline_supported = length(local.baseline_regions) > 0
-  # 使うリージョンの外（Config の記録を消すリージョン）。移行の間だけの権限が使う（#1024）。
-  baseline_retiring_regions = sort(tolist(setsubtract(
-    lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([])),
+  # 費用の掛かる記録（Config）と委任管理者の指定は、使うリージョン（repository-wide/ADR-0209 決定8）にだけ在る。opt-in の
+  # リージョン（同 意図的に捨てるもの）は、provider の region でも許さない。
+  used_regions = sort(tolist(setintersection(
     lookup(module.default_regions.used_by_partition, data.aws_partition.current.partition, toset([])),
+    lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([])),
   )))
   account_arn    = "arn:${data.aws_partition.current.partition}:account::${data.aws_caller_identity.current.account_id}:account"
   config_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
@@ -402,47 +403,30 @@ locals {
     { Sid = "EnableEbsEncryptionByDefault", Effect = "Allow", Action = "ec2:EnableEbsEncryptionByDefault", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "ModifyVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:ModifyVpcBlockPublicAccessOptions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "PutEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:PutBlockPublicAccessConfiguration", Resource = "*" },
-    ], [
-    # 使うリージョンの外の Config の記録を消す移行の間だけ（#1024）。recorder が全 env の state から消えた後に消す。sandbox は
-    # Config を置かない（account-baseline/ADR-0102 決定6）ので与えない。
-    for s in [
-      {
-        Sid       = "RetireConfigRecorders"
-        Effect    = "Allow"
-        Action    = ["config:DeleteConfigurationRecorder", "config:StopConfigurationRecorder"]
-        Resource  = local.config_recorder_arn
-        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
-      },
-      # resource-level 権限を持たない Action は、1つずつ別の文にする（repository-wide/ADR-0301）。
-      {
-        Sid       = "RetireConfigDeliveryChannels"
-        Effect    = "Allow"
-        Action    = "config:DeleteDeliveryChannel"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
-      },
-      {
-        Sid       = "RetireConfigRetentionConfigurations"
-        Effect    = "Allow"
-        Action    = "config:DeleteRetentionConfiguration"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
-      },
-    ] : s if length(local.baseline_retiring_regions) > 0 && var.env != "sandbox"
   ])
   baseline_manage_statements = concat(local.baseline_account_manage_statements, [for s in local.baseline_regional_manage_statements : s if local.baseline_supported])
   # aws:RequestedRegion は要求が呼んだ endpoint の region で、常に要求の文脈に在る（IAM User Guide）。StringNotEquals は key が
   # 無い要求も拒む。
+  # Config の Action は使うリージョンの外を、ほかのリージョンごとの Action は集合の外を拒む（repository-wide/ADR-0209 決定4）。
   baseline_region_deny = { for role, statements in {
     plan  = local.baseline_regional_read_statements
     apply = concat(local.baseline_regional_read_statements, local.baseline_regional_manage_statements)
-    } : role => [for s in [{
-      Sid       = "DenyBaselineOutsideRegions"
-      Effect    = "Deny"
-      Action    = sort(distinct(flatten([for st in statements : st.Action])))
-      Resource  = "*"
-      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
-  }] : s if local.baseline_supported] }
+    } : role => [for s in [
+      {
+        Sid       = "DenyBaselineOutsideRegions"
+        Effect    = "Deny"
+        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if !startswith(a, "config:")]))
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
+      },
+      {
+        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Effect    = "Deny"
+        Action    = sort(distinct([for a in flatten([for st in statements : st.Action]) : a if startswith(a, "config:")]))
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
+      },
+  ] : s if local.baseline_supported] }
   workload_read_statements = concat([
     {
       Sid      = "ReadWorkloadTopics"
@@ -1119,7 +1103,7 @@ locals {
   inspector_slr_arn           = "${local.iam_arn_prefix}:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"
   inspector_agentless_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless"
   inspector_ami_slr_arn       = "${local.iam_arn_prefix}:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
-  # GuardDuty・Inspector・Security Hub の指定はリージョンごとで、ADR-0209 の集合のすべてに置く。Security Hub の Action は
+  # GuardDuty・Inspector・Security Hub の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
   # 管理アカウントの hub を resource に取る（Service Authorization Reference）。
   delegated_admin_regional_read_actions   = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts"]
   delegated_admin_regional_manage_actions = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount"]
@@ -1192,7 +1176,7 @@ locals {
     [for a in local.delegated_admin_regional_manage_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ManageSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_manage_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
   )
-  # リージョンごとの Action は ADR-0209 の集合の外を拒む（ADR-0209 決定4）。
+  # リージョンごとの Action は使うリージョンの外を拒む（ADR-0209 決定4・8）。
   delegated_admin_region_deny = { for role, actions in {
     plan  = concat(local.delegated_admin_regional_read_actions, local.securityhub_read_actions)
     apply = concat(local.delegated_admin_regional_read_actions, local.delegated_admin_regional_manage_actions, local.securityhub_read_actions, local.securityhub_manage_actions)
@@ -1201,7 +1185,7 @@ locals {
       Effect    = "Deny"
       Action    = sort(actions)
       Resource  = "*"
-      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
   }] : s if local.baseline_supported && local.management] }
 
   ci_policy_management_statements = [
@@ -1985,7 +1969,7 @@ locals {
   config_replica_recorder_arn = "arn:${data.aws_partition.current.partition}:config:${local.baseline_arn_suffix}:configuration-recorder/${local.config_replica_name}/*"
   config_replica_bucket_arn   = "arn:${data.aws_partition.current.partition}:s3:::${local.config_replica_name}-config-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
   config_replica_alias_arn    = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.config_replica_name}-config"
-  # リージョンごとの文。ARN の region は `*` にして、DenyConfigOutsideRegions で repository-wide/ADR-0209 の集合に限る。
+  # リージョンごとの文。ARN の region は `*` にして、DenyConfigOutsideRegions で repository-wide/ADR-0209 決定8 の使うリージョンに限る。
   # delivery channel と retention configuration の Action と ListConfigurationRecorders は resource type を持たない
   # （Service Authorization Reference）ので、1つの Action を1つの文にして `"*"` で与える（決定1）。
   config_replica_regional_statements = [
@@ -2064,7 +2048,7 @@ locals {
       Effect    = "Deny"
       Action    = sort(distinct(flatten([for st in local.config_replica_regional_statements : st.Action])))
       Resource  = "*"
-      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
     }] : s if local.baseline_supported],
   )
 

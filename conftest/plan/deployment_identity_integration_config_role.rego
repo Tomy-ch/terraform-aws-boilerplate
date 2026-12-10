@@ -368,6 +368,13 @@ declared_regions := {r | some r in region_list} if {
 	}
 }
 
+# Config の Action を限る使うリージョン（repository-wide/ADR-0209 決定8）: instance の region と us-east-1 のうち、宣言の集合の
+# 内のもの。集合を持つ partition は aws だけで、us-east-1 はその partition の region である。opt-in のリージョン（同 意図的に
+# 捨てるもの）は、instance の region でも許さない。
+used_regions := {region, "us-east-1"} & declared_regions if is_string(region)
+
+used_region_list := sort([r | some r in used_regions])
+
 expected_known if {
 	is_string(project)
 	is_string(region)
@@ -521,7 +528,7 @@ expected_denials := {
 
 regional_denials := {s |
 	regional
-	s := statement(array.concat(array.concat(config_wildcard_actions, recorder_actions.read), recorder_actions.manage), ["*"], {"StringNotEquals": {"aws:RequestedRegion": region_list}})
+	s := statement(array.concat(array.concat(config_wildcard_actions, recorder_actions.read), recorder_actions.manage), ["*"], {"StringNotEquals": {"aws:RequestedRegion": used_region_list}})
 }
 
 deny contains msg if {
@@ -544,16 +551,16 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文（Sid %v）の Effect が Allow でも Deny でもありません", [cfg.policy, object.get(s, "Sid", "")])
 }
 
-# --- 09: Config の Action を、宣言のリージョンの集合の外で拒むこと ---
+# --- 09: Config の Action を、使うリージョンの外で拒むこと ---
 
 # delivery channel と retention configuration の Action は Resource "*" で、recorder の ARN は region を * にする。どちらも
-# aws:RequestedRegion の Deny だけが集合に限る（repository-wide/ADR-0209 決定4）。
+# aws:RequestedRegion の Deny だけが使うリージョンに限る（repository-wide/ADR-0209 決定4・8）。
 region_denied(action) if {
 	some s in denials
 	resources(s) == ["*"]
 	object.keys(object.get(s, "Condition", {})) == {"StringNotEquals"}
 	object.keys(s.Condition.StringNotEquals) == {"aws:RequestedRegion"}
-	{v | some v in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])} == declared_regions
+	{v | some v in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])} == used_regions
 	covers(s, action)
 }
 
@@ -563,7 +570,7 @@ deny contains msg if {
 	some a in actions(s)
 	startswith(lower(a), "config:")
 	not region_denied(a)
-	msg := sprintf("[PLAN-INTCFG-09] %s: Config の検証の role の %s の Allow を、aws:RequestedRegion が宣言の集合（default_regions の、role の partition の集合）の外のとき拒む、Resource \"*\" の Deny がありません", [cfg.policy, a])
+	msg := sprintf("[PLAN-INTCFG-09] %s: Config の検証の role の %s の Allow を、aws:RequestedRegion が使うリージョン（instance の region と us-east-1）の外のとき拒む、Resource \"*\" の Deny がありません", [cfg.policy, a])
 }
 
 # --- 11: 見た inline policy が、この role のただ1つの inline policy であること ---
