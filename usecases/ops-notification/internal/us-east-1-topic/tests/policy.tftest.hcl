@@ -10,6 +10,7 @@ mock_provider "aws" {
 variables {
   name               = "tabp-sandbox-ops-notification-us-east-1"
   heartbeat_role_arn = "arn:aws:iam::123456789012:role/tabp-sandbox-ops-heartbeat"
+  alarm_name_prefix  = "tabp-"
 }
 
 run "key_policy" {
@@ -94,6 +95,14 @@ run "topic_policy" {
           Condition = { Bool = { "aws:SecureTransport" = "false" } }
         },
         {
+          Sid       = "DenyCloudWatchPublishFromOtherAlarms"
+          Effect    = "Deny"
+          Principal = { Service = "cloudwatch.amazonaws.com" }
+          Action    = "sns:Publish"
+          Resource  = "arn:aws:sns:us-east-1:123456789012:tabp-sandbox-ops-notification-us-east-1"
+          Condition = { ArnNotLike = { "aws:SourceArn" = "arn:aws:cloudwatch:us-east-1:123456789012:alarm:tabp-*" } }
+        },
+        {
           Sid       = "AllowCloudWatchPublish"
           Effect    = "Allow"
           Principal = { Service = "cloudwatch.amazonaws.com" }
@@ -103,6 +112,6 @@ run "topic_policy" {
         },
       ]
     }
-    error_message = "Topic Policy が、TLS でない publish の Deny と、cloudwatch だけの送り手の Allow になっていません（ops-notification/ADR-0101）。"
+    error_message = "Topic Policy が、TLS でない publish の Deny、接頭辞の外の alarm を拒む Deny、cloudwatch だけの送り手の Allow になっていません（ops-notification/ADR-0101）。"
   }
 }
