@@ -101,6 +101,8 @@ GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリー�
 - `deny-detection-stop` を Security の OU へ広げる変更（GuardDuty と Security Hub を止める操作を拒む。security-tooling/ADR-0201）
 - 使うリージョンの外への要求の拒否を Security の OU へ広げる変更（そのリージョンの読み取りから拒む。organization-baseline/ADR-0101 決定12）
 
+この2つが入った後は、この節の2つの入口（読み取りの入口を含む）は、使うリージョンの外で SCP に拒まれて止まる。
+
 break-glass の role を使うので、使った日と目的を記録する。
 
 ```sh

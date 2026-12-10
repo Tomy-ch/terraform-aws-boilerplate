@@ -85,7 +85,7 @@ unsupported:
 | 管理アカウントの password policy | `organization-baseline` の break-glass |
 | Config の配信先の Bucket と鍵、その Bucket Policy と Key Policy | `audit-evidence` |
 | AWS Chatbot の service-linked role | `deployment-identity`（#472） |
-| 設定の停止と変更を拒む SCP（`deny-baseline-stop`）、opt-in のリージョンの有効化を拒む SCP（`deny-enable-region`） | 中身の正本はこのユースケースの [account-baseline/ADR-0201](docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md)。付け先は `organization-baseline` |
+| 設定の停止と変更を拒む SCP（`deny-baseline-stop`）、opt-in のリージョンの有効化を拒む SCP（`deny-enable-region` の `DenyEnableRegion`。同じ SCP の使うリージョンの外への要求の拒否は organization-baseline/ADR-0101 決定12 が持つ） | 中身の正本はこのユースケースの [account-baseline/ADR-0201](docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md)。付け先は `organization-baseline` |
 
 一般 module は呼ばない。
 
