@@ -633,7 +633,8 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 			return nil, "names の name"
 		}
 
-		names = append(names, n.Name)
+		// 同じ名前は、置き場が違えば別の資源である（PerRegion の種類は、run の region と ExtraRegion に同じ名前を置ける）。
+		names = append(names, n.Name+"@"+n.Region)
 
 		switch {
 		case !validRegion(k, n.Region):

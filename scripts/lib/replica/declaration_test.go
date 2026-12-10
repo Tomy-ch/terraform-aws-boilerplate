@@ -451,6 +451,27 @@ func TestKindDecl_invalid(t *testing.T) {
 		assert.Empty(t, reason)
 	})
 
+	t.Run("region ごとに置く種類は、同じ名前を、run の region と us-east-1 に1つずつ受ける", func(t *testing.T) {
+		t.Parallel()
+
+		recorder, _ := LookupKind("config-recorder")
+
+		outputs, reason := KindDecl{Names: []Name{{Name: "sandbox", Output: "a_name"}, {Name: "sandbox", Output: "b_name", Region: ExtraRegion}}, Delete: DeleteNone}.invalid(recorder)
+		assert.Empty(t, reason)
+		assert.Equal(t, []string{"a_name", "b_name"}, outputs)
+	})
+
+	t.Run("region ごとに置く種類でも、同じ名前を同じ region に2つは受けない", func(t *testing.T) {
+		t.Parallel()
+
+		recorder, _ := LookupKind("config-recorder")
+
+		for _, region := range []string{"", ExtraRegion} {
+			_, reason := KindDecl{Names: []Name{{Name: "sandbox", Output: "a_name", Region: region}, {Name: "sandbox", Output: "b_name", Region: region}}, Delete: DeleteNone}.invalid(recorder)
+			assert.Equal(t, "names（重なり）", reason, region)
+		}
+	})
+
 	t.Run("名前は 99 件まで受ける", func(t *testing.T) {
 		t.Parallel()
 

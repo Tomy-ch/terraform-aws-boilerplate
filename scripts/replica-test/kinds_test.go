@@ -712,3 +712,78 @@ func Test_checkResidue_repository(t *testing.T) {
 		})
 	}
 }
+
+// configJSON は、region ごとに同じ名前を置く種類（Config の recorder と delivery channel）を宣言する。
+const configJSON = `{"usecase":"account-baseline","name_prefix":"itab","project_max_length":15,"fixture_vars":[],
+"kinds":{
+"config-recorder":{"names":[{"name":"sandbox","output":"recorder_name"},{"name":"sandbox","output":"recorder_name_us_east_1","region":"us-east-1"}],"delete":"none"},
+"config-delivery-channel":{"names":[{"name":"sandbox","output":"delivery_channel_name"},{"name":"sandbox","output":"delivery_channel_name_us_east_1","region":"us-east-1"}],"delete":"none"}},
+"residue":[],"probes":["recording"],"post_probes":["removed"],"destroy":["clean"]}`
+
+func configDecl(t *testing.T) declaration {
+	t.Helper()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(configJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
+func Test_enumerate_config(t *testing.T) {
+	t.Parallel()
+
+	const (
+		recorders = "configservice list-configuration-recorders"
+		channels  = "configservice describe-delivery-channels"
+	)
+
+	t.Run("recorder と delivery channel を、宣言の接頭辞で始まる名前だけ集め、引数列に region を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+			recorders: names(t, "ConfigurationRecorderSummaries", "name", "itab1a2b3c-sandbox", "AWSConfigurationRecorderForSecurityHub"),
+			channels:  names(t, "DeliveryChannels", "name", "itab1a2b3c-sandbox", "default"),
+		})
+
+		inv, err := enumerate(f.Run, configDecl(t), "us-east-1", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"itab1a2b3c-sandbox"}, inv.names("config-recorder"))
+		assert.Equal(t, []string{"itab1a2b3c-sandbox"}, inv.names("config-delivery-channel"))
+		assert.Equal(t, []string{
+			"configservice list-configuration-recorders --region us-east-1 --output json",
+			"configservice describe-delivery-channels --region us-east-1 --output json",
+		}, f.Calls)
+	})
+
+	t.Run("recorder も delivery channel も無い一覧（空）でも、列挙は通る（空の裏づけは residue が持つ）", func(t *testing.T) {
+		t.Parallel()
+
+		inv, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+			recorders: {Out: `{"ConfigurationRecorderSummaries":[]}`},
+			channels:  {Out: `{"DeliveryChannels":[]}`},
+		}).Run, configDecl(t), region, nil)
+		require.NoError(t, err)
+		assert.Empty(t, inv.recorders)
+		assert.Empty(t, inv.deliveryChannels)
+	})
+
+	for _, c := range []struct{ call, list, other, otherOut string }{
+		{recorders, "ConfigurationRecorderSummaries", channels, `{"DeliveryChannels":[]}`},
+		{channels, "DeliveryChannels", recorders, `{"ConfigurationRecorderSummaries":[]}`},
+	} {
+		for name, out := range map[string]string{
+			"list の欄が無い":    `{}`,
+			"list の欄が null": `{"` + c.list + `":null}`,
+			"名前の欄が無い要素":     `{"` + c.list + `":[{"arn":"x"}]}`,
+			"続きの頁が在る":       `{"` + c.list + `":[],"NextToken":"t"}`,
+			"JSON でない":      `<html>`,
+		} {
+			t.Run(c.call+" の応答が、"+name+"なら replica.ErrResponse", func(t *testing.T) {
+				t.Parallel()
+
+				_, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{c.call: {Out: out}, c.other: {Out: c.otherOut}}).Run, configDecl(t), region, nil)
+				require.ErrorIs(t, err, replica.ErrResponse)
+			})
+		}
+	}
+}
