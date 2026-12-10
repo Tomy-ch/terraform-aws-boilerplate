@@ -16,7 +16,7 @@
 //	member-emails-check    3.8 手順3 の確認（-usecase）
 //	member-email-update    3.8 末尾: アカウントのメールを AWS の側で変え、parameter を合わせる（-usecase・-env）
 //	account-quota-check    3.8 手順2: アカウント数の上限の確認（-usecase）
-//	member-accounts-check  3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在る（-usecase。-ids でアカウントの ID も出す）
+//	member-accounts-check  3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在り、共有のアカウントの ID の parameter の env ごとの ID がそのアカウントを指す（-usecase。-ids でアカウントの ID も出す）
 //	stacksets-access       3.5: StackSets の信頼アクセスを有効にする
 //	stacksets-access-check 3.5 の確認
 //	stack-instances-check  3.5 の昇格の後: break-glass の StackSet が在り、project の StackSet がメンバーアカウントのそれぞれに CURRENT の stack instance を持つ（-usecase）
