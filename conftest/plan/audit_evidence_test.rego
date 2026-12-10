@@ -852,6 +852,7 @@ valid_gd := array.concat(
 guardduty_lifecycle(size) := change(decl.guardduty_lifecycle_configuration, {"rule": [
 	{"id": "expire-after-replication", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": size, "object_size_less_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]},
 	{"id": "expire-delete-markers", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": null, "object_size_less_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 0, "expired_object_delete_marker": true}]},
+	{"id": "abort-incomplete-multipart-upload", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": null, "object_size_less_than": null, "prefix": "", "tag": []}], "abort_incomplete_multipart_upload": [{"days_after_initiation": 1}], "expiration": []},
 ]})
 
 guardduty_bucket(location, write) := guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location(location), guardduty_write(write)]))
@@ -1249,6 +1250,21 @@ test_violation_guardduty_expiration_and_block_without_size if {
 		rule := {"id": "and", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": size, "prefix": "AWSLogs/"}], "object_size_greater_than": null, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]}
 		said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]})), sprintf("%s の規則 and の失効が", [decl.guardduty_lifecycle_configuration]))
 	}
+}
+
+# apply で S3 が InvalidRequest を返した形: 大きさの filter を持つ失効の規則が、中断した upload の中止を持つ。
+test_violation_guardduty_expiration_with_abort_multipart if {
+	rules := guardduty_lifecycle(0).change.after.rule
+	merged := object.union(rules[0], {"abort_incomplete_multipart_upload": [{"days_after_initiation": 1}]})
+	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [merged, rules[1]]})), sprintf("%s の失効の規則 expire-after-replication が、中断した multipart upload の中止を持ちます", [decl.guardduty_lifecycle_configuration]))
+}
+
+# 大きさの filter を持たない規則の中止は通す。
+test_guardduty_abort_multipart_in_unfiltered_rule if {
+	count(msgs(replace(valid_full, guardduty_lifecycle(0)))) == 0
+	rules := guardduty_lifecycle(0).change.after.rule
+	empty_abort := object.union(rules[0], {"abort_incomplete_multipart_upload": []})
+	count(msgs(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [empty_abort, rules[1], rules[2]]})))) == 0
 }
 
 test_violation_guardduty_lifecycle_only_delete_markers if {

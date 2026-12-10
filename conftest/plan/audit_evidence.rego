@@ -650,6 +650,13 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-07] %s の規則 %v の失効が、0 byte を超える object に限られていません（folder が失効します）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
 }
 
+# S3 は、大きさの filter を持つルールの中断した multipart upload の中止を拒む（apply で InvalidRequest）。
+deny contains msg if {
+	some rule in guardduty_expiration_rules
+	count(object.get(rule, "abort_incomplete_multipart_upload", [])) > 0
+	msg := sprintf("[PLAN-AUDIT-07] %s の失効の規則 %v が、中断した multipart upload の中止を持ちます（大きさの filter と併せられません）", [address("guardduty_lifecycle_configuration"), object.get(rule, "id", "")])
+}
+
 deny contains msg if {
 	after("guardduty_replication_configuration")
 	bucket_arn
