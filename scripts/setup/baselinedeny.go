@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
@@ -584,8 +585,9 @@ func readSharing(body *hclsyntax.Body) (string, error) {
 	return values[0], nil
 }
 
-// readRegistryScanning は、aws_ecr_registry_scanning_configuration がちょうど1つ在り、scan_type と、1つ以上の rule の
-// scan_frequency と、rule ごとに1つ以上の repository_filter の filter・filter_type が literal であることを求めて、その値を読む。
+// readRegistryScanning は、aws_ecr_registry_scanning_configuration がちょうど1つ在り、for_each が var.regions で region が
+// each.key（使うリージョンのそれぞれに置く形）で、scan_type と、1つ以上の rule の scan_frequency と、rule ごとに1つ以上の
+// repository_filter の filter・filter_type が literal であることを求めて、その値を読む。
 func readRegistryScanning(body *hclsyntax.Body) (registryScanning, error) {
 	const typ = "aws_ecr_registry_scanning_configuration"
 
@@ -596,6 +598,12 @@ func readRegistryScanning(body *hclsyntax.Body) (registryScanning, error) {
 
 	if err := onlyArguments(b, append([]string{"scan_type"}, regionalArguments...), "rule"); err != nil {
 		return registryScanning{}, err
+	}
+
+	for name, want := range map[string][2]string{"for_each": {"var", "regions"}, "region": {"each", "key"}} {
+		if !isTraversal(b.Body.Attributes[name], want[0], want[1]) {
+			return registryScanning{}, xerrors.Wrap(errDeclShape, typ+" の "+name+" が "+want[0]+"."+want[1]+" ではありません")
+		}
 	}
 
 	var s registryScanning
@@ -647,8 +655,28 @@ func readRegistryScanning(body *hclsyntax.Body) (registryScanning, error) {
 	return s, nil
 }
 
-// nestedOnly は、ラベルを持たない nested の block b が、allowed のほかの argument と、型 blocks のほかの block を持たないこと。
+// isTraversal は、attr の式が root.name の参照そのものか。
+func isTraversal(attr *hclsyntax.Attribute, root, name string) bool {
+	if attr == nil {
+		return false
+	}
+
+	st, ok := attr.Expr.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(st.Traversal) != 2 || st.Traversal.RootName() != root {
+		return false
+	}
+
+	a, ok := st.Traversal[1].(hcl.TraverseAttr)
+
+	return ok && a.Name == name
+}
+
+// nestedOnly は、nested の block b がラベルを持たず、allowed のほかの argument と、型 blocks のほかの block を持たないこと。
 func nestedOnly(b *hclsyntax.Block, where string, allowed []string, blocks ...string) error {
+	if len(b.Labels) != 0 {
+		return xerrors.Wrap(errDeclShape, where+" の "+b.Type+" がラベルを持ちます")
+	}
+
 	for name := range b.Body.Attributes {
 		if !slices.Contains(allowed, name) {
 			return xerrors.Wrap(errDeclShape, where+" の "+b.Type+" が読まない argument "+name+" を持ちます")

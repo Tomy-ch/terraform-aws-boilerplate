@@ -368,6 +368,8 @@ func Test_probeBaselineDeny(t *testing.T) {
 			"registry のスキャンが BASIC":      {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
 			"registry のスキャンの filter が狭い": {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"prod-*","filterType":"WILDCARD"}]}]}}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
 			"registry のスキャンの欄が無い":        {"ecr get-registry-scanning-configuration", `{"registryId":"x"}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの欄が null":     {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":null}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
+			"registry のスキャンの種類だけが違う":     {"ecr get-registry-scanning-configuration", `{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "ENHANCED", "BASIC", 1) + `}`, "ecr put-registry-scanning-configuration", "宣言の値と違う"},
 			"SSM の公開共有が Enable":          {"ssm get-service-setting --setting-id " + sharingSettingID, `{"ServiceSetting":{"SettingId":"` + sharingSettingID + `","SettingValue":"Enable"}}`, "ssm update-service-setting", "宣言の値と違う"},
 			"試す名前の account alias が在る":    {"iam list-account-aliases", `{"AccountAliases":["` + denyProbeName + `"]}`, "iam delete-account-alias", "account alias " + denyProbeName},
 			"account alias の一覧の欄が無い":     {"iam list-account-aliases", `{}`, "iam delete-account-alias", "一覧を読めない"},
@@ -826,6 +828,20 @@ func Test_readBaselineDenyDecl(t *testing.T) {
 	})
 }
 
+func Test_readBaselineDenyDecl_registryScanningMissing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("registry-scanning の宣言が無ければ、読み取りの失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		files := maps.Clone(denyFiles(t, denyPoliciesTF(t)))
+		delete(files, path.Join(denyUsecase, registryScanningFile))
+
+		_, err := readBaselineDenyDecl(denyOptions(files))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
 func Test_requireBaselineDenyCaller(t *testing.T) {
 	t.Parallel()
 
@@ -1049,13 +1065,15 @@ func Test_registryScanningSame(t *testing.T) {
 		resp string
 		same bool
 	}{
-		"宣言と同じなら打つ":        {`{"registryId":"x","scanningConfiguration":` + denyScanningJSON + `}`, true},
-		"BASIC なら打たない":     {`{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`, false},
-		"頻度が違えば打たない":       {`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "CONTINUOUS_SCAN", "SCAN_ON_PUSH", 1) + `}`, false},
-		"規則が多ければ打たない":      {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]},{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}}`, false},
-		"filter が多ければ打たない": {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"},{"filter":"a","filterType":"WILDCARD"}]}]}}`, false},
-		"宣言に無い欄があれば打たない":   {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}],"x":1}}`, false},
-		"設定の欄が無ければ打たない":    {`{"registryId":"x"}`, false},
+		"宣言と同じなら打つ":         {`{"registryId":"x","scanningConfiguration":` + denyScanningJSON + `}`, true},
+		"BASIC なら打たない":      {`{"scanningConfiguration":{"scanType":"BASIC","rules":[]}}`, false},
+		"頻度が違えば打たない":        {`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "CONTINUOUS_SCAN", "SCAN_ON_PUSH", 1) + `}`, false},
+		"規則が多ければ打たない":       {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]},{"scanFrequency":"SCAN_ON_PUSH","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}]}}`, false},
+		"filter が多ければ打たない":  {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"},{"filter":"a","filterType":"WILDCARD"}]}]}}`, false},
+		"宣言に無い欄があれば打たない":    {`{"scanningConfiguration":{"scanType":"ENHANCED","rules":[{"scanFrequency":"CONTINUOUS_SCAN","repositoryFilters":[{"filter":"*","filterType":"WILDCARD"}]}],"x":1}}`, false},
+		"設定の欄が無ければ打たない":     {`{"registryId":"x"}`, false},
+		"設定の欄が null なら打たない": {`{"scanningConfiguration":null}`, false},
+		"種類だけが違えば打たない":      {`{"scanningConfiguration":` + strings.Replace(denyScanningJSON, "ENHANCED", "BASIC", 1) + `}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1083,9 +1101,13 @@ func Test_readRegistryScanning(t *testing.T) {
 
 		src := strings.Replace(denyScanningTF, "\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n",
 			"\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n\n\t\trepository_filter {\n\t\t\tfilter      = \"b\"\n\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n", 1)
+		src = strings.Replace(src, "\t}\n}\n", "\t}\n\n\trule {\n\t\tscan_frequency = \"SCAN_ON_PUSH\"\n\n\t\trepository_filter {\n\t\t\tfilter      = \"c\"\n\t\t\tfilter_type = \"WILDCARD\"\n\t\t}\n\t}\n}\n", 1)
 		s, err := readRegistryScanning(parseHCL(t, src))
 		require.NoError(t, err)
-		assert.Equal(t, registryScanning{"ENHANCED", []registryScanRule{{"CONTINUOUS_SCAN", []registryScanFilter{{"*", "WILDCARD"}, {"b", "WILDCARD"}}}}}, s)
+		assert.Equal(t, registryScanning{"ENHANCED", []registryScanRule{
+			{"CONTINUOUS_SCAN", []registryScanFilter{{"*", "WILDCARD"}, {"b", "WILDCARD"}}},
+			{"SCAN_ON_PUSH", []registryScanFilter{{"c", "WILDCARD"}}},
+		}}, s)
 	})
 
 	for name, src := range map[string]string{
@@ -1094,7 +1116,15 @@ func Test_readRegistryScanning(t *testing.T) {
 		"読まない argument を持つ":         strings.Replace(denyScanningTF, `scan_type = "ENHANCED"`, "scan_type = \"ENHANCED\"\n\tcount = 1", 1),
 		"読まない block を持つ":            strings.Replace(denyScanningTF, "\trule {", "\tlifecycle {}\n\n\trule {", 1),
 		"scan_type が無い":             strings.Replace(denyScanningTF, "\tscan_type = \"ENHANCED\"\n", "", 1),
-		"rule が無い":                  strings.Replace(denyScanningTF, "rule {", "dynamic \"rule\" {", 1),
+		"rule が dynamic":            strings.Replace(denyScanningTF, "rule {", "dynamic \"rule\" {", 1),
+		"rule が無い":                  "resource \"aws_ecr_registry_scanning_configuration\" \"this\" {\n\tfor_each = var.regions\n\n\tregion    = each.key\n\tscan_type = \"ENHANCED\"\n}\n",
+		"rule が filter を1つも持たない":    "resource \"aws_ecr_registry_scanning_configuration\" \"this\" {\n\tfor_each = var.regions\n\n\tregion    = each.key\n\tscan_type = \"ENHANCED\"\n\n\trule {\n\t\tscan_frequency = \"CONTINUOUS_SCAN\"\n\t}\n}\n",
+		"rule にラベルが在る":              strings.Replace(denyScanningTF, "\trule {", "\trule \"x\" {", 1),
+		"filter にラベルが在る":            strings.Replace(denyScanningTF, "repository_filter {", "repository_filter \"x\" {", 1),
+		"for_each が無い":              strings.Replace(denyScanningTF, "\tfor_each = var.regions\n", "", 1),
+		"for_each が空の集合":            strings.Replace(denyScanningTF, "for_each = var.regions", "for_each = toset([])", 1),
+		"region が無い":                strings.Replace(denyScanningTF, "\tregion    = each.key\n", "", 1),
+		"region が固定のリージョン":          strings.Replace(denyScanningTF, "region    = each.key", `region    = "us-west-2"`, 1),
 		"rule の頻度が literal でない":     strings.Replace(denyScanningTF, `scan_frequency = "CONTINUOUS_SCAN"`, `scan_frequency = var.x`, 1),
 		"rule が読まない argument を持つ":   strings.Replace(denyScanningTF, `scan_frequency = "CONTINUOUS_SCAN"`, "scan_frequency = \"CONTINUOUS_SCAN\"\n\t\tx = 1", 1),
 		"rule が filter を持たない":       strings.Replace(denyScanningTF, "repository_filter {", "other {", 1),
@@ -1109,6 +1139,40 @@ func Test_readRegistryScanning(t *testing.T) {
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
+}
+
+func Test_isTraversal(t *testing.T) {
+	t.Parallel()
+
+	attr := func(t *testing.T, expr string) *hclsyntax.Attribute {
+		t.Helper()
+
+		return parseHCL(t, "x = "+expr+"\n").Attributes["x"]
+	}
+
+	for name, c := range map[string]struct {
+		expr string
+		want bool
+	}{
+		"root.name そのものなら真": {"var.regions", true},
+		"root が違えば偽":        {"local.regions", false},
+		"name が違えば偽":        {"var.other", false},
+		"参照が長ければ偽":          {"var.regions.x", false},
+		"関数を通せば偽":           {"toset(var.regions)", false},
+		"literal なら偽":       {`"var.regions"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, isTraversal(attr(t, c.expr), "var", "regions"))
+		})
+	}
+
+	t.Run("argument が無ければ偽", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, isTraversal(nil, "var", "regions"))
+	})
 }
 
 func Test_nestedOnly(t *testing.T) {
@@ -1132,6 +1196,14 @@ func Test_nestedOnly(t *testing.T) {
 		err := nestedOnly(block(t, "rule {\n\tz = 1\n}\n"), "x", []string{"a"})
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "x の rule が読まない argument z")
+	})
+
+	t.Run("ラベルを持てば名指して errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := nestedOnly(block(t, "rule \"y\" {\n\ta = 1\n}\n"), "x", []string{"a"})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "x の rule がラベルを持ちます")
 	})
 
 	t.Run("許さない block は名指して errDeclShape", func(t *testing.T) {
