@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -689,6 +691,12 @@ func findingsFilterPre(c *client, _ stagingNames) (string, error) {
 
 	switch {
 	case err == nil:
+		// 成功の応答は read と同じく JSON の object であることを求める（読めない応答を、在るとして先へ進めない）。
+		var v map[string]json.RawMessage
+		if b := bytes.TrimSpace(res.stdout); len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &v) != nil {
+			return "", xerrors.Wrap(errAWSResponse, "aws macie2 get-findings-filter: JSON の object ではありません")
+		}
+
 		return "Macie の findings filter " + stagingFindingsFilterID + " が在る", nil
 	case failedWithCode(err, "ResourceNotFoundException", "GetFindingsFilter"):
 		return "", nil

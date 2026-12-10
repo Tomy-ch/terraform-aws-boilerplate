@@ -1446,6 +1446,55 @@ func Test_findingsFilterPre(t *testing.T) {
 		assert.Equal(t, "Macie の findings filter "+stagingFindingsFilterID+" が在る", skip)
 	})
 
+	t.Run("成功の応答が JSON の object でなければ errAWSResponse で、在るとは読まない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, out := range []string{"", "null", "[]", "{not json"} {
+			skip, err := pre(t, ok(out))
+			require.ErrorIs(t, err, errAWSResponse, out)
+			assert.Empty(t, skip, out)
+		}
+	})
+
+	// 実際の試しの宣言を runStagingProbe に渡し、前提の結果で更新の要求を打つか打たないかを見る。
+	t.Run("試しの宣言は、有効でない応答の後にだけ更新の要求を1回打つ", func(t *testing.T) {
+		t.Parallel()
+
+		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
+		require.GreaterOrEqual(t, j, 0)
+		probe := stagingProbes[j]
+		update := "macie2 update-findings-filter --id " + stagingFindingsFilterID
+
+		for name, tc := range map[string]struct {
+			read   awsResult
+			writes int
+		}{
+			"有効でない":        {fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."), 1},
+			"権限不足":         {fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"), 0},
+			"別の operation": {fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"), 0},
+			"起動の失敗":        {awsResult{err: xerrors.New("exec: aws: not found"), stderr: "Macie is not enabled."}, 0},
+		} {
+			f := newFakeAWS(t, map[string]awsResult{get: tc.read, update: fail(t, deniedBy(probe, "service control"))})
+
+			var out bytes.Buffer
+
+			_ = runStagingProbe(testClient(f, "macie2 update-findings-filter"), newReport(&out, "t"), probe, stagingNamesOf(t))
+
+			calls := f.joined()
+			updates := 0
+
+			for _, c := range calls {
+				if c == update {
+					updates++
+				}
+			}
+
+			assert.Equal(t, tc.writes, updates, name)
+			require.NotEmpty(t, calls, name)
+			assert.Equal(t, get, calls[0], name)
+		}
+	})
+
 	t.Run("ResourceNotFoundException なら試す", func(t *testing.T) {
 		t.Parallel()
 
