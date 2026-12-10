@@ -18,7 +18,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - security の provider の region に、rule `<project>-security-sec-guardduty` と、その dead-letter queue・鍵・配送の alarm 4つが在る
 - sample finding を作ると、security の Slack の channel に1通届く
 - 配送の alarm は、どれも ALARM でない
-- 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）。書き出しを外している間は、この項を除く（3.6）
+- 使うリージョンの finding の書き出し先が、GuardDuty の受けの Bucket へ書き出せている（`PUBLISHING`）
 
 ## 3. 手順
 
@@ -128,19 +128,18 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 ### 3.6 GuardDuty の finding の書き出し先を確かめる
 
-security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。
-
-finding の書き出しはいま外している（[security-tooling の README](../../usecases/security-tooling/README.md#finding-の書き出しを外している理由と戻す条件)）。戻すまで、この手順は行わない。打っても、入口はアカウントと組織と共有の ID の一覧を読んだ後、書き出し先の module の呼び出しが無いので宣言の読みで誤りとして止まり、GuardDuty は呼ばない。
+security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ること（[audit-evidence の手順書](audit-evidence.md)）を確かめておく。
 
 ```sh
 make setup-security-tooling-export-check PROFILE=<security の profile>
 ```
 
 - 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
-- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から log-archive のアカウントの ID を読み、保管庫の ARN（`<project>-log-archive-audit-<log-archive のアカウント>-<provider の region>-an`）を組む。一覧に log-archive が無ければ、書き出し先を読まずに止まる
-- 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその保管庫の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
-- 状態が `PUBLISHING` でも、保管庫に object が書かれたことにはならない。log-archive のアカウントの資格情報で、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下に、書き出し先を置いた（作り直した）時刻より後の object が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。その時刻より後に生まれたか更新された finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
-- 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、保管庫の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。在っても書けないときは、Object Lock の保管庫へ書けない見込みとして、Config と同じ受けの Bucket と複製の形（audit-evidence/ADR-0106）へ移す変更を所有者へ上げる。保管庫の Bucket Policy は弱めない（security-tooling/ADR-0104 の見直し条件）
+- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から log-archive のアカウントの ID を読み、GuardDuty の受けの Bucket の ARN（`<project>-log-archive-audit-gd-<log-archive のアカウント>-<provider の region>-an`）を組む。一覧に log-archive が無ければ、書き出し先を読まずに止まる
+- 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその受けの Bucket の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
+- 状態が `PUBLISHING` でも、保管庫に object が届いたことにはならない。書き出し先を置いた（作り直した）時刻より後に生まれたか更新された finding が出た後に、log-archive のアカウントの資格情報で、GuardDuty の受けの Bucket のアクセスログ（Log Group `<project>-log-archive-audit-access-log`）で GuardDuty の主体の `REST.PUT.OBJECT` が 200 であることと、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下にその時刻より後の replica が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
+- 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、GuardDuty の受けの Bucket のアクセスログで GuardDuty の主体の要求の status を読み、受けの Bucket の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。保管庫の Bucket Policy は変えない
+- 受けの Bucket に object が在って保管庫に replica が無ければ、複製の失敗である。`make setup-audit-evidence-guardduty-replication-retry`（[audit-evidence の手順書](audit-evidence.md)）で運ぶ
 
 ## 4. 確かめていないこと
 

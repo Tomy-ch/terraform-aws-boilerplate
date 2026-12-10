@@ -17,7 +17,7 @@ override_data {
 
 variables {
   regions     = ["ap-northeast-1", "us-east-1"]
-  bucket_name = "t4bp-log-archive-audit-222222222222-ap-northeast-1-an"
+  bucket_name = "t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an"
   kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789"
 }
 
@@ -28,10 +28,10 @@ run "destinations" {
     condition = jsonencode({
       for r, d in aws_guardduty_publishing_destination.this : r => [d.region, d.detector_id, d.destination_arn, d.kms_key_arn, d.destination_type, d.tags]
       }) == jsonencode({
-      "ap-northeast-1" = ["ap-northeast-1", "76d10d5cf15afcdec2638ed96b47dec7", "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789", "S3", null]
-      "us-east-1"      = ["us-east-1", "2ad10d5cec78e42c477f23c8bceafa17", "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789", "S3", null]
+      "ap-northeast-1" = ["ap-northeast-1", "76d10d5cf15afcdec2638ed96b47dec7", "arn:aws:s3:::t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789", "S3", null]
+      "us-east-1"      = ["us-east-1", "2ad10d5cec78e42c477f23c8bceafa17", "arn:aws:s3:::t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789", "S3", null]
     })
-    error_message = "書き出し先が、regions の各リージョンに1つずつ、そのリージョンの detector に、保管庫の ARN（prefix なし）と証跡の鍵で、tag なしで置かれていません。"
+    error_message = "書き出し先が、regions の各リージョンに1つずつ、そのリージョンの detector に、宛先の Bucket の ARN（prefix なし）と証跡の鍵で、tag なしで置かれていません。"
   }
 
   assert {
@@ -46,10 +46,10 @@ run "destinations" {
 
   assert {
     condition = jsonencode(output.destinations) == jsonencode({
-      "ap-northeast-1" = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
-      "us-east-1"      = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+      "ap-northeast-1" = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+      "us-east-1"      = { destination_arn = "arn:aws:s3:::t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
     })
-    error_message = "出力 destinations が、リージョンごとの保管庫の ARN と鍵の ARN になっていません。"
+    error_message = "出力 destinations が、リージョンごとの宛先の Bucket の ARN と鍵の ARN になっていません。"
   }
 }
 

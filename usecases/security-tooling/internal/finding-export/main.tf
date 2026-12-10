@@ -12,7 +12,7 @@ data "aws_guardduty_detector" "this" {
 }
 
 # 委任管理者の書き出し先は、同じリージョンのメンバーの finding も運ぶ。prefix を付けず、GuardDuty が書く
-# AWSLogs/<account>/GuardDuty/<region>/ を保管庫の Bucket Policy の Allow に合わせる（security-tooling/ADR-0104）。
+# AWSLogs/<account>/GuardDuty/<region>/ を GuardDuty の受けの Bucket の Bucket Policy の Allow に合わせる（security-tooling/ADR-0104）。
 resource "aws_guardduty_publishing_destination" "this" {
   for_each = var.regions
 
