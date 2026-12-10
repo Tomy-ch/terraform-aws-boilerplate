@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -10,9 +11,13 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// policyTypeStatus は、root での policyType の状態。型が一覧に無ければ「無い」。Status の欠けた型と、同じ型の重複は
-// errAWSResponse。
+// policyTypeStatus は、root での policyType の状態。型が一覧に無ければ「無い」。PolicyTypes の欠けた（null の）Root、Status の
+// 欠けた型と、同じ型の重複は errAWSResponse（欠けを「無い」と読まない）。
 func policyTypeStatus(root orgRoot, policyType string) (string, error) {
+	if root.PolicyTypes == nil {
+		return "", xerrors.Wrap(errAWSResponse, "organizations list-roots: Root に PolicyTypes がありません")
+	}
+
 	status := "無い"
 	seen := false
 
@@ -73,7 +78,13 @@ func readFinalTargets(body *hclsyntax.Body, key string) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, "locals の final_targets に "+key+" がありません")
 	}
 
-	targets, err := stringList(all.GetAttr(key))
+	// stringList は文字列単体も1つの並びとして読むが、Terraform の付け先の for 式は文字列を反復できない。
+	v := all.GetAttr(key)
+	if !v.Type().IsTupleType() && !v.Type().IsListType() {
+		return nil, xerrors.Wrap(errDeclShape, "locals の final_targets の "+key+" が、空でない OU の名前の並びではありません")
+	}
+
+	targets, err := stringList(v)
 	if err != nil || len(targets) == 0 {
 		return nil, xerrors.Wrap(errDeclShape, "locals の final_targets の "+key+" が、空でない OU の名前の並びではありません")
 	}
@@ -246,9 +257,16 @@ func scopeGot(orgc *client, m orgMembers, targetIDs []string) ([]string, error) 
 	return got, nil
 }
 
-// policyTargets は、種類が policyType で名前が name の policy が付く先の名前。policy がちょうど1つでなければ
-// errAWSResponse。
-func policyTargets(orgc *client, policyType, name string) ([]string, error) {
+// policyTarget は、policy の付け先の1つ（organizations list-targets-for-policy の Targets）。
+type policyTarget struct {
+	ID   string `json:"TargetId"`
+	Type string `json:"Type"`
+	Name string `json:"Name"`
+}
+
+// policyTargets は、種類が policyType で名前が name の policy が付く先。policy がちょうど1つでないか、TargetId か Type の
+// 欠けた付け先が在れば errAWSResponse。
+func policyTargets(orgc *client, policyType, name string) ([]policyTarget, error) {
 	var policies struct {
 		Policies *[]struct {
 			ID   string `json:"Id"`
@@ -277,9 +295,7 @@ func policyTargets(orgc *client, policyType, name string) ([]string, error) {
 	}
 
 	var targets struct {
-		Targets *[]struct {
-			Name string `json:"Name"`
-		} `json:"Targets"`
+		Targets *[]policyTarget `json:"Targets"`
 	}
 
 	if err := orgc.read(&targets, "organizations", "list-targets-for-policy", "--policy-id", ids[0]); err != nil {
@@ -290,12 +306,54 @@ func policyTargets(orgc *client, policyType, name string) ([]string, error) {
 		return nil, xerrors.Wrap(errAWSResponse, "organizations list-targets-for-policy: Targets がありません")
 	}
 
-	var names []string
 	for _, t := range *targets.Targets {
-		names = append(names, t.Name)
+		if t.ID == "" || t.Type == "" {
+			return nil, xerrors.Wrap(errAWSResponse, "organizations list-targets-for-policy: TargetId か Type の無い付け先が在ります")
+		}
 	}
 
-	return names, nil
+	return *targets.Targets, nil
+}
+
+// checkPolicyTargets は、policy name の付け先が、宣言の付け先に withStaging を当てた OU のそれぞれ（宣言の OU の path で
+// 解いた ID の OU）とちょうど一致することを1行で判定し、その OU の ID を返す（範囲の計算は、PolicyStaging に置いた
+// アカウントも含め、この ID の集合で行う）。同じ名前の別の OU やアカウントへの付け先は、名前が合っても一致としない。
+func checkPolicyTargets(orgc *client, r *report, org organization, policyType, name string, declared []string) ([]string, error) {
+	got, err := policyTargets(orgc, policyType, name)
+	if err != nil {
+		return nil, err
+	}
+
+	want := withStaging(declared)
+	ids := make([]string, 0, len(want))
+
+	for _, t := range want {
+		id, err := resolveOU(orgc, targetOUPath(t, org))
+		if err != nil {
+			return nil, err
+		}
+
+		ids = append(ids, id)
+	}
+
+	gotIDs := make([]string, 0, len(got))
+	labels := make([]string, 0, len(got))
+
+	for _, t := range got {
+		gotIDs = append(gotIDs, t.ID)
+
+		label := t.Name
+		if t.Type != "ORGANIZATIONAL_UNIT" || !slices.Contains(ids, t.ID) {
+			label += "（宣言の OU でない " + t.Type + "）"
+		}
+
+		labels = append(labels, label)
+	}
+
+	same := sameSet(gotIDs, ids) && !slices.ContainsFunc(got, func(t policyTarget) bool { return t.Type != "ORGANIZATIONAL_UNIT" })
+	r.check(same, fmt.Sprintf("%s の付け先が、宣言の %s（今: %s）", name, joinOrNone(want), joinOrNone(labels)))
+
+	return ids, nil
 }
 
 // withStaging は、最終の付け先 targets に、Sandbox を含むときだけ PolicyStaging を足した、policy が付くべき先

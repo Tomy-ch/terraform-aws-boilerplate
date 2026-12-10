@@ -424,24 +424,9 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return r.result()
 	}
 
-	targets, err := policyTargets(o.orgAWS, inspectorPolicyType, o.project+"-"+inspectorPolicyKey)
+	targetIDs, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets)
 	if err != nil {
 		return err
-	}
-
-	wantTargets := withStaging(d.targets)
-
-	r.check(sameSet(targets, wantTargets), fmt.Sprintf("%s-%s の付け先が、宣言の %s（今: %s）", o.project, inspectorPolicyKey, joinOrNone(wantTargets), joinOrNone(targets)))
-
-	var targetIDs []string
-
-	for _, t := range d.targets {
-		id, err := resolveOU(o.orgAWS, targetOUPath(t, org))
-		if err != nil {
-			return err
-		}
-
-		targetIDs = append(targetIDs, id)
 	}
 
 	got, err := scopeGot(o.orgAWS, world.orgMembers, targetIDs)

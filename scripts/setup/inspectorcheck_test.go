@@ -113,8 +113,8 @@ func icWorld(t *testing.T) *fakeAWS {
 		"sts get-caller-identity":                                                    ok(`{"Account":"222222222222","Arn":"arn:aws:sts::222222222222:assumed-role/ReadOnly/alice"}`),
 		"organizations list-roots" + icOrg:                                           ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`),
 		"organizations list-policies --filter INSPECTOR_POLICY" + icOrg:              ok(`{"Policies":[{"Id":"p-1","Name":"tabp-inspector-scans"}]}`),
-		"organizations list-targets-for-policy --policy-id p-1" + icOrg:              ok(`{"Targets":[{"Name":"Sandbox"},{"Name":"PolicyStaging"}]}`),
-		"organizations list-organizational-units-for-parent --parent-id r-1" + icOrg: ok(`{"OrganizationalUnits":[{"Id":"ou-sbx","Name":"Sandbox"},{"Id":"ou-sec","Name":"Security"},{"Id":"ou-wl","Name":"Workloads"}]}`),
+		"organizations list-targets-for-policy --policy-id p-1" + icOrg:              ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-stg","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`),
+		"organizations list-organizational-units-for-parent --parent-id r-1" + icOrg: ok(`{"OrganizationalUnits":[{"Id":"ou-sbx","Name":"Sandbox"},{"Id":"ou-sec","Name":"Security"},{"Id":"ou-wl","Name":"Workloads"},{"Id":"ou-stg","Name":"PolicyStaging"}]}`),
 		"organizations list-parents --child-id 222222222222" + icOrg:                 ok(`{"Parents":[{"Id":"ou-sec","Type":"ORGANIZATIONAL_UNIT"}]}`),
 		"organizations list-parents --child-id ou-sec" + icOrg:                       ok(`{"Parents":[{"Id":"r-1","Type":"ROOT"}]}`),
 		"organizations list-parents --child-id 333333333333" + icOrg:                 ok(`{"Parents":[{"Id":"ou-sbx","Type":"ORGANIZATIONAL_UNIT"}]}`),
@@ -240,11 +240,21 @@ func Test_checkInspector(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.ops(), "\n"), "inspector2")
 	})
 
+	t.Run("3.7 の試しで sandbox が PolicyStaging に在っても、写しの付け先が覆うので範囲に数える", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-parents --child-id 333333333333"+icOrg] = ok(`{"Parents":[{"Id":"ou-stg","Type":"ORGANIZATIONAL_UNIT"}]}`)
+		out, err := runCheckInspector(t, f, icFiles())
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 なし）")
+	})
+
 	t.Run("付け先が宣言と違えば errNG", func(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(`{"Targets":[{"Name":"Sandbox"}]}`)
+		f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox）")

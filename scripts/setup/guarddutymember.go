@@ -80,8 +80,8 @@ type guardDutyDetector struct {
 }
 
 // readGuardDutyDetector は、region の detector をちょうど1つ読む。detector が1つでなければ、その数を返して get-detector を
-// 呼ばない。一覧・Status・Features の欠けた応答、Name か Status の欠けた保護プランと追加の設定、同じ名前の保護プランの重複は
-// errAWSResponse（欠けを無効と読まない）。
+// 呼ばない。一覧・Status・Features の欠けた応答、空の detector の ID、Name か Status の欠けた保護プランと追加の設定、同じ
+// 名前の保護プランと、1つの保護プランの中の同じ名前の追加の設定の重複は errAWSResponse（欠けを無効と読まない）。
 func readGuardDutyDetector(c *client, region string) (guardDutyDetector, int, error) {
 	var list struct {
 		DetectorIDs *[]string `json:"DetectorIds"`
@@ -95,7 +95,11 @@ func readGuardDutyDetector(c *client, region string) (guardDutyDetector, int, er
 		return guardDutyDetector{}, 0, xerrors.Wrap(errAWSResponse, "guardduty list-detectors（"+region+"）: DetectorIds がありません")
 	}
 
-	if n := len(*list.DetectorIDs); n != 1 || (*list.DetectorIDs)[0] == "" {
+	if slices.Contains(*list.DetectorIDs, "") {
+		return guardDutyDetector{}, 0, xerrors.Wrap(errAWSResponse, "guardduty list-detectors（"+region+"）: 空の detector の ID が在ります")
+	}
+
+	if n := len(*list.DetectorIDs); n != 1 {
 		return guardDutyDetector{}, n, nil
 	}
 
@@ -123,10 +127,14 @@ func readGuardDutyDetector(c *client, region string) (guardDutyDetector, int, er
 
 		seen = append(seen, f.Name)
 
+		var agents []string
+
 		for _, a := range f.AdditionalConfiguration {
-			if a.Name == "" || a.Status == "" {
-				return guardDutyDetector{}, 1, xerrors.Wrap(errAWSResponse, what+": "+f.Name+" の追加の設定に Name か Status がありません")
+			if a.Name == "" || a.Status == "" || slices.Contains(agents, a.Name) {
+				return guardDutyDetector{}, 1, xerrors.Wrap(errAWSResponse, what+": "+f.Name+" の追加の設定に、Name か Status の無いものか、同じ名前のものが在ります")
 			}
+
+			agents = append(agents, a.Name)
 		}
 	}
 
@@ -181,6 +189,23 @@ func (d guardDutyDetector) agentsOff(names []string) []string {
 	return out
 }
 
+// observedAgents は、RUNTIME_MONITORING の追加の設定を「名前=状態」で並べる。
+func (d guardDutyDetector) observedAgents() []string {
+	var out []string
+
+	for _, f := range d.features {
+		if f.Name != guardDutyAPIFeatures[guardDutyRuntime][0] {
+			continue
+		}
+
+		for _, a := range f.AdditionalConfiguration {
+			out = append(out, a.Name+"="+a.Status)
+		}
+	}
+
+	return out
+}
+
 // observed は、判定しない観測: 保護プランごとの「名前 状態 ManagedBy」と、宣言の名前の外の保護プランの名前。
 func (d guardDutyDetector) observed(declared []string) (string, []string) {
 	parts := make([]string, 0, len(d.features))
@@ -203,8 +228,54 @@ func (d guardDutyDetector) observed(declared []string) (string, []string) {
 	return joinOrNone(parts), extra
 }
 
-// checkGuardDutyMember は、メンバーの側の受け入れの確認: 資格情報が ACTIVE の <project>-<env> のアカウントのものであることを
-// 確かめてから、宣言のリージョン（資格情報の partition の集合）のそれぞれで、detector がちょうど1つ ENABLED で在り、宣言の
+// requireGuardDutyMember は、資格情報のアカウント（sts get-caller-identity の Account）が、管理アカウントが組織へ共有する
+// アカウントの ID の対応表（readAccountIDs）の -env の ID と同じで、ACTIVE であることを確かめ、資格情報の partition を返す。
+// 名前では確かめない（別のアカウントが同じ名前を持ちうる）。対応表に -env が無いか、ID が違うか、ACTIVE でなければ
+// errPrecondition。ID は出力にもエラーの文にも出さない。
+func requireGuardDutyMember(o options, c *client) (string, error) {
+	caller, err := readCaller(c)
+	if err != nil {
+		return "", quietAWS("sts get-caller-identity", err)
+	}
+
+	ident, err := readOrgIdentity(c)
+	if err != nil {
+		return "", err
+	}
+
+	ids, err := readAccountIDs(c, caller.partition, o.project, ident.management)
+	if err != nil {
+		return "", err
+	}
+
+	want := accountName(o.project, o.env)
+
+	id, ok := ids[o.env]
+	if !ok {
+		return "", xerrors.Wrap(errPrecondition, "組織が共有するアカウントの ID の対応表に env "+o.env+" がありません")
+	}
+
+	if caller.account != id {
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織が共有する対応表の "+want+" の ID ではありません。そのアカウントの read-only の profile を渡してください")
+	}
+
+	var account struct {
+		State string `json:"AccountState"`
+	}
+
+	if err := c.read(&account, "account", "get-account-information"); err != nil {
+		return "", quietAWS("account get-account-information", err)
+	}
+
+	if account.State != "ACTIVE" {
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウント "+want+" が ACTIVE ではありません（今: "+account.State+"）")
+	}
+
+	return caller.partition, nil
+}
+
+// checkGuardDutyMember は、メンバーの側の受け入れの確認: 資格情報が ACTIVE の <project>-<env> のアカウントのもので
+// あること（requireGuardDutyMember）を確かめてから、宣言のリージョン（資格情報の partition の集合）のそれぞれで、detector がちょうど1つ ENABLED で在り、宣言の
 // 保護プランと Runtime Monitoring の agent の管理が ENABLED であることと、GuardDuty の service-linked role が在ることを見る。
 // 保護プランごとの ManagedBy と、宣言の外の保護プランは判定せずに出す。ほかのリージョンは読まない（使うリージョンの外では
 // SCP が人の要求を拒む）。GuardDuty の有効化の policy を付ける前は、detector の行が ❌ になるのが期待の観測である。宣言の
@@ -220,7 +291,7 @@ func checkGuardDutyMember(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	partition, err := memberAccountPartition(o, c)
+	partition, err := requireGuardDutyMember(o, c)
 	if err != nil {
 		return err
 	}
@@ -252,7 +323,7 @@ func checkGuardDutyMember(o options, c *client, w io.Writer) error {
 
 		agentsOff := det.agentsOff(agents)
 		r.check(len(agentsOff) == 0, region+" の "+guardDutyAPIFeatures[guardDutyRuntime][0]+" の "+strings.Join(agents, "・")+" が ENABLED"+
-			map[bool]string{true: "", false: "（有効でない: " + strings.Join(agentsOff, "・") + "）"}[len(agentsOff) == 0])
+			map[bool]string{true: "", false: "（有効でない: " + strings.Join(agentsOff, "・") + "。観測: " + joinOrNone(det.observedAgents()) + "）"}[len(agentsOff) == 0])
 
 		all, extra := det.observed(features)
 		fmt.Fprintf(w, "  判定しない: 保護プラン: %s\n", all)

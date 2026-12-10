@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -91,6 +92,19 @@ func Test_policyTypeStatus(t *testing.T) {
 			require.ErrorIs(t, err, errAWSResponse)
 		})
 	}
+
+	for name, src := range map[string]string{"PolicyTypes が無い": `{"Id":"r-1"}`, "PolicyTypes が null": `{"Id":"r-1","PolicyTypes":null}`} {
+		t.Run(name+"なら、型が無いと読まずに errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			var r orgRoot
+			require.NoError(t, json.Unmarshal([]byte(src), &r))
+
+			_, err := policyTypeStatus(r, inspectorPolicyType)
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "Root に PolicyTypes がありません")
+		})
+	}
 }
 
 func Test_orgMembers_ids(t *testing.T) {
@@ -167,13 +181,28 @@ func Test_policyTargets(t *testing.T) {
 
 	org := func(f *fakeAWS) *client { return &client{aws: f.fn(), region: testRegion, profile: icOrgProfile} }
 
-	t.Run("policy の付け先の名前を読む", func(t *testing.T) {
+	t.Run("policy の付け先の ID と種類と名前を読む", func(t *testing.T) {
 		t.Parallel()
 
 		got, err := policyTargets(org(icWorld(t)), inspectorPolicyType, "tabp-inspector-scans")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"Sandbox", "PolicyStaging"}, got)
+		assert.Equal(t, []policyTarget{{ID: "ou-sbx", Type: "ORGANIZATIONAL_UNIT", Name: "Sandbox"}, {ID: "ou-stg", Type: "ORGANIZATIONAL_UNIT", Name: "PolicyStaging"}}, got)
 	})
+
+	for name, resp := range map[string]string{
+		"TargetId の無い付け先": `{"Targets":[{"Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
+		"Type の無い付け先":     `{"Targets":[{"TargetId":"ou-sbx","Name":"Sandbox"}]}`,
+		"Targets が無い":     `{}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := icWorld(t)
+			f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(resp)
+			_, err := policyTargets(org(f), inspectorPolicyType, "tabp-inspector-scans")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
 
 	for name, resp := range map[string]string{
 		"policy が無い":   `{"Policies":[]}`,
@@ -216,6 +245,7 @@ func Test_readFinalTargets(t *testing.T) {
 		"key が無い":           "locals {\n  final_targets = {\n    j = [\"Sandbox\"]\n  }\n}\n",
 		"key が空":            "locals {\n  final_targets = {\n    k = []\n  }\n}\n",
 		"literal でない":       "locals {\n  final_targets = var.targets\n}\n",
+		"文字列単体":             "locals {\n  final_targets = {\n    k = \"Sandbox\"\n  }\n}\n",
 	} {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -364,4 +394,57 @@ func Test_memberAccountPartition(t *testing.T) {
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.NotContains(t, f.ops(), imsAccountInfo)
 	})
+}
+
+func Test_checkPolicyTargets(t *testing.T) {
+	t.Parallel()
+
+	org := organization{members: []memberAccount{{env: "sandbox", ouPath: []string{"Sandbox"}}}}
+	targetsCall := "organizations list-targets-for-policy --policy-id p-1" + icOrg
+
+	check := func(t *testing.T, targets string) (string, []string, error) {
+		t.Helper()
+
+		f := icWorld(t)
+		f.responses[targetsCall] = ok(targets)
+
+		var out bytes.Buffer
+
+		r := newReport(&out, "x")
+		ids, err := checkPolicyTargets(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, org, inspectorPolicyType, "tabp-inspector-scans", []string{"Sandbox"})
+
+		return out.String(), ids, err
+	}
+
+	t.Run("宣言の OU の ID と付け先の ID が一致すれば通し、PolicyStaging を含む OU の ID を返す", func(t *testing.T) {
+		t.Parallel()
+
+		out, ids, err := check(t, `{"Targets":[{"TargetId":"ou-stg","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ou-sbx", "ou-stg"}, ids)
+		assert.Contains(t, out, "✅ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（今: PolicyStaging・Sandbox）")
+	})
+
+	for name, tc := range map[string]struct{ targets, now string }{
+		"別の親の下の同じ名前の OU": {
+			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-other","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}]}`,
+			"今: Sandbox・PolicyStaging（宣言の OU でない ORGANIZATIONAL_UNIT）",
+		},
+		"OU と同じ ID を名乗るアカウント": {
+			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-stg","Type":"ACCOUNT","Name":"PolicyStaging"}]}`,
+			"今: Sandbox・PolicyStaging（宣言の OU でない ACCOUNT）",
+		},
+		"同じ OU への重複": {
+			`{"Targets":[{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},{"TargetId":"ou-sbx","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}]}`,
+			"今: Sandbox・Sandbox",
+		},
+	} {
+		t.Run(name+"なら ❌", func(t *testing.T) {
+			t.Parallel()
+
+			out, _, err := check(t, tc.targets)
+			require.NoError(t, err)
+			assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（"+tc.now+"）")
+		})
+	}
 }

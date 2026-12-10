@@ -36,10 +36,11 @@
 //	                       無いことを確かめる（-usecase、-org-profile）
 //	guardduty-check        GuardDuty の有効化の policy を付けた後: 組織の管理アカウントの資格情報で、Root で GUARDDUTY_POLICY が
 //	                       有効で、policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの実効の policy が宣言の
-//	                       リージョンと保護プランのとおりで、範囲の外と管理アカウントに実効の policy が無いことを確かめる（-usecase）
-//	guardduty-member-check -env のメンバーアカウントの資格情報で、宣言のリージョンのそれぞれに detector がちょうど1つ ENABLED で在り、
-//	                       宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、GuardDuty の service-linked role が
-//	                       在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
+//	                       リージョンと保護プランのとおりで、範囲の外と管理アカウントに実効の policy が無いことを確かめる。アカウントは
+//	                       組織が共有するアカウントの ID の対応表で env へ解く（-usecase）
+//	guardduty-member-check -env のメンバーアカウント（対応表の -env の ID と比べる）の資格情報で、宣言のリージョンのそれぞれに
+//	                       detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、
+//	                       GuardDuty の service-linked role が在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
 //	ram-sharing-check      3.11 の確認
 //	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）

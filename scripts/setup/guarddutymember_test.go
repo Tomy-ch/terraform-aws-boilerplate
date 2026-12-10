@@ -59,16 +59,18 @@ func gdmDetector(status string, features, agents map[string]string) string {
 	return `{"Status":"` + status + `","ServiceRole":"x","Features":[` + strings.Join(parts, ",") + `]}`
 }
 
-// gdmWorld は、sandbox のアカウントの資格情報で、どのリージョンの detector も宣言どおりの世界。
+// gdmWorld は、sandbox のアカウント（対応表の sandbox の ID）の資格情報で、どのリージョンの detector も宣言どおりの世界。
 func gdmWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
 	return newFakeAWS(t, map[string]awsResult{
-		"sts get-caller-identity": ok(`{"Account":"333333333333","Arn":"arn:aws:sts::333333333333:assumed-role/ReadOnly/alice"}`),
-		imsAccountInfo:            ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
-		gdmListDetectors:          ok(`{"DetectorIds":["d-1"]}`),
-		gdmGetDetector:            ok(gdmDetector("ENABLED", nil, nil)),
-		gdmGetRole:                ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonGuardDuty"}}`),
+		"sts get-caller-identity":             ok(`{"Account":"333333333333","Arn":"arn:aws:sts::333333333333:assumed-role/ReadOnly/alice"}`),
+		"organizations describe-organization": ok(`{"Organization":{"Id":"o-1","MasterAccountId":"111111111111"}}`),
+		gdAccountIDs:                          gdIDs(gdIDsJSON),
+		imsAccountInfo:                        ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
+		gdmListDetectors:                      ok(`{"DetectorIds":["d-1"]}`),
+		gdmGetDetector:                        ok(gdmDetector("ENABLED", nil, nil)),
+		gdmGetRole:                            ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonGuardDuty"}}`),
 	})
 }
 
@@ -138,12 +140,16 @@ func Test_readGuardDutyDetector(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ call, resp string }{
-		"DetectorIds が無い":   {gdmListDetectors, `{}`},
-		"Status が無い":        {gdmGetDetector, `{"Features":[]}`},
-		"Features が無い":      {gdmGetDetector, `{"Status":"ENABLED"}`},
-		"保護プランの Status が無い": {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL"}]}`},
-		"同じ名前の保護プラン":        {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL","Status":"ENABLED"},{"Name":"CLOUD_TRAIL","Status":"ENABLED"}]}`},
-		"追加の設定の Status が無い": {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Name":"X"}]}]}`},
+		"DetectorIds が無い":    {gdmListDetectors, `{}`},
+		"DetectorIds が null": {gdmListDetectors, `{"DetectorIds":null}`},
+		"空の detector の ID":   {gdmListDetectors, `{"DetectorIds":[""]}`},
+		"空の ID が2つ目に在る":      {gdmListDetectors, `{"DetectorIds":["d-1",""]}`},
+		"同じ名前の追加の設定":         {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Name":"X","Status":"ENABLED"},{"Name":"X","Status":"DISABLED"}]}]}`},
+		"Status が無い":         {gdmGetDetector, `{"Features":[]}`},
+		"Features が無い":       {gdmGetDetector, `{"Status":"ENABLED"}`},
+		"保護プランの Status が無い":  {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL"}]}`},
+		"同じ名前の保護プラン":         {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"CLOUD_TRAIL","Status":"ENABLED"},{"Name":"CLOUD_TRAIL","Status":"ENABLED"}]}`},
+		"追加の設定の Status が無い":  {gdmGetDetector, `{"Status":"ENABLED","Features":[{"Name":"RUNTIME_MONITORING","Status":"ENABLED","AdditionalConfiguration":[{"Name":"X"}]}]}`},
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -261,17 +267,34 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		assert.Empty(t, f.joined())
 	})
 
-	t.Run("資格情報が ENV の ACTIVE のアカウントでなければ errPrecondition で、GuardDuty を読まない", func(t *testing.T) {
+	t.Run("資格情報のアカウントが対応表の ENV の ID でないか ACTIVE でなければ errPrecondition で、GuardDuty を読まない", func(t *testing.T) {
 		t.Parallel()
 
-		for _, info := range []string{`{"AccountName":"tabp-dev","AccountState":"ACTIVE"}`, `{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`} {
+		for name, edit := range map[string]func(f *fakeAWS){
+			"名前は合うが ID が違う": func(f *fakeAWS) {
+				f.responses["sts get-caller-identity"] = ok(`{"Account":"555555555555","Arn":"arn:aws:sts::555555555555:assumed-role/ReadOnly/alice"}`)
+			},
+			"対応表に ENV が無い": func(f *fakeAWS) { f.responses[gdAccountIDs] = gdIDs(`{"dev":"444444444444"}`) },
+			"ACTIVE でない": func(f *fakeAWS) {
+				f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`)
+			},
+		} {
 			f := gdmWorld(t)
-			f.responses[imsAccountInfo] = ok(info)
+			edit(f)
 			_, err := runGuardDutyMember(t, f, gdFiles())
-			require.ErrorIs(t, err, errPrecondition)
-			assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty")
-			assert.NotContains(t, f.ops(), "iam get-role")
+			require.ErrorIs(t, err, errPrecondition, name)
+			assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty", name)
+			assert.NotContains(t, f.ops(), "iam get-role", name)
 		}
+	})
+
+	t.Run("資格情報のアカウントの名前が違っても、ID が対応表の ENV なら読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"renamed","AccountState":"ACTIVE"}`)
+		_, err := runGuardDutyMember(t, f, gdFiles())
+		require.NoError(t, err)
 	})
 
 	t.Run("detector が2つなら、そのリージョンの行だけ errNG で、get-detector を呼ばない", func(t *testing.T) {
@@ -315,7 +338,8 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		f.responses[gdmGetDetector] = ok(gdmDetector("ENABLED", nil, map[string]string{"ECS_FARGATE_AGENT_MANAGEMENT": "DISABLED"}))
 		out, err := runGuardDutyMember(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "ECS_FARGATE_AGENT_MANAGEMENT が ENABLED（有効でない: ECS_FARGATE_AGENT_MANAGEMENT=DISABLED）")
+		assert.Contains(t, out, "ECS_FARGATE_AGENT_MANAGEMENT が ENABLED（有効でない: ECS_FARGATE_AGENT_MANAGEMENT=DISABLED。"+
+			"観測: EKS_ADDON_MANAGEMENT=ENABLED・ECS_FARGATE_AGENT_MANAGEMENT=DISABLED・EC2_AGENT_MANAGEMENT=ENABLED）")
 	})
 
 	t.Run("service-linked role が無ければ errNG", func(t *testing.T) {
@@ -346,9 +370,65 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		t.Parallel()
 
 		f := gdmWorld(t)
-		f.responses["sts get-caller-identity"] = ok(`{"Arn":"arn:aws-cn:sts::333333333333:assumed-role/ReadOnly/alice"}`)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"333333333333","Arn":"arn:aws-cn:sts::333333333333:assumed-role/ReadOnly/alice"}`)
+		f.responses["ssm get-parameter --name arn:aws-cn:ssm:"+testRegion+":111111111111:parameter/tabp/organization-baseline/account-ids"] = gdIDs(gdIDsJSON)
 		_, err := runGuardDutyMember(t, f, gdFiles())
 		require.ErrorIs(t, err, errDeclShape)
 		assert.NotContains(t, strings.Join(f.ops(), "\n"), "guardduty")
+	})
+}
+
+func Test_guardDutyDetector_observedAgents(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RUNTIME_MONITORING の追加の設定だけを、名前=状態で応答の順に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		det := guardDutyDetector{features: []guardDutyFeature{
+			{Name: "EKS_RUNTIME_MONITORING", Status: "ENABLED", AdditionalConfiguration: []guardDutyAgentConfig{{Name: "Z", Status: "ENABLED"}}},
+			{Name: "RUNTIME_MONITORING", Status: "ENABLED", AdditionalConfiguration: []guardDutyAgentConfig{{Name: "B", Status: "DISABLED"}, {Name: "A", Status: "ENABLED"}}},
+		}}
+		assert.Equal(t, []string{"B=DISABLED", "A=ENABLED"}, det.observedAgents())
+	})
+
+	t.Run("RUNTIME_MONITORING が無ければ空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, guardDutyDetector{}.observedAgents())
+	})
+}
+
+func Test_requireGuardDutyMember(t *testing.T) {
+	t.Parallel()
+
+	o := testOptions()
+	o.env = "sandbox"
+
+	t.Run("資格情報が対応表の ENV の ID で ACTIVE なら、partition を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := requireGuardDutyMember(o, testClient(gdmWorld(t)))
+		require.NoError(t, err)
+		assert.Equal(t, "aws", got)
+	})
+
+	t.Run("ID が違えば errPrecondition で、アカウントの情報を読まず、文に ID を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdAccountIDs] = gdIDs(`{"sandbox":"555555555555"}`)
+		_, err := requireGuardDutyMember(o, testClient(f))
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "対応表の tabp-sandbox の ID ではありません")
+		assert.NotContains(t, err.Error(), "333333333333")
+		assert.NotContains(t, f.ops(), imsAccountInfo)
+	})
+
+	t.Run("対応表が読めなければ、その失敗で止まる", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[gdAccountIDs] = gdIDs(`{"sandbox":"x"}`)
+		_, err := requireGuardDutyMember(o, testClient(f))
+		require.ErrorIs(t, err, errAWSResponse)
 	})
 }

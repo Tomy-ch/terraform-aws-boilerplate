@@ -68,42 +68,73 @@ func readGuardDutyDecl(o options) (guardDutyDecl, error) {
 	return guardDutyDecl{features: lists[0], agents: lists[1], targets: targets, shape: shape}, nil
 }
 
-// guardDutyEffective は、実効の GuardDuty の policy の enablement（演算子を除いた形）。リージョンの key から、保護プランの
-// key ごとの block へ。
-type guardDutyEffective map[string]map[string]json.RawMessage
+// guardDutyEffective は、実効の GuardDuty の policy（演算子を除いた形）。regions は enablement の、リージョンの key から
+// 保護プランの key ごとの block へ。extra は、宣言の policy が持たない、guardduty.enablement の外の key の違い。
+type guardDutyEffective struct {
+	regions map[string]map[string]json.RawMessage
+	extra   []string
+}
 
 // readGuardDutyEffective は、対象の実効の GuardDuty の policy。name は誤りの文言に出す対象の名前。無いと読む形は
-// readEffectivePolicy のとおり。guardduty.enablement を持たないか、リージョンの値が object でなければ errAWSResponse。
+// readEffectivePolicy のとおり。最上位の key がちょうど guardduty で、その key がちょうど enablement であることを求め、
+// ほかの key は違い（extra）として残す。guardduty・enablement が無いか object でないか、リージョンの値が object でなければ
+// errAWSResponse。
 func readGuardDutyEffective(c *client, target, name string) (guardDutyEffective, bool, error) {
 	content, found, err := readEffectivePolicy(c, guardDutyPolicyType, target, name)
 	if err != nil || !found {
-		return nil, false, err
+		return guardDutyEffective{}, false, err
 	}
 
-	var doc struct {
-		GuardDuty *struct {
-			Enablement map[string]map[string]json.RawMessage `json:"enablement"`
-		} `json:"guardduty"`
+	what := "organizations describe-effective-policy（" + name + "）: "
+
+	var top, gd map[string]json.RawMessage
+
+	var e guardDutyEffective
+
+	if err := json.Unmarshal([]byte(content), &top); err != nil || top["guardduty"] == nil ||
+		json.Unmarshal(top["guardduty"], &gd) != nil || gd == nil || gd["enablement"] == nil ||
+		json.Unmarshal(gd["enablement"], &e.regions) != nil || e.regions == nil {
+		return guardDutyEffective{}, false, xerrors.Wrap(errAWSResponse, what+"PolicyContent が guardduty.enablement を持つ JSON ではありません")
 	}
 
-	if err := json.Unmarshal([]byte(content), &doc); err != nil || doc.GuardDuty == nil || doc.GuardDuty.Enablement == nil {
-		return nil, false, xerrors.Wrap(errAWSResponse, "organizations describe-effective-policy（"+name+"）: PolicyContent が guardduty.enablement を持つ JSON ではありません")
+	if extra := extraKeys(top, "guardduty"); len(extra) > 0 {
+		e.extra = append(e.extra, "最上位に余分な key "+strings.Join(extra, "・"))
 	}
 
-	return doc.GuardDuty.Enablement, true, nil
+	if extra := extraKeys(gd, "enablement"); len(extra) > 0 {
+		e.extra = append(e.extra, "guardduty に余分な key "+strings.Join(extra, "・"))
+	}
+
+	return e, true, nil
 }
 
-// matches は、実効の policy のリージョンの key が regions とちょうど同じで（default も余分に数える）、どのリージョンの
+// extraKeys は、m の key のうち want でないものを整列して返す。
+func extraKeys(m map[string]json.RawMessage, want string) []string {
+	var extra []string
+
+	for k := range m {
+		if k != want {
+			extra = append(extra, k)
+		}
+	}
+
+	slices.Sort(extra)
+
+	return extra
+}
+
+// matches は、実効の policy が guardduty.enablement の外の key を持たず、リージョンの key が regions とちょうど同じで
+// （default も余分に数える）、どのリージョンの
 // block も宣言の保護プランと runtime_monitoring をちょうど持ち、どれも status が enabled で、runtime_monitoring の
 // additional_configuration が宣言の agent をちょうど持ち、どれも enabled か。一致しなければ違いを1行で返す。
 // block・status が object・文字列として読めなければ errAWSResponse。
 func (e guardDutyEffective) matches(d guardDutyDecl, regions []string) (bool, string, error) {
-	got := make([]string, 0, len(e))
-	for r := range e {
+	got := make([]string, 0, len(e.regions))
+	for r := range e.regions {
 		got = append(got, r)
 	}
 
-	var diffs []string
+	diffs := slices.Clone(e.extra)
 
 	if missing, extra := setDiff(regions, got); len(missing) > 0 || len(extra) > 0 {
 		slices.Sort(extra)
@@ -113,7 +144,7 @@ func (e guardDutyEffective) matches(d guardDutyDecl, regions []string) (bool, st
 	wantPlans := append(slices.Clone(d.features), guardDutyRuntime)
 
 	for _, region := range regions {
-		block, ok := e[region]
+		block, ok := e.regions[region]
 		if !ok {
 			continue
 		}
@@ -242,11 +273,78 @@ func guardDutyPlanDiff(where string, raw json.RawMessage, allowed []string) (map
 	return fields, diffs, nil
 }
 
+// readGuardDutyMembers は、組織の管理アカウントの資格情報で、組織の ACTIVE のアカウント（管理アカウントを除く）を読み、
+// 管理アカウントが組織へ共有するアカウントの ID の対応表（readAccountIDs）で、ID から env へ解く。名前は env を決めるのに
+// 使わない（別のアカウントが同じ名前を持ちうる）。宣言のメンバーの env に解けないアカウントは、印を付けた名前で出す。
+// 対応表で2つの env が同じアカウントに解けるか、組織の一覧に同じ ID が2回在るか、管理アカウントのほかに ACTIVE の
+// アカウントが無ければ errAWSResponse。
+func readGuardDutyMembers(c *client, partition, project string, org organization) (orgMembers, error) {
+	all, err := listAccounts(c)
+	if err != nil {
+		return orgMembers{}, quietAWS("organizations list-accounts", err)
+	}
+
+	ident, err := readOrgIdentity(c)
+	if err != nil {
+		return orgMembers{}, err
+	}
+
+	ids, err := readAccountIDs(c, partition, project, ident.management)
+	if err != nil {
+		return orgMembers{}, err
+	}
+
+	envOf := map[string]string{}
+
+	for env, id := range ids {
+		if env == managementEnv {
+			continue
+		}
+
+		if other, dup := envOf[id]; dup {
+			pair := []string{env, other}
+			slices.Sort(pair)
+
+			return orgMembers{}, xerrors.Wrap(errAWSResponse, "ssm get-parameter: アカウントの ID の対応表で、env "+strings.Join(pair, " と ")+" が同じアカウントに解けます")
+		}
+
+		envOf[id] = env
+	}
+
+	m := orgMembers{names: map[string]string{}, management: ident.management}
+	seen := map[string]bool{}
+
+	for _, a := range all {
+		if seen[a.ID] {
+			return orgMembers{}, xerrors.Wrap(errAWSResponse, "organizations list-accounts: 同じ ID のアカウントが2回在ります")
+		}
+
+		seen[a.ID] = true
+
+		if a.State != "ACTIVE" || a.ID == ident.management {
+			continue
+		}
+
+		m.accounts = append(m.accounts, a)
+		m.names[a.ID] = "宣言に無いアカウント " + a.Name
+
+		if env, ok := envOf[a.ID]; ok && slices.ContainsFunc(org.members, func(d memberAccount) bool { return d.env == env }) {
+			m.names[a.ID] = env
+		}
+	}
+
+	if len(m.accounts) == 0 {
+		return orgMembers{}, xerrors.Wrap(errAWSResponse, "organizations list-accounts: 管理アカウントのほかに ACTIVE のアカウントがありません")
+	}
+
+	return m, nil
+}
+
 // checkGuardDuty は、GuardDuty の有効化の policy を付けた後の受け入れの確認: 資格情報が組織の管理アカウントのもので
 // あることを確かめてから、Root で GUARDDUTY_POLICY が有効で、policy の付け先と、それが覆うアカウント（実際の範囲）が宣言と
 // 一致し、範囲のアカウントの実効の policy が宣言と一致すること。範囲に無いアカウントと管理アカウントには、実効の GuardDuty の
-// policy が無いことだけを求める。Organizations だけを読み、判定できない応答では止まる。メンバーの側の detector は
-// guardduty-member-check が見る。
+// policy が無いことだけを求める。アカウントは、組織が共有するアカウントの ID の対応表で ID から env へ解く。Organizations と
+// その対応表だけを読み、判定できない応答では止まる。メンバーの側の detector は guardduty-member-check が見る。
 func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 	d, err := readGuardDutyDecl(o)
 	if err != nil {
@@ -268,7 +366,7 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 		return xerrors.Wrap(errDeclShape, "partition "+partition+" に、委任管理者の指定を置くリージョンの集合がありません")
 	}
 
-	members, err := readOrgMembers(c, o.project, org)
+	members, err := readGuardDutyMembers(c, partition, o.project, org)
 	if err != nil {
 		return err
 	}
@@ -293,23 +391,9 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 
 	name := o.project + "-" + guardDutyPolicyKey
 
-	targets, err := policyTargets(c, guardDutyPolicyType, name)
+	targetIDs, err := checkPolicyTargets(c, r, org, guardDutyPolicyType, name, d.targets)
 	if err != nil {
 		return err
-	}
-
-	wantTargets := withStaging(d.targets)
-	r.check(sameSet(targets, wantTargets), fmt.Sprintf("%s の付け先が、宣言の %s（今: %s）", name, joinOrNone(wantTargets), joinOrNone(targets)))
-
-	var targetIDs []string
-
-	for _, t := range d.targets {
-		id, err := resolveOU(c, targetOUPath(t, org))
-		if err != nil {
-			return err
-		}
-
-		targetIDs = append(targetIDs, id)
 	}
 
 	got, err := scopeGot(c, members, targetIDs)
