@@ -228,6 +228,7 @@ decl := {
 		"account_iam_writes": ["iam:UpdateAccountPasswordPolicy"],
 		"sandbox_account_iam_writes": ["iam:CreateAccountAlias", "iam:DeleteAccountAlias"],
 		"apply_only_denies": ["DenyBoundaryRemoval"],
+		"env_only_apply_denies": {},
 	},
 	"env_only_policies": {
 		"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address],
@@ -344,6 +345,12 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/usecases/image-registry/prefix", "value": "ops-ecr-"}],
 		[{"op": "remove", "path": "/workload/apply_only_denies"}],
 		[{"op": "replace", "path": "/workload/apply_only_denies", "value": [1]}],
+		[{"op": "remove", "path": "/workload/env_only_apply_denies"}],
+		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": []}],
+		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": []}}],
+		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": [""]}}],
+		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"": ["DenyRegion"]}}],
+		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": ["DenyBoundaryRemoval"]}}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": "x"}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": [""]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": []}],
@@ -679,6 +686,52 @@ test_violation_apply_only_deny_missing if {
 	msgs := messages_for(world(valid_workload, valid_boundary, bootstrap_denies), decl)
 	fixture.has(sprintf("[PLAN-AWP-05] apply の role の %s に、宣言した apply の role だけの Deny DenyBoundaryRemoval がありません", [apply_address]), msgs)
 	fixture.has(sprintf("[PLAN-AWP-05] apply の role の %s が、iam:DeleteRolePermissionsBoundary を", [apply_address]), msgs)
+}
+
+# env を限った apply の role だけの Deny（env_only_apply_denies）。env security に限って宣言する。
+env_deny := {"Sid": "DenyRegion", "Effect": "Deny", "Action": "guardduty:ListDetectors", "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": ["ap-northeast-1"]}}}
+
+env_decl := json.patch(decl, [{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": ["DenyRegion"]}}])
+
+env_deny_missing := sprintf("[PLAN-AWP-05] apply の role の %s に、宣言した apply の role だけの Deny DenyRegion がありません", [apply_address])
+
+env_deny_present := sprintf("[PLAN-AWP-05] apply の role の %s に、env [\"security\"] に限った Deny DenyRegion が在ります", [apply_address])
+
+with_env_deny(rcs) := array.concat(without(rcs, apply_address), [apply_rc(array.concat(valid_apply, [env_deny]))])
+
+# security の instance では在ることを求め、boundary と比べる集合から除く（boundary に無くても AWP-05 の一致の違反にならない）。
+test_pass_env_apply_deny_in_its_env if {
+	msgs := messages_for(with_env_deny(valid_security_world), env_decl) with data.plan.lib.instance_env as "security"
+	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
+}
+
+test_violation_env_apply_deny_missing_in_its_env if {
+	msgs := messages_for(valid_security_world, env_decl) with data.plan.lib.instance_env as "security"
+	fixture.has(env_deny_missing, msgs)
+}
+
+# ほかの env の instance では、在れば落とし、無ければ求めない。
+test_violation_env_apply_deny_in_other_env if {
+	msgs := messages_for(with_env_deny(valid_image_world), env_decl) with data.plan.lib.instance_env as "dev"
+	fixture.has(env_deny_present, msgs)
+}
+
+test_pass_env_apply_deny_absent_in_other_env if {
+	msgs := messages_for(valid_image_world, env_decl) with data.plan.lib.instance_env as "dev"
+	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
+}
+
+# env を持たない正規の instance（reference の管理アカウントの形）では、どの env の分もほかの env の分として読む
+# （lib.env_excluded と同じ）。在ることを求めず、在れば落とす。
+test_violation_env_apply_deny_in_canonical if {
+	msgs := messages_for(with_env_deny(valid_world), env_decl)
+	fixture.has(env_deny_present, msgs)
+	not fixture.has(env_deny_missing, msgs)
+}
+
+test_pass_env_apply_deny_absent_in_canonical if {
+	msgs := messages_for(valid_world, env_decl)
+	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
 }
 
 test_violation_boundary_removal_deny_shape if {
