@@ -268,11 +268,7 @@ expected_key_reader(arn) := {
 key_reader_ok(s) if {
 	ps := lib.as_array(s.Principal.AWS)
 	count(ps) == 1
-	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):role/(.+)$`, ps[0], 1)
-	count(m) == 1
-	m[0][1] == bucket_parts[1]
-	m[0][2] in describe_key_accounts
-	m[0][3] == expected_reader_name
+	ps[0] == expected_reader_arn
 	normalized := object.union(object.remove(s, ["Sid", "Principal", "Action", "Condition"]), {
 		"Principal": {"AWS": ps},
 		"Action": one_action(s),
@@ -309,15 +305,66 @@ deny contains msg if {
 	some s in statements
 	reader_statement(s)
 	not reader_role(s) == expected_reader_arn
-	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %v の role が、Bucket の名前の project の <project>-security-sec-audit-reader で、DescribeKey を許す組織のアカウントの role ではありません", [address("bucket_policy"), s.Sid])
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %v の role が、期待の読み手の role ではありません", [address("bucket_policy"), s.Sid])
 }
 
-expected_reader_arn := r if {
-	some r in bucket_readers
-	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):role/(.+)$`, r, 1)
-	m[0][1] == bucket_parts[1]
-	m[0][2] in describe_key_accounts
-	m[0][3] == expected_reader_name
+# 期待の読み手のアカウントは、照らす policy と独立した値から取る（Codex の推奨。#925）。root ごとの固定の宣言
+# （audit_evidence_reader.fixed。reference の root）か、同じ root の plan が読んだ共有のアカウントの一覧の data source の値
+# （audit_evidence_reader.shared。env の root）。どちらも読めなければ、読み手の文を受けない。
+reader_decl := object.get(data.policy_plan, "audit_evidence_reader", null)
+
+reader_decl_ok if {
+	is_object(reader_decl)
+	object.keys(reader_decl) == {"fixed", "shared"}
+	is_object(reader_decl.fixed)
+	every _, v in reader_decl.fixed {
+		is_string(v)
+		regex.match(`^[0-9]{12}$`, v)
+	}
+	is_object(reader_decl.shared)
+	object.keys(reader_decl.shared) == {"address", "key"}
+	is_string(reader_decl.shared.address)
+	is_string(reader_decl.shared.key)
+}
+
+deny contains msg if {
+	reader_decl != null
+	not reader_decl_ok
+	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が、root の名前から 12 桁のアカウントの ID への fixed と、address と key を持つ shared だけを持つ object ではありません"
+}
+
+policy_root := lib.root_name(c.path) if {
+	some c in lib.changes
+	c.rc.address == address("bucket_policy")
+}
+
+expected_reader_account := v if {
+	reader_decl_ok
+	v := reader_decl.fixed[policy_root]
+}
+
+expected_reader_account := v if {
+	reader_decl_ok
+	not reader_decl.fixed[policy_root]
+	some f in input
+	lib.root_name(f.path) == policy_root
+	some r in object.get(object.get(object.get(object.get(f.contents, "prior_state", {}), "values", {}), "root_module", {}), "resources", [])
+	r.address == reader_decl.shared.address
+	is_string(object.get(object.get(r, "values", {}), "insecure_value", null))
+	json.is_valid(r.values.insecure_value)
+	v := json.unmarshal(r.values.insecure_value)[reader_decl.shared.key]
+	is_string(v)
+	regex.match(`^[0-9]{12}$`, v)
+}
+
+expected_reader_arn := sprintf("arn:%s:iam::%s:role/%s", [bucket_parts[1], expected_reader_account, expected_reader_name]) if {
+	expected_reader_account != bucket_account
+}
+
+deny contains msg if {
+	count(bucket_readers) + count(key_reader_statements) > 0
+	not expected_reader_arn
+	msg := sprintf("[PLAN-AUDIT-02] %s と %s が読み手を名指しますが、期待の読み手のアカウント（宣言 audit_evidence_reader の、その root の固定値か、共有のアカウントの一覧の値）を読めないか、保管庫のアカウントと同じです", [address("bucket_policy"), address("key_policy")])
 }
 
 deny contains msg if {

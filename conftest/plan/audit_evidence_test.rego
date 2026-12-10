@@ -187,8 +187,10 @@ valid := [
 
 replace(rcs, rc) := array.concat([x | some x in rcs; x.address != rc.address], [rc])
 
+reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}}
+
 msgs(rcs) := found if {
-	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl}
+	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
 }
 
 ids(rcs) := {substring(m, 0, 16) | some m in msgs(rcs)}
@@ -1424,14 +1426,14 @@ test_violation_reader_statement_outside_its_shape if {
 test_violation_reader_account_outside_organization if {
 	outsider := "arn:aws:iam::111111111111:role/tabp-security-sec-audit-reader"
 	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": outsider}}), object.union(reader_get, {"Principal": {"AWS": outsider}})], [outsider])
-	said(rcs, "DescribeKey を許す組織のアカウントの role ではありません")
+	said(rcs, "期待の読み手の role ではありません")
 	said(rcs, "の別のアカウントの role の文")
 }
 
 test_violation_reader_other_project if {
 	other := "arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"
 	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": other}}), object.union(reader_get, {"Principal": {"AWS": other}})], [other])
-	said(rcs, "DescribeKey を許す組織のアカウントの role ではありません")
+	said(rcs, "期待の読み手の role ではありません")
 	said(rcs, "の別のアカウントの role の文")
 }
 
@@ -1469,4 +1471,58 @@ test_pass_key_reader_with_other_sid if {
 # Sid を変えても、形の崩れた文は照合から外れない。
 test_violation_key_reader_with_other_sid_outside_shape if {
 	said(with_key_reader_statements([object.union(key_reader(reader), {"Sid": "Other", "Action": ["kms:Decrypt", "kms:Encrypt"]})]), "の別のアカウントの role の文")
+}
+
+# env の root は、同じ root の plan が読んだ共有のアカウントの一覧から期待の読み手のアカウントを取る（Codex の推奨。#925）。
+shared_plan(rcs, ids) := [{"path": "env/log-archive-workload.json", "contents": {
+	"plan_format_version": "1.2",
+	"resource_changes": rcs,
+	"prior_state": {"values": {"root_module": {"resources": [{"address": "data.aws_ssm_parameter.account_ids", "mode": "data", "values": {"insecure_value": ids}}]}}},
+}}]
+
+shared_msgs(input_value) := found if {
+	found := p.deny with input as input_value with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+}
+
+test_pass_reader_from_shared_account_ids if {
+	count(shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "222222222222", "log-archive": "123456789012"})))) == 0
+}
+
+test_violation_reader_without_expectation if {
+	every ids in [
+		json.marshal({"log-archive": "123456789012"}),
+		json.marshal({"security": "123456789012"}),
+		json.marshal({"security": "2222"}),
+		"{",
+	] {
+		some m in shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), ids))
+		contains(m, "期待の読み手のアカウント")
+	}
+	# data source が無い root
+	some m in p.deny with input as [{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}}] with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 区別のための対: 共有の一覧の security と違うアカウントの role は、3文を揃えても落ちる。
+test_violation_reader_differs_from_shared_account_ids if {
+	some m in shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "111111111111"})))
+	contains(m, "期待の読み手の role ではありません")
+}
+
+# 読み手が無い plan は、期待を読めなくても落ちない。
+test_pass_no_reader_without_expectation if {
+	count(p.deny) == 0 with input as [{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": valid}}] with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+}
+
+test_violation_malformed_reader_declaration if {
+	every d in [
+		{},
+		{"fixed": {"p": "2222"}, "shared": reader_decl.shared},
+		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids"}},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "x": 1},
+		"x",
+	] {
+		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+		contains(m, "宣言 audit_evidence_reader が")
+	}
 }

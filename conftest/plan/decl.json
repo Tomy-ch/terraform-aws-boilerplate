@@ -1410,6 +1410,10 @@
         }
       }
     },
+    "audit_evidence_reader": {
+      "fixed": {"audit-evidence": "222222222222"},
+      "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}
+    },
     "audit_evidence": {
       "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",
       "bucket_policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this",
