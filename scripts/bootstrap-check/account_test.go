@@ -136,7 +136,7 @@ func accountDeps(f *fakeAWS) deps {
 	}}
 }
 
-var accountOpts = accountOptions{project: testProject, region: testRegion}
+var accountOpts = accountOptions{project: testProject, region: testRegion, tfBase: "."}
 
 func runAccount(t *testing.T, f *fakeAWS) ([]string, error) {
 	t.Helper()
@@ -248,7 +248,16 @@ func Test_parseAccountArgs(t *testing.T) {
 		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r"})
 
 		require.NoError(t, err)
-		assert.Equal(t, accountOptions{project: "p", region: "r"}, o)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "."}, o, "-tf-base を省けば .")
+	})
+
+	t.Run("-tf-base を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r", "-tf-base", "x/y"})
+
+		require.NoError(t, err)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "x/y"}, o)
 	})
 
 	for name, args := range map[string][]string{
@@ -256,6 +265,7 @@ func Test_parseAccountArgs(t *testing.T) {
 		"project が無い": {"-region", "r"},
 		"region が無い":  {"-project", "p"},
 		"region が空":   {"-project", "p", "-region", ""},
+		"tf-base が空":  {"-project", "p", "-region", "r", "-tf-base", ""},
 		"余分な位置引数":     {"-project", "p", "-region", "r", "x"},
 		"知らないフラグ":     {"-project", "p", "-region", "r", "-x"},
 	} {

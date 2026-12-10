@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -74,18 +75,11 @@ func tree(main, providers string) map[string]string {
 func Test_treeCheck(t *testing.T) {
 	t.Parallel()
 
-	t.Run("見る source は、identity root から usecases/organization-baseline を指す", func(t *testing.T) {
-		t.Parallel()
-
-		// 固定値は同じ定数を使うので、定数の深さの誤りはほかのケースでは落ちない。
-		assert.Equal(t, "usecases/organization-baseline", path.Join(identityDir, orgBaselineSource))
-	})
-
 	t.Run("desc は段2-4 の前提を名指し、aws を起動せずに木の判定を返す", func(t *testing.T) {
 		t.Parallel()
 
 		glob, read := fakeTree(tree(cleanMain, memberProvider))
-		c := treeCheck(glob, read)
+		c := treeCheck(".", glob, read)
 
 		assert.Equal(t, "段2-4 の前提 env/admin/identity が立ち上げの中のメンバーアカウントを持たない", c.desc)
 
@@ -133,15 +127,49 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			want:  verdict{reason: "env/admin/identity/main.tf: bootstrapping に立ち上げの中のアカウントが 1 個在る。env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する"},
 		},
 		"organization-baseline の module が無ければ、検査の対象を失ったものとして NG": {
-			files: tree("module \"other\" {\n  source = \"../../usecases/state-backend\"\n}\n", cleanProviders),
-			want:  verdict{reason: "source が ../../../usecases/organization-baseline の module が1つではない（0 個）"},
+			files: tree("module \"other\" {\n  source = \"../../../usecases/state-backend\"\n}\n", cleanProviders),
+			want:  verdict{reason: "source が usecases/organization-baseline を指す module が1つではない（0 個）"},
+		},
+		"identity root から2段の source は organization-baseline を指さないので、数えずに NG": {
+			files: tree("module \"organization_baseline\" {\n  source = \"../../usecases/organization-baseline\"\n}\n", cleanProviders),
+			want:  verdict{reason: "source が usecases/organization-baseline を指す module が1つではない（0 個）"},
+		},
+		"別の書き方の source で同じ module を足しても数え、その bootstrapping を見る": {
+			files: map[string]string{
+				identityDir + "/main.tf":  cleanMain,
+				identityDir + "/extra.tf": "module \"ob2\" {\n  source        = \"../../../usecases/./organization-baseline\"\n  bootstrapping = [\"dev\"]\n}\n",
+			},
+			want: verdict{reason: "source が usecases/organization-baseline を指す module が1つではない（2 個）。env/admin/identity/extra.tf: bootstrapping に立ち上げの中のアカウントが 1 個在る"},
+		},
+		"provider が local を経由して module の出力を読んでも NG": {
+			files: tree(cleanMain, "locals {\n\troles = { dev = local.ids[\"dev\"] }\n\tids   = module.organization_baseline.account_ids\n}\n\nprovider \"aws\" {\n\talias = \"dev\"\n\n\tassume_role {\n\t\trole_arn = local.roles.dev\n\t}\n}\n"),
+			want:  verdict{reason: "env/admin/identity/providers.tf: provider aws.dev が module の出力（module.organization_baseline）を参照する"},
+		},
+		"local が互いを参照しても、たどり終えて判定する": {
+			files: tree(cleanMain, "locals {\n\ta = local.b\n\tb = local.a\n}\n\nprovider \"aws\" {\n\tregion = local.a\n}\n"),
+			want:  verdict{ok: true},
+		},
+		".tf.json が在れば、読まない形として NG": {
+			files: map[string]string{
+				identityDir + "/main.tf":           cleanMain,
+				identityDir + "/providers.tf.json": "{}",
+			},
+			want: verdict{reason: "この確認が読まない形のファイルが在る（env/admin/identity/providers.tf.json）"},
+		},
+		"override のファイルが在れば、読まない形として NG": {
+			files: map[string]string{
+				identityDir + "/main.tf":          cleanMain,
+				identityDir + "/main_override.tf": "module \"organization_baseline\" {\n\tbootstrapping = [\"dev\"]\n}\n",
+				identityDir + "/override.tf":      "",
+			},
+			want: verdict{reason: "この確認が読まない形のファイルが在る（env/admin/identity/main_override.tf・env/admin/identity/override.tf）"},
 		},
 		"organization-baseline の module が2つなら NG": {
 			files: map[string]string{
 				identityDir + "/main.tf":  cleanMain,
 				identityDir + "/extra.tf": "module \"organization_baseline_2\" {\n  source = \"../../../usecases/organization-baseline\"\n}\n",
 			},
-			want: verdict{reason: "source が ../../../usecases/organization-baseline の module が1つではない（2 個）"},
+			want: verdict{reason: "source が usecases/organization-baseline を指す module が1つではない（2 個）"},
 		},
 		".tf が1つも無ければ NG": {
 			files: map[string]string{},
@@ -158,7 +186,7 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			t.Parallel()
 
 			glob, read := fakeTree(tc.files)
-			got := bootstrapFreeTree(glob, read)
+			got := bootstrapFreeTree(".", glob, read)
 
 			assert.Equal(t, tc.want.ok, got.ok)
 
@@ -175,16 +203,49 @@ func Test_bootstrapFreeTree(t *testing.T) {
 	t.Run("列挙が失敗すれば NG に理由を添える", func(t *testing.T) {
 		t.Parallel()
 
-		got := bootstrapFreeTree(func(string) ([]string, error) { return nil, errors.New("boom") }, nil)
+		got := bootstrapFreeTree(".", func(string) ([]string, error) { return nil, errors.New("boom") }, nil)
 
 		assert.Equal(t, verdict{reason: "env/admin/identity の .tf を列挙できない: boom"}, got)
+	})
+
+	t.Run(".tf.json の列挙が失敗しても NG に理由を添える", func(t *testing.T) {
+		t.Parallel()
+
+		glob := func(p string) ([]string, error) {
+			if strings.HasSuffix(p, ".json") {
+				return nil, errors.New("boom")
+			}
+
+			return []string{identityDir + "/main.tf"}, nil
+		}
+
+		assert.Equal(t, verdict{reason: "env/admin/identity の .tf.json を列挙できない: boom"}, bootstrapFreeTree(".", glob, nil))
+	})
+
+	t.Run("-tf-base の下の木を読み、理由もその path で出す", func(t *testing.T) {
+		t.Parallel()
+
+		glob, read := fakeTree(map[string]string{
+			"base/" + identityDir + "/main.tf":      cleanMain,
+			"base/" + identityDir + "/providers.tf": memberProvider,
+			identityDir + "/main.tf":                cleanMain,
+		})
+
+		assert.Equal(t, verdict{reason: "base/env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する"}, bootstrapFreeTree("base", glob, read))
+		assert.Equal(t, verdict{ok: true}, bootstrapFreeTree(".", glob, read), "base でない木は ok なので、読んだのは base の木である")
 	})
 
 	t.Run("列挙したファイルが読めなければ NG に理由を添える", func(t *testing.T) {
 		t.Parallel()
 
-		glob := func(string) ([]string, error) { return []string{identityDir + "/main.tf"}, nil }
-		got := bootstrapFreeTree(glob, func(string) ([]byte, error) { return nil, errors.New("denied") })
+		glob := func(p string) ([]string, error) {
+			if strings.HasSuffix(p, ".json") {
+				return nil, nil
+			}
+
+			return []string{identityDir + "/main.tf"}, nil
+		}
+		got := bootstrapFreeTree(".", glob, func(string) ([]byte, error) { return nil, errors.New("denied") })
 
 		assert.Equal(t, verdict{reason: "env/admin/identity/main.tf を読めない: denied"}, got)
 	})
@@ -268,7 +329,49 @@ func Test_moduleRefs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tc.want, moduleRefs(parseBlock(t, tc.src).Body))
+			assert.Equal(t, tc.want, moduleRefs(parseBlock(t, tc.src).Body, nil))
+		})
+	}
+
+	t.Run("local をたどり、その先の module を数える。循環してもたどり終える", func(t *testing.T) {
+		t.Parallel()
+
+		f, diags := hclsyntax.ParseConfig([]byte("locals {\n\ta = local.b\n\tb = [local.a, module.m.x]\n\tc = local.missing\n}\n"), "x.tf", hcl.InitialPos)
+		require.False(t, diags.HasErrors(), diags.Error())
+
+		body, ok := f.Body.(*hclsyntax.Body)
+		require.True(t, ok)
+
+		locals := map[string]hclsyntax.Expression{}
+		for name, attr := range body.Blocks[0].Body.Attributes {
+			locals[name] = attr.Expr
+		}
+
+		assert.Equal(t, []string{"module.m"}, moduleRefs(parseBlock(t, "provider \"aws\" {\n\tregion = local.a\n}\n").Body, locals))
+		assert.Empty(t, moduleRefs(parseBlock(t, "provider \"aws\" {\n\tregion = local.c\n}\n").Body, locals), "定義の無い local は module に届かない")
+	})
+}
+
+func Test_isOrgBaseline(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		source string
+		want   bool
+	}{
+		"identity root から3段の相対は指す":       {"../../../usecases/organization-baseline", true},
+		"途中に ./ を挟んだ別の書き方も指す":            {"../../../usecases/./organization-baseline", true},
+		"2段の相対は usecases の外を指すので指さない":    {"../../usecases/organization-baseline", false},
+		"別のユースケースは指さない":                  {"../../../usecases/state-backend", false},
+		"相対でない source（registry の形）は指さない": {"usecases/organization-baseline", false},
+		"空は指さない": {"", false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, isOrgBaseline(tc.source))
 		})
 	}
 }

@@ -82,6 +82,7 @@ func (r awsResult) failed() bool {
 type accountOptions struct {
 	project string
 	region  string
+	tfBase  string
 }
 
 func parseAccountArgs(args []string) (accountOptions, error) {
@@ -92,12 +93,13 @@ func parseAccountArgs(args []string) (accountOptions, error) {
 
 	fs.StringVar(&o.project, "project", "", "")
 	fs.StringVar(&o.region, "region", "", "")
+	fs.StringVar(&o.tfBase, "tf-base", ".", "")
 
 	if err := fs.Parse(args); err != nil {
 		return accountOptions{}, xerrors.Wrap(errUsage, err.Error())
 	}
 
-	if fs.NArg() != 0 || o.project == "" || o.region == "" {
+	if fs.NArg() != 0 || o.project == "" || o.region == "" || o.tfBase == "" {
 		return accountOptions{}, errUsage
 	}
 
@@ -410,7 +412,7 @@ func checkAccount(o accountOptions, out io.Writer, d deps) error {
 		steps = append(steps, checkStep(c))
 	}
 
-	steps = append(steps, checkStep(treeCheck(d.glob, d.readFile)))
+	steps = append(steps, checkStep(treeCheck(o.tfBase, d.glob, d.readFile)))
 
 	return runChecks(q, out, steps)
 }
