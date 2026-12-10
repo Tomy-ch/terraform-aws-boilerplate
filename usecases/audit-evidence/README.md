@@ -40,7 +40,7 @@ Bucket の完全な名前が63文字を超えると plan で落ちる。`env = l
 
 | 出力 | 使う側 |
 | --- | --- |
-| `bucket_name` | 組織の trail の `s3_bucket_name`。Object Lock の既定の保持と Bucket Policy の後に決まる。同じ apply でこの出力を参照する書き手（受けの Bucket の複製のルール）は、そのどちらの前にも書き始めない。名前を組んで渡す別の root の書き手（security の組織の trail）は待たないので、[手順書](../../docs/setup/audit-evidence.md) の書き手の前の確認に従う |
+| `bucket_name` | 組織の trail の `s3_bucket_name`。保管の Bucket Policy の値から取るので、既定の保持と Bucket Policy の後に決まる。Bucket Policy が既定の保持の後に置かれることは `make resource-order-check` が見るが、出力が Bucket Policy の値を経ることは検査しない。usecase の中の受けの Bucket の複製のルールは、同じ内部の値を宛先に受ける。名前を組んで渡す別の root の書き手（security の組織の trail）はこの順序を待たないので、[手順書](../../docs/setup/audit-evidence.md) の書き手の前の確認に従う |
 | `bucket_arn` | 組織の trail の S3 data events の対象から、この Bucket を除く（記録のループを避ける）。名前から組むので plan で決まる |
 | `kms_key_arn` | 組織の trail の `kms_key_id`、Config の delivery channel の `s3_kms_key_arn`。Key Policy の後に決まる。trail は `kms_key_id` にこの鍵を必ず設定する。設定しないと、Bucket の既定の暗号化が S3 の暗号化コンテキストで鍵を使い、CloudTrail の文（trail の ARN の暗号化コンテキスト）に当たらず配信が落ちる |
 | `kms_alias_name` | 証跡の鍵の alias の名前（`alias/<project>-<env>-audit`）。入力だけから決まる。Config の配信元のアカウントの root が、log-archive のアカウントの alias の ARN を組むのに使う |
