@@ -218,3 +218,34 @@ test_violation_alarm_deny_wrong_shape if {
 		fixture.has(sns06, with_statements([tls_statement, object.union(alarm_deny, patch), allow("cloudwatch")]))
 	}
 }
+
+alarm(name, target) := {
+	"address": "module.y.aws_cloudwatch_metric_alarm.this",
+	"type": "aws_cloudwatch_metric_alarm",
+	"change": {"actions": ["create"], "after": {"alarm_name": name, "alarm_actions": [target], "ok_actions": [target], "insufficient_data_actions": [target]}, "after_unknown": {}},
+}
+
+sns07 := "[PLAN-SNS-07] p.json: module.y.aws_cloudwatch_metric_alarm.this の名前"
+
+test_pass_alarm_name_with_topic_prefix if {
+	count(messages([topic, policy(policy_address, good), alarm("tabp-sandbox-audit-delivery", arn)])) == 0
+}
+
+test_pass_alarm_to_other_topic if {
+	count(messages([topic, policy(policy_address, good), alarm("other-x", "arn:aws:sns:ap-northeast-1:123456789012:other")])) == 0
+}
+
+test_pass_alarm_to_topic_without_alarm_deny if {
+	count(messages([topic, policy(policy_address, [tls_statement, allow("events")]), alarm("other-x", arn)])) == 0
+}
+
+test_violation_alarm_name_outside_topic_prefix if {
+	msgs := messages([topic, policy(policy_address, good), alarm("itae1-sandbox-audit-delivery", arn)])
+	fixture.has(sprintf("%s itae1-sandbox-audit-delivery が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、alarm_actions の通知が拒まれます", [sns07, arn]), msgs)
+	count([m | some m in msgs; startswith(m, sns07)]) == 3
+}
+
+test_violation_alarm_name_prefix_is_not_substring if {
+	fixture.has(sns07, messages([topic, policy(policy_address, good), alarm("xtabp-sandbox", arn)]))
+	fixture.has(sns07, messages([topic, policy(policy_address, good), alarm("tabp", arn)]))
+}
