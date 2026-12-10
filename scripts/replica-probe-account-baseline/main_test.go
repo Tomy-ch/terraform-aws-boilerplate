@@ -38,7 +38,8 @@ func Test_steps(t *testing.T) {
 		return []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
 	}
 
-	for _, name := range []string{"recording", "delivery", "removed"} {
+	// removed は記録に依らない（Test_removed）。
+	for _, name := range []string{"recording", "delivery"} {
 		t.Run("枠を通して "+name+" を呼ぶと、記録が無ければ何も起動せず、結果に 2 を置く", func(t *testing.T) {
 			t.Parallel()
 
@@ -163,6 +164,37 @@ func Test_readTarget(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrRecord)
 		})
 	}
+}
+
+func Test_recorderRegions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の置き場を辞書順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := recorderRegions(testDecl(t), home)
+		require.NoError(t, err)
+		assert.Equal(t, []string{home, other}, got)
+	})
+
+	t.Run("run の region が us-east-1 なら、置き場は us-east-1 の1つ", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := recorderRegions(testDecl(t), other)
+		require.NoError(t, err)
+		assert.Equal(t, []string{other}, got)
+	})
+
+	t.Run("置き場が使うリージョンと違えば、読めない記録にする", func(t *testing.T) {
+		t.Parallel()
+
+		d := testDecl(t)
+		delete(d.Kinds, "config-recorder")
+		delete(d.Kinds, "config-delivery-channel")
+
+		_, err := recorderRegions(d, home)
+		require.ErrorIs(t, err, replica.ErrRecord)
+	})
 }
 
 func Test_usedRegions(t *testing.T) {

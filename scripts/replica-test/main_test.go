@@ -203,9 +203,15 @@ func Test_execute(t *testing.T) {
 		role []string
 		want string
 	}{
-		"形に当たらない値": {[]string{"-role-arn", "x"}, "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"},
-		"空の値":      {[]string{"-role-arn", ""}, "apply の -role-arn（空の値は渡せません。要らなければ flag ごと省きます）"},
-		"省略":       {nil, "apply の -role-arn（宣言の fixture_vars の値を、検証の role の ARN から組みます）"},
+		"形に当たらない値": {[]string{"-role-arn", "x"}, "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません"},
+		"検証の入口が割り当てない role": {
+			[]string{"-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-cleanup"}, "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません",
+		},
+		"ほかの usecase の検証の role": {
+			[]string{"-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"}, "-role-arn が、宣言の usecase の検証の role の ARN でない",
+		},
+		"空の値": {[]string{"-role-arn", ""}, "apply の -role-arn（空の値は渡せません。要らなければ flag ごと省きます）"},
+		"省略":  {nil, "apply の -role-arn（宣言の fixture_vars の値を、検証の role の ARN から組みます）"},
 	} {
 		t.Run("-role-arn の使い方の誤り（"+name+"）の文は、伏せずに書いて2", func(t *testing.T) {
 			t.Parallel()

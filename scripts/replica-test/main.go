@@ -287,8 +287,8 @@ func (o options) invalid() string {
 		return "-out は絶対パスにします"
 	case o.repo != "" && !filepath.IsAbs(o.repo):
 		return "-repo は絶対パスにします"
-	case o.roleARN != "" && !replica.IntegrationRolePattern.MatchString(o.roleARN):
-		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
+	case o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, ""):
+		return "-role-arn が path を持たない <project>-sandbox-ci-<検証の role> の ARN の形に当たりません"
 	case o.resident != "" && !residentPattern.MatchString(o.resident):
 		return "-resident が常駐の project の形に当たりません"
 	case o.expect != "" && o.expect != expectNotEmpty && o.expect != expectClean:
@@ -406,6 +406,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		fmt.Fprintln(out, "⚠️ 宣言がこの段を持たないので、何も起動しない")
 
 		return o, nil
+	}
+
+	if o.roleARN != "" && !replica.IntegrationRoleARN(o.roleARN, decl.Usecase) {
+		return o, xerrors.Wrap(errUsage, "-role-arn が、宣言の usecase の検証の role の ARN でない")
 	}
 
 	if roleMissing(decl, o) {

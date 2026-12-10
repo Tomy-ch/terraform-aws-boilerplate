@@ -225,7 +225,7 @@ func prepare(argv []string, d deps) (plan, error) {
 		return plan{}, xerrors.Wrap(errPrecond, "宣言の usecase が -usecase と違う")
 	}
 
-	if !replica.IntegrationRolePattern.MatchString(p.roleARN) {
+	if !replica.IntegrationRoleARN(p.roleARN, p.decl.Usecase) {
 		return plan{}, xerrors.Wrap(errPrecond, "-profile から組む role の ARN が、検証の role の形でない")
 	}
 

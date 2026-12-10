@@ -1274,3 +1274,51 @@ func TestArgs_invalid(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationRoleARN(t *testing.T) {
+	t.Parallel()
+
+	const (
+		integration = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
+		config      = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-config"
+	)
+
+	t.Run("usecase の検証の role の ARN を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, replica.IntegrationRoleARN(integration, "state-backend"))
+		assert.True(t, replica.IntegrationRoleARN("arn:aws-cn:iam::111111111111:role/tabp-sandbox-ci-integration", "image-registry"))
+		assert.True(t, replica.IntegrationRoleARN(config, "account-baseline"))
+	})
+
+	t.Run("ほかの usecase に割り当てた検証の role の ARN は受けない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, replica.IntegrationRoleARN(integration, "account-baseline"))
+		assert.False(t, replica.IntegrationRoleARN(config, "state-backend"))
+	})
+
+	t.Run("usecase が空なら、検証の入口が割り当てるどれかの role を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, replica.IntegrationRoleARN(integration, ""))
+		assert.True(t, replica.IntegrationRoleARN(config, ""))
+		assert.False(t, replica.IntegrationRoleARN("arn:aws:iam::111111111111:role/tabp-sandbox-ci-cleanup", ""))
+	})
+
+	for name, arn := range map[string]string{
+		"path を持つ":        "arn:aws:iam::111111111111:role/x/tabp-sandbox-ci-integration",
+		"アカウントが12桁でない":    "arn:aws:iam::1111:role/tabp-sandbox-ci-integration",
+		"sandbox の外の env": "arn:aws:iam::111111111111:role/tabp-dev-ci-integration",
+		"role の語が - で終わる": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration-",
+		"role の語が無い":      "arn:aws:iam::111111111111:role/tabp-sandbox-ci-",
+		"iam でない":         "arn:aws:sts::111111111111:role/tabp-sandbox-ci-integration",
+	} {
+		t.Run(name+"の ARN は受けない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, replica.IntegrationRoleARN(arn, ""))
+			assert.False(t, replica.IntegrationRoleARN(arn, "state-backend"))
+		})
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -22,15 +23,32 @@ import (
 var (
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	// IntegrationRolePattern は、検証の role（ADR-0602 決定13）の ARN の形。検証の driver と検証の入口が、fixture へ渡す前と
-	// 段を起動する前に、同じ形で確かめる。
-	IntegrationRolePattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
+	// integrationRolePattern は、検証の role の、path を持たない ARN（`<project>-sandbox-ci-<role>`）の形。
+	integrationRolePattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-([a-z]+(?:-[a-z]+)*)$`)
 
 	// ErrUsage は、引数が、段の入口の形に当たらないことを表します。
 	ErrUsage = xerrors.New("使い方: <道具> <段> -decl <宣言> -run <複製の project> -work <作業> [段ごとの flag]")
 	// ErrNoChecks は、段が確かめ（OK か Fail）を1つも出さずに終えたことを表します。
 	ErrNoChecks = xerrors.New("❌ 段が、確かめを1つも出さずに終えました")
 )
+
+// IntegrationRoleARN は、arn が、usecase の検証の role（ADR-0602 決定13。登録簿 lib/cientry の検証の入口が usecase に割り当てる
+// role で、account-baseline の Config は専用の role。deployment-identity/ADR-0201 決定25）の、path を持たない ARN の形かを返します。
+// 検証の driver と検証の入口が、fixture へ渡す前と段を起動する前に、同じ形で確かめる。usecase が空なら、検証の入口が割り当てる
+// どれかの role に当たるかを返す（宣言を読む前の形の確かめ）。
+func IntegrationRoleARN(arn, usecase string) bool {
+	test, ok := cientry.Lookup(cientry.Test)
+	m := integrationRolePattern.FindStringSubmatch(arn)
+
+	switch {
+	case !ok || m == nil:
+		return false
+	case usecase == "":
+		return slices.Contains(test.Roles(), m[1])
+	}
+
+	return m[1] == test.UsecaseRoleFor(usecase)
+}
 
 // stepFlags は、段が足せる flag（共通の -decl・-run・-work のほか）。Step.Flags はこの中だけを書ける。
 var stepFlags = []string{"region", "resident", "fixture"}

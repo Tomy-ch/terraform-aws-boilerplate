@@ -487,17 +487,24 @@ func Test_prepare(t *testing.T) {
 		assert.Empty(t, h.calls)
 	})
 
-	t.Run("profile から組む role の ARN が検証の role の形でなければ、errPrecond で、何も起動しない", func(t *testing.T) {
-		t.Parallel()
+	// account-baseline の Config は専用の role（integration-config）で、ほかの usecase はその role を取らない。
+	for name, profile := range map[string]string{
+		"掃除の role": "tabp-sandbox-ci-cleanup",
+		"ほかの usecase に割り当てた検証の role": "tabp-sandbox-ci-integration-config",
+	} {
+		t.Run("profile から組む role の ARN が、宣言の usecase の検証の role でなく"+name+"なら、errPrecond で、何も起動しない", func(t *testing.T) {
+			t.Parallel()
 
-		h := newHarness(versionsDecl, versionsSteps)
-		args := slices.Clone(validArgs)
-		args[slices.Index(args, "-profile")+1] = "tabp-sandbox-ci-cleanup"
+			h := newHarness(versionsDecl, versionsSteps)
+			args := slices.Clone(validArgs)
+			args[slices.Index(args, "-profile")+1] = profile
 
-		_, err := prepare(args, h.deps())
-		require.ErrorIs(t, err, errPrecond)
-		assert.Empty(t, h.calls)
-	})
+			_, err := prepare(args, h.deps())
+			require.ErrorIs(t, err, errPrecond)
+			assert.Contains(t, err.Error(), "-profile から組む role の ARN が、検証の role の形でない")
+			assert.Empty(t, h.calls)
+		})
+	}
 
 	for name, setup := range map[string]func(h *harness){
 		"段の登録を出す目的が 2 で終わる":    func(h *harness) { h.stepCode["steps"] = 2 },

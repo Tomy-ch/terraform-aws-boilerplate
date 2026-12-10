@@ -54,13 +54,32 @@ func Test_removed(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
-	t.Run("記録が無ければ、何も起動せず前提が無いことを返す", func(t *testing.T) {
+	t.Run("apply の記録が無くても、宣言の置き場と -region から region を決めて読む", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{
+			retentionCall(home): {Out: noRetention}, retentionCall(other): {Out: noRetention}, slrCall: cliError("NoSuchEntity", "GetRole"),
+		})
+		s, _ := newStage(t, h)
+
+		require.NoError(t, removed((&fakeClock{}).clock())(s))
+		require.NoError(t, s.Report.Result())
+		assert.Equal(t, []string{retentionCall(home), retentionCall(other), slrCall}, h.aws.Calls)
+	})
+
+	t.Run("宣言の置き場が使うリージョンと違えば、何も起動せず読めない記録を返す", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
 		s, _ := newStage(t, h)
 
-		require.ErrorIs(t, removed((&fakeClock{}).clock())(s), replica.ErrPrecondition)
+		for _, kind := range []string{"config-recorder", "config-delivery-channel"} {
+			kd := s.Decl.Kinds[kind]
+			kd.Names = kd.Names[:1]
+			s.Decl.Kinds[kind] = kd
+		}
+
+		require.ErrorIs(t, removed((&fakeClock{}).clock())(s), replica.ErrRecord)
 		assert.Empty(t, h.aws.Calls)
 	})
 
@@ -106,6 +125,10 @@ func Test_checkNoRetention(t *testing.T) {
 		"RetentionConfigurations が無い":    `{}`,
 		"RetentionConfigurations が null": `{"RetentionConfigurations":null}`,
 		"続きの頁が在る":                        `{"RetentionConfigurations":[],"NextToken":"t"}`,
+		"頁の欄が null":                      `{"RetentionConfigurations":[],"NextToken":null}`,
+		"頁の欄が文字列でない":                     `{"RetentionConfigurations":[],"NextToken":1}`,
+		"同じ key の重なりで頁の欄を空にする":           `{"RetentionConfigurations":[],"NextToken":"t","NextToken":""}`,
+		"同じ key の重なりで一覧を空にする":            `{"RetentionConfigurations":[{"Name":"default"}],"RetentionConfigurations":[]}`,
 	} {
 		t.Run("応答が"+name+"なら、読めない応答にする", func(t *testing.T) {
 			t.Parallel()

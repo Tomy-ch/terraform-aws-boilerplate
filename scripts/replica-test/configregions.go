@@ -21,11 +21,14 @@ var configKinds = []string{"config-recorder", "config-delivery-channel"}
 // 照らす式の字面（空白を除いたもの）。fixture と root は、どちらも「provider の region と、リテラルの region」の集合を
 // internal/config-recorder に渡す。
 const (
-	fixtureRegionsRef = "local.regions"
-	fixtureHomeRef    = "local.region"
-	providerRegionRef = "data.aws_region.current.region"
-	rootRegionsRef    = "module.default_regions.used_by_partition[data.aws_partition.current.partition]"
-	defaultHomeRef    = "var.home_region"
+	fixtureRecorderSrc = "../../../internal/config-recorder"
+	rootRecorderSrc    = "./internal/config-recorder"
+	rootRegionsSrc     = "../../modules/default-regions"
+	fixtureRegionsRef  = "local.regions"
+	fixtureHomeRef     = "local.region"
+	providerRegionRef  = "data.aws_region.current.region"
+	rootRegionsRef     = "module.default_regions.used_by_partition[data.aws_partition.current.partition]"
+	defaultHomeRef     = "var.home_region"
 )
 
 // tfFile は、解釈した .tf の1つ。式の字面を取るのに元の bytes を持つ。
@@ -106,6 +109,10 @@ func (j *job) fixtureConfigRegions() ([]string, bool) {
 		return nil, false
 	}
 
+	if !moduleSource(files, "config_recorder", fixtureRecorderSrc) {
+		return nil, false
+	}
+
 	if f, a := attribute(files, "locals", "", "region"); a == nil || exprText(f, a.Expr) != providerRegionRef {
 		return nil, false
 	}
@@ -135,6 +142,10 @@ func (j *job) rootConfigRegions() ([]string, bool) {
 		return nil, false
 	}
 
+	if !moduleSource(root, "config_recorder", rootRecorderSrc) || !moduleSource(root, "default_regions", rootRegionsSrc) {
+		return nil, false
+	}
+
 	module, ok := j.tfFiles(filepath.Join("modules", "default-regions"))
 	if !ok {
 		return nil, false
@@ -150,17 +161,42 @@ func (j *job) rootConfigRegions() ([]string, bool) {
 		return nil, false
 	}
 
+	// object の同じ key は、Terraform では評価の誤りになる。読み飛ばさず、aws の値がちょうど1つのときだけ読む。
+	var aws []hclsyntax.Expression
+
 	for _, item := range obj.Items {
 		if exprText(f, item.KeyExpr) == "aws" {
-			return regionLiterals(f, item.ValueExpr, defaultHomeRef)
+			aws = append(aws, item.ValueExpr)
 		}
 	}
 
-	return nil, false
+	if len(aws) != 1 {
+		return nil, false
+	}
+
+	return regionLiterals(f, aws[0], defaultHomeRef)
 }
 
-// tfFiles は、リポジトリの dir の、Terraform が読む .tf を解釈して返します。directory か file を読めないか、解釈できない .tf が
-// 在れば false。
+// moduleSource は、files の module の block name の source が、文字列のリテラル want かを返します（同じ名前の output を持つ
+// ほかの module へ付け替えた呼び出しを、同じ集合と読まない）。
+func moduleSource(files []tfFile, name, want string) bool {
+	_, a := attribute(files, "module", name, "source")
+	if a == nil {
+		return false
+	}
+
+	tmpl, ok := a.Expr.(*hclsyntax.TemplateExpr)
+	if !ok || !tmpl.IsStringLiteral() {
+		return false
+	}
+
+	v, diags := tmpl.Value(nil)
+
+	return !diags.HasErrors() && v.AsString() == want
+}
+
+// tfFiles は、リポジトリの dir の、Terraform が読む .tf を解釈して返します。directory か file を読めないか、解釈できない .tf か、
+// 名前が .tf.json で終わる file（Terraform は読むが、ここは解釈しない）が在れば false。
 func (j *job) tfFiles(dir string) ([]tfFile, bool) {
 	entries, err := j.d.readDir(filepath.Join(j.o.repo, dir))
 	if err != nil {
@@ -170,6 +206,10 @@ func (j *job) tfFiles(dir string) ([]tfFile, bool) {
 	var files []tfFile
 
 	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".tf.json") {
+			return nil, false
+		}
+
 		if e.IsDir() || !loadedByTerraform(e.Name()) {
 			continue
 		}

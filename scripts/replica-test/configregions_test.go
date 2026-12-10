@@ -156,6 +156,12 @@ func Test_job_checkConfigRegions(t *testing.T) {
 		"root の default_regions の home_region が provider の region でない": {
 			configRootMain, "home_region = data.aws_region.current.region", `home_region = "ap-northeast-1"`, unreadableRoot,
 		},
+		"fixture の module の source がほかの module":       {configFixtureMain, `"../../../internal/config-recorder"`, `"../../../internal/other"`, unreadableFixture},
+		"root の config_recorder の source がほかの module": {configRootMain, `"./internal/config-recorder"`, `"./internal/other"`, unreadableRoot},
+		"root の default_regions の source がほかの module": {configRootMain, `"../../modules/default-regions"`, `"../../modules/other"`, unreadableRoot},
+		"used_by_partition が aws を2つ持つ": {
+			defaultRegionsOut, "aws = toset([var.home_region, \"us-east-1\"])", "aws = toset([var.home_region, \"us-east-1\"])\n\t\taws = toset([var.home_region])", unreadableRoot,
+		},
 		"used_by_partition が aws を持たない":        {defaultRegionsOut, "aws = ", "aws-cn = ", unreadableRoot},
 		"used_by_partition が object でない":       {defaultRegionsOut, "value = {\n\t\taws = toset([var.home_region, \"us-east-1\"])\n\t}", "value = var.x", unreadableRoot},
 		"used_by_partition の aws が home を持たない": {defaultRegionsOut, "[var.home_region, ", "[", unreadableRoot},
@@ -186,6 +192,25 @@ func Test_job_checkConfigRegions(t *testing.T) {
 
 			want := unreadableRoot
 			if path == configFixtureMain {
+				want = unreadableFixture
+			}
+
+			assert.Equal(t, want, checkRegions(h, configDecl(t)))
+		})
+	}
+
+	for name, path := range map[string]string{
+		"fixture":         filepath.Join(filepath.Dir(configFixtureMain), "extra.tf.json"),
+		"default-regions": filepath.Join(filepath.Dir(defaultRegionsOut), "override.tf.json"),
+	} {
+		t.Run(name+" の directory が .tf.json を持てば NG", func(t *testing.T) {
+			t.Parallel()
+
+			h := configRepo(t)
+			h.fs.Files[path] = []byte("{}")
+
+			want := unreadableRoot
+			if name == "fixture" {
 				want = unreadableFixture
 			}
 
@@ -393,5 +418,32 @@ func Test_exprText(t *testing.T) {
 		f, a := attribute(files, "locals", "", "x")
 		require.NotNil(t, a)
 		assert.Equal(t, "module.a.b[data.c.d.e]", exprText(f, a.Expr))
+	})
+}
+
+func Test_moduleSource(t *testing.T) {
+	t.Parallel()
+
+	files := parsedTF(t, configRootTF)
+
+	t.Run("source が文字列のリテラルで want と同じなら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, moduleSource(files, "config_recorder", "./internal/config-recorder"))
+		assert.True(t, moduleSource(files, "default_regions", "../../modules/default-regions"))
+	})
+
+	t.Run("source が違うか、module が無ければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, moduleSource(files, "config_recorder", "../../../internal/config-recorder"))
+		assert.False(t, moduleSource(files, "other", "./internal/config-recorder"))
+	})
+
+	t.Run("source が文字列のリテラルでなければ false", func(t *testing.T) {
+		t.Parallel()
+
+		f := parsedTF(t, "module \"config_recorder\" {\n\tsource = \"./internal/${local.x}\"\n}\n")
+		assert.False(t, moduleSource(f, "config_recorder", "./internal/config-recorder"))
 	})
 }

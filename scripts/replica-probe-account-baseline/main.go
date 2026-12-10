@@ -62,15 +62,25 @@ func readTarget(rec replica.Record, d replica.Declaration) (target, error) {
 		return target{}, xerrors.Wrap(replica.ErrRecord, "配信先の Bucket の名前")
 	}
 
-	// recorder を置く集合は、使うリージョン（home と us-east-1。repository-wide/ADR-0209 決定8）と辞書順でちょうど一致する。
-	regions := slices.Sorted(slices.Values(d.Places(rec.Region)))
-	if !slices.Equal(regions, usedRegions(rec.Region)) {
-		return target{}, xerrors.Wrap(replica.ErrRecord, "recorder を置いた region の集合")
+	regions, err := recorderRegions(d, rec.Region)
+	if err != nil {
+		return target{}, err
 	}
 
 	return target{
 		partition: a[1], account: a[4], home: rec.Region, name: rec.Project + "-sandbox", bucket: bucket, keyARN: keyARN, regions: regions,
 	}, nil
+}
+
+// recorderRegions は、run の region が home の run で、宣言 d の置き場（recorder を置いた region）を辞書順で返します。置き場が
+// 使うリージョン（home と us-east-1。repository-wide/ADR-0209 決定8）とちょうど一致しなければ、読めない記録（ErrRecord）にする。
+func recorderRegions(d replica.Declaration, home string) ([]string, error) {
+	regions := slices.Sorted(slices.Values(d.Places(home)))
+	if !slices.Equal(regions, usedRegions(home)) {
+		return nil, xerrors.Wrap(replica.ErrRecord, "recorder を置いた region の集合")
+	}
+
+	return regions, nil
 }
 
 // usedRegions は、home と us-east-1 の、重複の無い辞書順の並びを返します。
