@@ -40,7 +40,7 @@ func showInspectorStatus(o options, c *client, w io.Writer, org organization) er
 
 	if status == "ENABLED" {
 		for _, a := range world.accounts {
-			_, found, err := readInspectorEffective(o.orgAWS, a.ID)
+			_, found, err := readInspectorEffective(o.orgAWS, a.ID, world.names[a.ID])
 			if err != nil {
 				return err
 			}
