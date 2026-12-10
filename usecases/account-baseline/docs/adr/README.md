@@ -18,6 +18,7 @@
 | [0102](0102-config-recorder-except-sandbox.md) | AWS Config を sandbox の外の全アカウントの使うリージョンで記録し、log-archive へ配信する | Accepted |
 | [0103](0103-service-linked-roles-by-arn-reference.md) | このユースケースは、AWS Config の記録に要る service-linked role だけを持つ | Accepted |
 | [0104](0104-account-alias-in-sandbox.md) | sandbox にだけ、アカウントの ID を含む account alias を置く | Accepted |
+| [0105](0105-registry-scanning-in-member-used-regions.md) | ECR の registry のスキャンの設定を、管理アカウントの外の使うリージョンに、ENHANCED・継続スキャン・全 repository で置く | Accepted |
 
 ### 02 組織の拒否
 
