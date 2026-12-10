@@ -983,8 +983,7 @@
         "data-perimeter-org-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-org-principals\"]",
         "data-perimeter-prod-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-principals\"]",
         "ec2-defaults": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"ec2-defaults\"]",
-        "inspector-scans": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"inspector-scans\"]",
-        "deny-unused-regions": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-unused-regions\"]"
+        "inspector-scans": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"inspector-scans\"]"
       },
       "attachments": {
         "deny-leave-and-close": [
@@ -1008,9 +1007,6 @@
           "PolicyStaging"
         ],
         "deny-detection-stop": [
-          "PolicyStaging"
-        ],
-        "deny-unused-regions": [
           "PolicyStaging"
         ],
         "deny-root-user": [
@@ -1059,6 +1055,8 @@
           "PolicyStaging"
         ],
         "inspector-scans": [
+          "Security",
+          "Workloads",
           "Sandbox",
           "PolicyStaging"
         ]

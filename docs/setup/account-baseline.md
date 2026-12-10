@@ -61,6 +61,8 @@
 
 初めて VPC Block Public Access を設定するアカウントとリージョンでは、AWS 側の設定は進むのに、provider の待ちが作成を失敗にして taint することがある。apply の診断の行は `kind=bpa-default-state` で、その後の `回復:` の行が、この節の入口と region を名指す。原因と回復の要否の判断は [`usecases/account-baseline/README.md`](../../usecases/account-baseline/README.md) の故障モードの表が持つ。 <!-- v1.0.0 で削除: #141 -->
 
+メンバーのアカウントでは、使うリージョンの外への要求を SCP（`deny-enable-region`）が拒む。break-glass の role はその例外なので（organization-baseline/ADR-0101 決定9 の但し書き）、使うリージョンの外のリージョンもこの入口で取り込み直せる。 <!-- v1.0.0 で削除: #141 -->
+
 1. CI の apply を走らせ直さない。taint された resource の replace は、削除の側で provider の既定のリージョンの設定を外す。replace は `PLAN-STATE-*` が止める <!-- v1.0.0 で削除: #141 -->
 2. その env の CI の apply が走っていないことを確かめ、デプロイブランチか線に含まれる commit を checkout してから、`回復:` の行が名指す入口を、そのアカウントの break-glass の role の profile（[`organization-baseline.md`](organization-baseline.md) の 3.14）で実行する <!-- v1.0.0 で削除: #141 -->
 
