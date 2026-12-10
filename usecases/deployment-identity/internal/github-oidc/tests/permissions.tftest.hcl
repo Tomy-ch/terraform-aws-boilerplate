@@ -3983,6 +3983,15 @@ run "security_tooling_in_security" {
     error_message = "plan と apply の role の inline policy に、GuardDuty の書き出し先の Action を使うリージョンの外で拒む Deny が1つずつありません。"
   }
 
+  # security の2つの boundary の Deny は、apply の role の Deny から宣言の apply_only_denies を除いたものと同じ文である（決定5・15、PLAN-AWP-05）。
+  assert {
+    condition = alltrue([for k, b in aws_iam_policy.boundary : toset([for st in jsondecode(b.policy).Statement : jsonencode(st) if st.Effect == "Deny"]) == toset([
+      for st in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : jsonencode(st)
+      if st.Effect == "Deny" && !contains(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.workload.apply_only_denies, st.Sid)
+    ])]) && length(aws_iam_policy.boundary) == 2
+    error_message = "security の boundary の Deny が、apply の role の Deny（conftest/plan/decl.json の apply_only_denies を除く）と同じ文になっていません。"
+  }
+
   # aggregator と、Config が引き受ける role を指す文は、security-tooling の2つの policy のほかに置かない。ほかの policy の
   # PassRole に当たる Allow は、渡し先を StringEquals で限り、Config へ渡すのは service-linked role の1つだけである
   # （account-baseline の recorder）。
