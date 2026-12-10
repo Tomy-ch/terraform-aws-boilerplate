@@ -103,7 +103,8 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-16] 組織の trail の %s が plan で決まりません。調査用の role が読む保管庫を照らせません", [attr])
 }
 
-expected_role_name := concat("", [trim_suffix(trail_string("name"), "-organization"), "-security-sec-audit-reader"]) if endswith(trail_string("name"), "-organization")
+# project は英小文字と数字の 1-35 文字（security-tooling の入力 project の形）。
+expected_role_name := concat("", [trim_suffix(trail_string("name"), "-organization"), "-security-sec-audit-reader"]) if regex.match(`^[a-z0-9]{1,35}-organization$`, trail_string("name"))
 
 deny contains msg if {
 	well_formed

@@ -107,7 +107,9 @@ test_violation_identity_source_region_mismatch if {
 # 形を保ったまま、名前・Bucket・鍵・permission set だけを取り違えたものを落とす。
 test_violation_expectations_from_outside if {
 	only("[PLAN-SECTOOL-16] module.security_tooling.module.audit_reader[0].aws_iam_role.this の name tabp-security-sec-audit-reader が、組織の trail の名前から組んだ t4bp-security-sec-audit-reader", msgs(replace(valid, 4, with_after(trail, "name", "t4bp-organization"))))
-	only("[PLAN-SECTOOL-16] 組織の trail の名前 tabp-org が", msgs(replace(valid, 4, with_after(trail, "name", "tabp-org"))))
+	every v in ["tabp-org", "TABP-organization", "-organization", "tabp_x-organization"] {
+		fixture.has(sprintf("[PLAN-SECTOOL-16] 組織の trail の名前 %s が", [v]), msgs(replace(valid, 4, with_after(trail, "name", v))))
+	}
 	every v in ["tabp-log-archive-audit-*", "Tabp"] {
 		bad := sprintf("arn:aws:s3:::%s", [v])
 		rcs := [role, role_policy_with([object.union(list_statement, {"Resource": bad}), object.union(get_statement, {"Resource": sprintf("%s/AWSLogs/*", [bad])}), object.union(decrypt_statement, {"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": sprintf("%s/AWSLogs/*", [bad])}}})]), policies_exclusive, attachments_exclusive, with_after(trail, "s3_bucket_name", v)]
@@ -244,6 +246,7 @@ test_violation_grant_target_unknown if {
 		patch(rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": [], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/roles", "value": true}]),
 		patch(rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": ["known", "other"], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/roles", "value": [false, true]}]),
 		rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": ["known", null], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}),
+		patch(rc("module.x.aws_iam_policy_attachment.other", "aws_iam_policy_attachment", {"roles": null, "users": ["u"], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"}), [{"op": "add", "path": "/change/after_unknown/roles", "value": true}]),
 	] {
 		only("[PLAN-SECTOOL-16]", msgs(array.concat(valid, [x])))
 	}
