@@ -2109,7 +2109,7 @@ func retryWorld(t *testing.T) *fakeAWS {
 	f := newFakeAWS(t, map[string]awsResult{
 		callerIdentity: callerOf(auditLA),
 		getReplication: replicationOf(t, goodRule),
-		getBatchRole:   ok(`{"Role":{"RoleName":"` + auditBatch + `"}}`),
+		getBatchRole:   ok(`{"Role":{"RoleName":"` + auditBatch + `","Arn":"` + auditBatchARN + `"}}`),
 		createJob:      ok(`{"JobId":"job-1"}`),
 	})
 	f.onWrite(createJob, map[string]awsResult{describeJob: ok(`{"Job":{"JobId":"job-1","Status":"New"}}`)})
@@ -2130,7 +2130,7 @@ func gdRetryWorld(t *testing.T) *fakeAWS {
 	f := newFakeAWS(t, map[string]awsResult{
 		callerIdentity:          callerOf(auditLA),
 		gdRetry(getReplication): replicationOf(t, [3]string{"guardduty-to-vault", "Enabled", "arn:aws:s3:::" + auditBucket}),
-		gdRetry(getBatchRole):   ok(`{"Role":{"RoleName":"` + gdRetry(auditBatch) + `"}}`),
+		gdRetry(getBatchRole):   ok(`{"Role":{"RoleName":"` + gdRetry(auditBatch) + `","Arn":"` + gdRetry(auditBatchARN) + `"}}`),
 		create:                  ok(`{"JobId":"job-1"}`),
 	})
 	f.onWrite(create, map[string]awsResult{describeJob: ok(`{"Job":{"JobId":"job-1","Status":"New"}}`)})
@@ -2268,6 +2268,26 @@ func Test_retryReplication(t *testing.T) {
 		_, err := run(t, f, "tabp\n")
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Equal(t, []string{callerIdentity}, f.joined())
+	})
+
+	t.Run("作った job の状態を読めなければ ID を添えて errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := retryWorld(t)
+		f.onWrite(createJob, map[string]awsResult{describeJob: ok(`{"Job":{"JobId":"job-1"}}`)})
+		_, err := run(t, f, "tabp\n")
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Contains(t, err.Error(), "job-1")
+	})
+
+	t.Run("Batch Replication の role の Arn を読めなければ書かずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := retryWorld(t)
+		f.responses[getBatchRole] = ok(`{}`)
+		_, err := run(t, f, "tabp\n")
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Empty(t, f.writes())
 	})
 
 	t.Run("作った job が読み直しで見えなければ ID を添えて errAWSResponse", func(t *testing.T) {
@@ -2499,6 +2519,21 @@ func Test_checkReplicationRetry(t *testing.T) {
 			return jobsOf(t, j)
 		},
 		"Jobs が object": func(*testing.T) awsResult { return ok(`{"Jobs":{}}`) },
+		"ProgressSummary が空": func(t *testing.T) awsResult {
+			j := retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)
+			j["ProgressSummary"] = map[string]int{}
+
+			return jobsOf(t, j)
+		},
+		"ProgressSummary に失敗の件数が無い": func(t *testing.T) awsResult {
+			j := retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)
+			j["ProgressSummary"] = map[string]int{"TotalNumberOfTasks": 1, "NumberOfTasksSucceeded": 1}
+
+			return jobsOf(t, j)
+		},
+		"JobId が空": func(t *testing.T) awsResult {
+			return jobsOf(t, retryJob("", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0))
+		},
 	}
 
 	for name, r := range shapes {

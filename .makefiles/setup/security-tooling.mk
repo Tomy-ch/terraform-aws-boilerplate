@@ -26,7 +26,7 @@ setup-security-tooling-sample-findings:
 setup-security-tooling-dlq-read:
 	$(call SETUP_SECTOOL_RUN,sectool-dlq-read)
 
-.PHONY: setup-security-tooling-export-check ## 3.6: 使うリージョンの GuardDuty の finding の書き出し先が保管庫へ書き出せていることを、読み取りで確かめる（PROFILE=<security の profile>）
+.PHONY: setup-security-tooling-export-check ## 3.6: 使うリージョンの GuardDuty の finding の書き出し先が、宛先の GuardDuty の受けの Bucket へ PUBLISHING であることを、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-export-check:
 	$(call SETUP_SECTOOL_RUN,sectool-export-check)
 

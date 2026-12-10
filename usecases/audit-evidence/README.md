@@ -125,7 +125,7 @@ mock では検出できない故障モードと、それを見るもの:
 - Config がアカウントごとの文で受けの Bucket へ配信できること —— 複製は見ない（Config を置かない）。log-archive で人が同じ入口で
 - 受けの Bucket から保管庫へ複製が届くこと（trust に条件を付けない複製の role と、Key Policy の Action の組で）。replica の retain-until-date の起点と所有、request metrics の `PutRequests` が replica を数えるか —— 複製は、複製のルール・2つの role・その role を名指す Key Policy の作成が通ることだけを見る（Integration）。受けの Bucket に object が流れないので、複製が届くことは見ない。log-archive で人が同じ入口で。`PutRequests` が replica を数えるかは、どこも見ない
 - 複製の metrics が出て、複製の alarm が欠けた data を前の状態のまま読むこと —— 複製は alarm の作成だけを見る（Integration）。metrics と状態は、log-archive で人が同じ入口で
-- S3 Batch Replication の job が、生成した manifest で `FAILED` の版を運ぶこと —— 複製は見ない。人が `make setup-audit-evidence-config-replication-retry-check` で
+- S3 Batch Replication の job が、生成した manifest で `FAILED` の版を運ぶこと —— 複製は見ない。人が `make setup-audit-evidence-config-replication-retry-check`（GuardDuty の受けの Bucket は `make setup-audit-evidence-guardduty-replication-retry-check`）で
 - 配信された object に既定の保持（mode と retain-until-date）が付くこと —— 複製は、fixture の trail が配信した版の保持が GOVERNANCE で、期限が最終更新から1日であることを見る（Integration）。COMPLIANCE・365日は、log-archive で人が同じ入口で
 - 削除・サービスでない主体の書き込み・保持の延長・別の mode・hold が実 API で拒まれること —— 複製が、2つの Bucket へのサービスでない主体の書き込みと TLS でない要求（対照は https の同じ要求）、配信された版への legal hold の書き込み・保持の延長・版の削除・bypass を付けた版の削除・別の mode が、resource-based policy の明示の Deny で拒まれることを見る（Integration）。どの文が効いたかは見ない（文の Action と条件は Unit と Policy が持つ）。版を指定しない削除と、`PutObject` に hold の header を載せる経路は試さない
 - lifecycle の失効が Bucket Policy の Deny に当たらず、保持の後に版と delete marker が消えること —— 見ない。保持と失効に日数が掛かり、実行ごとに作って消す複製と両立しない

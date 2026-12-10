@@ -865,13 +865,23 @@ func retryReplication(o options, c *client, t *terminal, w landingWriter) error 
 
 	role := v.batchRoleARN[strings.LastIndex(v.batchRoleARN, "/")+1:]
 
-	found, err := c.readOptional("NoSuchEntity", &struct{}{}, "iam", "get-role", "--role-name", role)
+	var roleResp struct {
+		Role *struct {
+			Arn string `json:"Arn"`
+		} `json:"Role"`
+	}
+
+	found, err := c.readOptional("NoSuchEntity", &roleResp, "iam", "get-role", "--role-name", role)
 	if err != nil {
 		return err
 	}
 
 	if !found {
 		return xerrors.Wrap(errPrecondition, "Batch Replication の role "+role+" がありません")
+	}
+
+	if roleResp.Role == nil || roleResp.Role.Arn != v.batchRoleARN {
+		return xerrors.Wrap(errAWSResponse, "iam get-role: Batch Replication の role の Arn を読めません")
 	}
 
 	fmt.Fprintf(t.out, "受けの Bucket %s の、複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作ります（role %s、"+
@@ -900,7 +910,7 @@ func retryReplication(o options, c *client, t *terminal, w landingWriter) error 
 			return false, err
 		}
 
-		if resp.Job == nil || resp.Job.JobID != id {
+		if resp.Job == nil || resp.Job.JobID != id || resp.Job.Status == "" {
 			return false, nil
 		}
 
@@ -970,9 +980,9 @@ func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
 			Status      string `json:"Status"`
 			Created     string `json:"CreationTime"`
 			Progress    *struct {
-				Total     int64 `json:"TotalNumberOfTasks"`
-				Succeeded int64 `json:"NumberOfTasksSucceeded"`
-				Failed    int64 `json:"NumberOfTasksFailed"`
+				Total     *int64 `json:"TotalNumberOfTasks"`
+				Succeeded *int64 `json:"NumberOfTasksSucceeded"`
+				Failed    *int64 `json:"NumberOfTasksFailed"`
 			} `json:"ProgressSummary"`
 		} `json:"Jobs"`
 	}
@@ -1009,13 +1019,13 @@ func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
 	}
 
 	j := resp.Jobs[latest]
-	if j.Progress == nil {
-		return xerrors.Wrap(errAWSResponse, "s3control list-jobs: ProgressSummary がありません")
+	if j.JobID == "" || j.Progress == nil || j.Progress.Total == nil || j.Progress.Succeeded == nil || j.Progress.Failed == nil {
+		return xerrors.Wrap(errAWSResponse, "s3control list-jobs: JobId か ProgressSummary の件数がありません")
 	}
 
-	fmt.Fprintf(w, "  最新の job %s（作成 %s）: task 全 %d・成功 %d・失敗 %d\n", j.JobID, latestAt.UTC().Format(time.RFC3339), j.Progress.Total, j.Progress.Succeeded, j.Progress.Failed)
+	fmt.Fprintf(w, "  最新の job %s（作成 %s）: task 全 %d・成功 %d・失敗 %d\n", j.JobID, latestAt.UTC().Format(time.RFC3339), *j.Progress.Total, *j.Progress.Succeeded, *j.Progress.Failed)
 	r.check(j.Status == "Complete", "最新の job の状態が Complete（"+j.Status+"）")
-	r.check(j.Progress.Failed == 0, fmt.Sprintf("最新の job の失敗した task が無い（%d 件）", j.Progress.Failed))
+	r.check(*j.Progress.Failed == 0, fmt.Sprintf("最新の job の失敗した task が無い（%d 件）", *j.Progress.Failed))
 
 	return r.result()
 }

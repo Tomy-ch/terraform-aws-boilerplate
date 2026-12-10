@@ -39,6 +39,7 @@ GuardDuty の有効化と組織の設定、Access Analyzer（組織）、Securit
 | --- | --- | --- |
 | `project` | `string`（英小文字と数字の 1-35 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` を組む |
 | `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
+| `finding_export_bucket_name` | `string`（S3 の Bucket の名前） | GuardDuty の finding の書き出し先の宛先。`audit-evidence` の出力 `guardduty_bucket_name`（log-archive の GuardDuty の受けの Bucket）の値。鍵は `archive.kms_key_arn` を使う |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
 | `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |
 | `notify_topic_arn` | `string`（SNS の標準の Topic の ARN） | break-glass・root・`sts:AssumeRoot` の使用の alarm と、GuardDuty の finding と、その配送の alarm の通知先。security のアカウントの `ops-notification` の出力 `topic_arn`。Log Group と同じリージョン・アカウントの Topic でなければ plan で落ちる |

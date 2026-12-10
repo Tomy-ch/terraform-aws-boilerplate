@@ -128,7 +128,12 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 ### 3.6 GuardDuty の finding の書き出し先を確かめる
 
-security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ること（[audit-evidence の手順書](audit-evidence.md)）を確かめておく。
+security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ることを、log-archive の read-only の profile で確かめておく（どちらも 404 でなく読めること）。
+
+```sh
+aws s3api head-object --profile <log-archive の read-only の profile> --bucket <project>-log-archive-audit-gd-<log-archive のアカウント>-<region>-an --key AWSLogs/<security のアカウント>/GuardDuty/<region>/
+aws s3api head-object --profile <log-archive の read-only の profile> --bucket <project>-log-archive-audit-gd-<log-archive のアカウント>-<region>-an --key AWSLogs/<security のアカウント>/GuardDuty/us-east-1/
+```
 
 ```sh
 make setup-security-tooling-export-check PROFILE=<security の profile>
@@ -139,7 +144,7 @@ make setup-security-tooling-export-check PROFILE=<security の profile>
 - 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその受けの Bucket の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
 - 状態が `PUBLISHING` でも、保管庫に object が届いたことにはならない。書き出し先を置いた（作り直した）時刻より後に生まれたか更新された finding が出た後に、log-archive のアカウントの資格情報で、GuardDuty の受けの Bucket のアクセスログ（Log Group `<project>-log-archive-audit-access-log`）で GuardDuty の主体の `REST.PUT.OBJECT` が 200 であることと、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下にその時刻より後の replica が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
 - 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、GuardDuty の受けの Bucket のアクセスログで GuardDuty の主体の要求の status を読み、受けの Bucket の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。保管庫の Bucket Policy は変えない
-- 受けの Bucket に object が在って保管庫に replica が無ければ、複製の失敗である。`make setup-audit-evidence-guardduty-replication-retry`（[audit-evidence の手順書](audit-evidence.md)）で運ぶ
+- 受けの Bucket に object が在って保管庫に replica が無ければ、受けの Bucket の object の複製の状態（`aws s3api head-object` の `ReplicationStatus`）を読む。`PENDING` なら複製を待つ（多くは15分以内）。`FAILED` なら複製の失敗で、`make setup-audit-evidence-guardduty-replication-retry` で運ぶ（[audit-evidence の手順書](audit-evidence.md) の 4）
 
 ## 4. 確かめていないこと
 
