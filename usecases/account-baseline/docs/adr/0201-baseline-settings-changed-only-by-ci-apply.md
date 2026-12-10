@@ -82,7 +82,7 @@ CI の経路が使えないときにも、break-glass で設定を直せる。�
 
 ## 検証方法
 
-- Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `baseline_scps` が、`deny-baseline-stop` の2つの文（Config の7つの Action の文と、そのほかの Action の文）を、sandbox のアカウントの ID をほかのアカウントと別にして固定し、`deny-enable-region` の文を固定する
+- Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `baseline_scps` が、`deny-baseline-stop` の2つの文（Config の7つの Action の文と、そのほかの Action の文）を、sandbox のアカウントの ID をほかのアカウントと別にして固定し、`deny-enable-region` の `DenyEnableRegion` の文を固定する
 - Policy Test（`make tf-policy`）: `PLAN-ORG-09` が、`deny-baseline-stop` が Config の7つの Action の文と、そのほかの Action の文の2つだけを持ち、それぞれの文の key が決まった形（`Sid`・`Effect`・`Action`・`Resource`・`Condition`）で、決定1 の Action のすべてを、どの Action も一方の文だけで、Resource `*` について拒むことを見る。例外が `ArnNotLike` の `aws:PrincipalArn` だけで、そのほかの文ではメンバーの env の CI の apply の role に、Config の文ではそれに sandbox の Config の検証の role を足したものに一致し、その role の ARN のアカウントが plan の sandbox のアカウントの ID であることを見る。`deny-enable-region` が条件なしに拒むことを見る。`PLAN-ORG-05` が、break-glass の role を例外にする SCP が `deny-state-write` だけであることを見る。`PLAN-ORG-01` が付け先を見る
 - 実環境（付け先を広げる変更）: PolicyStaging に sandbox を移した間に、sandbox の break-glass の role で決定1 の Action と `account:EnableRegion` が拒まれることを人が確かめ、結果を Pull Request に記録する。CI の apply の role の例外は、Unit Test と Policy Test が文書で見る。実環境では確かめない。例外が欠けていれば、その後に決定1 の Action を呼ぶ CI の apply が拒まれ、その run の失敗で気づく
 - 実環境（`deny-baseline-stop` の文を変える変更）: 付け先を変えずに文を変える変更は、同じ policy のままでは PolicyStaging で先に試せない。文の変更は、PolicyStaging の写しを含むすべての付け先に同時に効く。Unit Test と Policy Test で文書を見る。昇格の後の実環境では、例外が残っていることも、拒否そのものも確かめない。例外が欠けていれば、その後に決定1 の Action を呼ぶメンバーの CI の apply か sandbox の `sandbox-apply` が拒まれ、その run の失敗で気づく。
