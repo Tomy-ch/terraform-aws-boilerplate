@@ -174,7 +174,8 @@ cloudwatch_denies(body) := [s |
 	some s in lib.statements(body)
 	s.Effect == "Deny"
 	reaches_cloudwatch(object.get(s, "Principal", null))
-	"sns:publish" in lib.lower_all(object.get(s, "Action", []))
+	some a in lib.lower_all(object.get(s, "Action", []))
+	lib.iam_match(a, "sns:publish")
 	not tls_deny_any(s)
 ]
 
@@ -226,5 +227,15 @@ alarm_prefix_of(arn) := p if {
 
 policy_for(r, arn) if topic_arn(r) == arn
 
-policy_for(r, _) if not raw_arn(r)
+# 付け先の arn が決まらないときは、同じ module の中の、名前が ARN の末尾と同じ Topic に付く Policy とみなす
+# （modules/sns と us-east-1 の Topic は、Topic と Topic Policy を同じ module に1つずつ持つ）。
+policy_for(r, arn) if {
+	not raw_arn(r)
+	some c in lib.changes
+	c.rc.type == "aws_sns_topic"
+	module_of(c.rc.address) == module_of(r.document.address)
+	object.get(object.get(c.rc.change, "after", {}), "name", null) == split(arn, ":")[5]
+}
+
+module_of(address) := regex.replace(address, `\.?aws_sns_topic(_policy)?\.[^.]+$`, "")
 

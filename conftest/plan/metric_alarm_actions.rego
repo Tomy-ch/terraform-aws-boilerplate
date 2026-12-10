@@ -72,10 +72,13 @@ plan_topics contains arn if {
 	is_string(arn)
 }
 
+# 作成の plan で ARN が決まらない Topic だけを、名前で見分ける。ARN が決まる Topic は ARN だけで比べる。
 plan_topic_names contains name if {
 	some c in lib.changes
 	c.rc.type == "aws_sns_topic"
-	name := object.get(object.get(c.rc.change, "after", {}), "name", null)
+	after := object.get(c.rc.change, "after", {})
+	not is_string(object.get(after, "arn", null))
+	name := object.get(after, "name", null)
 	is_string(name)
 }
 

@@ -176,3 +176,13 @@ test_violation_readable_policy_with_wrong_prefix_deny if {
 	wrong := json.patch(topic_policy_with_alarm_deny, [{"op": "replace", "path": "/change/after/policy", "value": replace(topic_policy_with_alarm_deny.change.after.policy, "alarm:tabp-*", "alarm:other-*")}])
 	fixture.has(sprintf("%s %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めない", [unreadable, topic]), p.deny) with input as fixture.plan([topic_rc, wrong, alarm(named("tabp-log-archive-audit"), {})])
 }
+
+test_violation_noop_topic_without_policy if {
+	fixture.has(sprintf("%s %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めない", [unreadable, topic]), p.deny) with input as fixture.plan([noop(topic_rc), alarm(named("tabp-log-archive-audit"), {})])
+}
+
+test_pass_known_topic_with_same_name_in_other_region if {
+	other_region := json.patch(topic_rc, [{"op": "replace", "path": "/change/after/arn", "value": "arn:aws:sns:us-east-1:123456789012:tabp-log-archive-ops-notification"}])
+	named_other := object.union(other_region, {"change": {"after": {"name": "tabp-log-archive-ops-notification"}}})
+	count(p.deny) == 0 with input as fixture.plan([named_other, alarm(named("tabp-log-archive-audit"), {})])
+}

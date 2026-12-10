@@ -264,5 +264,23 @@ test_pass_tls_deny_with_aws_star_is_not_extra if {
 
 test_alarm_prefix_of_reads_policy_with_unknown_attachment if {
 	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
-	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([topic, unknown])
+	named_topic := object.union(topic, {"change": {"after": {"name": "tabp-sandbox-ops-notification"}}})
+	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([named_topic, unknown])
+}
+
+test_violation_extra_wildcard_action_deny if {
+	every action in ["sns:*", "*", "SNS:Pub*"] {
+		extra := object.union(alarm_deny, {"Sid": "Wild", "Action": action, "Condition": {"Bool": {"aws:ViaAWSService": "true"}}})
+		fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（Wild）", with_statements(array.concat(good, [extra])))
+	}
+}
+
+test_pass_deny_on_other_action_is_not_counted if {
+	count(with_statements(array.concat(good, [object.union(alarm_deny, {"Sid": "Sub", "Action": "sns:Subscribe", "Condition": {"Bool": {"aws:ViaAWSService": "true"}}})]))) == 0
+}
+
+test_alarm_prefix_of_unknown_attachment_needs_topic_in_same_module if {
+	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
+	other_module_topic := object.union(json.patch(topic, [{"op": "replace", "path": "/address", "value": "module.z.module.sns.aws_sns_topic.this"}]), {"change": {"after": {"name": "tabp-sandbox-ops-notification"}}})
+	not gate.alarm_prefix_of(arn) with input as fixture.plan([other_module_topic, unknown])
 }
