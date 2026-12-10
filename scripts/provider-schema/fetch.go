@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // tfCommand は、ディレクトリ d で terraform の段 step（init か schema）を起動するコマンドを作ります。

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // defaultRegionsOutputs は、既定で有効なリージョンの集合を持つ module の outputs.tf（-usecase からの相対パス。

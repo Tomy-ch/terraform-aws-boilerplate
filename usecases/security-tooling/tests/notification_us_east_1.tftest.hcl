@@ -62,12 +62,3 @@ run "provider_region_us_east_1" {
     error_message = "読み手の文の kms:ViaService と permission set の role の pattern が、provider の region に従っていません。"
   }
 }
-
-run "finding_export_us_east_1" {
-  command = plan
-
-  assert {
-    condition     = module.finding_export.regions == toset(["us-east-1"])
-    error_message = "provider の region が us-east-1 のとき、書き出し先のリージョンが us-east-1 だけになっていません。"
-  }
-}

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"terraform-aws-boilerplate/scripts/lib/replica"
 )
 
 // endpoints は、複製の VPC の endpoint が、宣言の5つの service（interface 型4つと S3 の gateway 型）とちょうど同じ集合で、

@@ -1,6 +1,6 @@
 package main
 
-import "github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+import "terraform-aws-boilerplate/scripts/lib/replica"
 
 // residentProbe は、常駐の project の名前に続けて、常駐の構成物の名前の形（<常駐の project>-…）に当たる、実在を
 // 前提にしない名前を作る語。

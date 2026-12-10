@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
+	"terraform-aws-boilerplate/scripts/lib/gomodules"
 )
 
 // 木の中の位置（リポジトリの直下からの path）。

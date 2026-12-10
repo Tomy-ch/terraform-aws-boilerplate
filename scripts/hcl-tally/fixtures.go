@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // runFixtures は、dirs の `*.txtar` の数の和を、-json の `fixtures` のキーの数と突き合わせます。txtar は

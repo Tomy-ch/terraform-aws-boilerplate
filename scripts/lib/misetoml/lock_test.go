@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
+	"terraform-aws-boilerplate/scripts/lib/misetoml"
 )
 
 // soundLock は mise lock が書く形の lock。go: の道具は platform を持たず、platform は url_api と provenance も持つ。

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // target は対象のディレクトリです。rel は走査の基点からの `/` 区切りの相対パス、path は基点を前置したパスです。

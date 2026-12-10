@@ -1,4 +1,4 @@
-module github.com/Tomy-ch/terraform-aws-boilerplate/scripts
+module terraform-aws-boilerplate/scripts
 
 go 1.27.4
 

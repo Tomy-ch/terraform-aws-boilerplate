@@ -51,13 +51,6 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
-# この root の aws-cn の配線は保ち、書き出し先の partition の確かめだけを aws にする。aws の外の partition で止まることは
-# usecases/security-tooling/tests/export.tftest.hcl が見る。
-override_data {
-  target = module.security_tooling.data.aws_partition.current
-  values = { partition = "aws" }
-}
-
 # account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
 override_data {
   target = data.aws_ssm_parameter.security_contact
