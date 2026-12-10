@@ -63,7 +63,7 @@ role の ARN を root をまたいで受ける口が増え、その role を奪�
 
 ## 影響
 
-人の調査で object を読む経路は、security のアカウントの調査用の role の1つだけである（security-tooling/ADR-0501）。その role が無い間（`audit_reader_account_id` が null）は、誰も object を読めない。Key Policy は在る主体しか名指せない（AWS KMS API Reference「PutKeyPolicy」）ので、`audit_reader_account_id` は、security の workload root がその role を作った後で渡す。
+人の調査で object を読む経路は、security のアカウントの調査用の role の1つだけである（security-tooling/ADR-0501）。`audit_reader_account_id` が null のときは、調査用の role へのアカウントをまたぐ読み取りの許可を置かない。Key Policy は在る主体しか名指せない（AWS KMS API Reference「PutKeyPolicy」）ので、`audit_reader_account_id` は、security の workload root がその role を作った後で渡す。
 
 GuardDuty の Deny は証跡の鍵の ARN を持つので、`writers.guardduty` は鍵を作る apply より後で渡す。鍵と同じ plan では GuardDuty の受けの Bucket の Bucket Policy が plan で決まらず、`PLAN-AUDIT-07` が落ちる。
 
