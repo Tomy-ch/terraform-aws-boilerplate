@@ -82,7 +82,7 @@ us-east-1 の委任管理者の finding とメンバーの finding が、90 日�
 ## 影響
 
 - security の CI の role は、使うリージョンの GuardDuty の書き出し先の権限を持つ（deployment-identity/ADR-0201 決定13）
-- security の workload root の job は、使うリージョンの GuardDuty の endpoint へ出る（`.github/egress.toml`）
+- 書き出し先を root から呼ぶ間、security の workload root の job は、使うリージョンの GuardDuty の endpoint へ出る（`.github/egress.toml`）
 - 書き出し先が在る間、保管庫に finding の object が `retention_days` の間残り、消せない
 - log-archive の `writers.guardduty` の detector を変える変更は、この usecase の集合と同じ時に当てる
 
