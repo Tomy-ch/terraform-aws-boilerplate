@@ -6,7 +6,9 @@ ob_decl := {"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"]}}
 
 ab_decl := {"regional": {"analyzer": "aws_accessanalyzer_analyzer"}}
 
-rs_decl := {"type": "aws_ecr_registry_scanning_configuration", "excluded_envs": ["admin"]}
+reference_instances := {"module.account_baseline_dev": "dev", "module.account_baseline_sandbox": "sandbox", "module.account_baseline_admin": "admin"}
+
+rs_decl := {"type": "aws_ecr_registry_scanning_configuration", "excluded_envs": ["admin"], "reference": {"root": "account-baseline", "instances": reference_instances}}
 
 plan_of(path, rcs) := [{"path": path, "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
 
@@ -48,9 +50,10 @@ only(id, msgs) if {
 	}
 }
 
-ref_with(rcs) := plan_of("tmp/tf-policy/account-baseline.json", rcs)
+# reference の宣言（PLAN-RSC-05）に当たらない名前のファイル。1つの instance の分岐だけを見る。
+ref_with(rcs) := plan_of("tmp/tf-policy/x.json", rcs)
 
-# --- 通る形 ---
+reference_with(rcs) := plan_of("tmp/tf-policy/account-baseline.json", rcs)
 
 test_pass_reference if {
 	count(denies(reference)) == 0
@@ -58,17 +61,28 @@ test_pass_reference if {
 
 # 実 plan（env の root）。apply の後の読み戻しは no-op で、after に値を持つ。
 test_pass_real_plan_readback if {
-	rcs := [object.union(r, {"change": object.union(r.change, {"actions": ["no-op"]})}) | some r in member("module.account_baseline", "dev")]
-	count(denies(plan_of("tmp/ci-policy/dev-workload.json", rcs))) == 0
+	every env in ["security", "log-archive", "dev", "stg", "prd", "sandbox"] {
+		rcs := [noop(r) | some r in member("module.account_baseline", env)]
+		count(denies(plan_of(sprintf("tmp/ci-policy/%s-workload.json", [env]), rcs))) == 0
+	}
 }
 
-# 規則の filter の順や、ほかの usecase の plan が入力に在っても変わらない。
+noop(r) := object.union(r, {"change": object.union(r.change, {"actions": ["no-op"]})})
+
+# apply の後の読み戻しでも、値が BASIC なら落ちる（no-op を値の検査から外さない）。
+test_violation_real_plan_readback_basic if {
+	bad := noop(rsc("module.account_baseline", "us-east-1", {"scan_type": "BASIC", "rule": []}))
+	rcs := [noop(analyzer("module.account_baseline", "dev")), noop(good("module.account_baseline", "ap-northeast-1")), bad]
+	msgs := denies(plan_of("tmp/ci-policy/dev-workload.json", rcs))
+	only("[PLAN-RSC-02]", msgs)
+	some m in msgs
+	contains(m, bad.address)
+}
+
 test_pass_with_other_usecase_plans if {
 	other := plan_of("tmp/tf-policy/image-registry.json", [{"address": "module.x.aws_ecr_repository.this", "mode": "managed", "type": "aws_ecr_repository", "change": {"actions": ["create"], "after": {}, "after_unknown": {}}}])
 	count(denies(array.concat(reference, other))) == 0
 }
-
-# --- PLAN-RSC-01: 使うリージョンのそれぞれにちょうど1つ ---
 
 test_violation_member_missing_region if {
 	only("[PLAN-RSC-01]", denies(ref_with([analyzer("module.account_baseline_dev", "dev"), good("module.account_baseline_dev", "ap-northeast-1")])))
@@ -91,8 +105,6 @@ test_violation_admin_has_one if {
 	only("[PLAN-RSC-01]", denies(ref_with([analyzer("module.account_baseline_admin", "admin"), good("module.account_baseline_admin", "ap-northeast-1")])))
 }
 
-# --- PLAN-RSC-02: 値 ---
-
 test_violation_values if {
 	every after in [
 		{"scan_type": "BASIC", "rule": good_rules},
@@ -105,13 +117,22 @@ test_violation_values if {
 		{"scan_type": "ENHANCED", "rule": null},
 		{"scan_type": "ENHANCED"},
 		{"rule": good_rules},
+		{"scan_type": "ENHANCED", "rule": [{"scan_frequency": "CONTINUOUS_SCAN", "repository_filter": {"filter": "*", "filter_type": "WILDCARD"}}]},
 	] {
 		rcs := [analyzer("module.account_baseline_dev", "dev"), rsc("module.account_baseline_dev", "ap-northeast-1", after), good("module.account_baseline_dev", "us-east-1")]
 		only("[PLAN-RSC-02]", denies(ref_with(rcs)))
 	}
 }
 
-# --- PLAN-RSC-03: plan で決まらない値 ---
+test_violation_nested_unknown_in_rule if {
+	base := good("module.account_baseline_dev", "ap-northeast-1")
+	bad := object.union(base, {"change": object.union(base.change, {"after_unknown": {"rule": [{"repository_filter": [{"filter": true}]}]}})})
+	msgs := denies(ref_with([analyzer("module.account_baseline_dev", "dev"), bad, good("module.account_baseline_dev", "us-east-1")]))
+	some m in msgs
+	startswith(m, "[PLAN-RSC-03]")
+	contains(m, bad.address)
+	contains(m, " の rule が")
+}
 
 test_violation_unknown if {
 	every key in ["scan_type", "rule", "region"] {
@@ -120,7 +141,36 @@ test_violation_unknown if {
 	}
 }
 
-# --- PLAN-RSC-04: 入力に account-baseline の instance が無い ---
+# --- PLAN-RSC-04 ---
+
+# analyzer の無い instance の設定は、ほかの instance が正しくても検査の外に落とさない。
+test_violation_config_without_instance if {
+	orphan := rsc("module.account_baseline_sandbox", "us-east-1", {"scan_type": "BASIC", "rule": []})
+	msgs := denies(plan_of("tmp/ci-policy/dev-workload.json", array.concat(member("module.account_baseline", "dev"), [orphan])))
+	only("[PLAN-RSC-04]", msgs)
+	some m in msgs
+	contains(m, orphan.address)
+}
+
+# reference の plan は、宣言した instance と env の組がすべて在る。1つ欠けると落ちる。
+test_violation_reference_instance_missing if {
+	every missing in ["module.account_baseline_dev", "module.account_baseline_sandbox", "module.account_baseline_admin"] {
+		rcs := [r | some r in reference[0].contents.resource_changes; not startswith(r.address, sprintf("%s.", [missing]))]
+		msgs := denies(reference_with(rcs))
+		only("[PLAN-RSC-05]", msgs)
+		some m in msgs
+		contains(m, missing)
+	}
+}
+
+# reference の instance の env が宣言と違えば落ちる。
+test_violation_reference_instance_env_mismatch if {
+	rcs := array.concat(
+		array.concat(member("module.account_baseline_dev", "stg"), member("module.account_baseline_sandbox", "sandbox")),
+		[analyzer("module.account_baseline_admin", "admin")],
+	)
+	only("[PLAN-RSC-05]", denies(reference_with(rcs)))
+}
 
 test_violation_no_instance if {
 	only("[PLAN-RSC-04]", denies(plan_of("tmp/ci-policy/dev-workload.json", [])))
@@ -132,10 +182,15 @@ test_violation_env_unreadable if {
 	only("[PLAN-RSC-04]", denies(ref_with([bad, good("module.account_baseline_dev", "ap-northeast-1"), good("module.account_baseline_dev", "us-east-1")])))
 }
 
-# --- PLAN-RSC-00: 宣言 ---
-
 test_violation_decl_malformed if {
-	every bad in [null, {"type": ""}, {"type": "aws_ecr_registry_scanning_configuration"}, {"type": "aws_ecr_registry_scanning_configuration", "excluded_envs": "admin"}] {
+	every bad in [
+		null, {"type": ""}, {"type": "aws_ecr_registry_scanning_configuration"},
+		object.union(rs_decl, {"excluded_envs": "admin"}),
+		object.remove(rs_decl, ["reference"]),
+		json.patch(rs_decl, [{"op": "replace", "path": "/reference/instances", "value": {}}]),
+		object.union(rs_decl, {"reference": {"root": "", "instances": reference_instances}}),
+		json.patch(rs_decl, [{"op": "replace", "path": "/reference/instances", "value": {"module.account_baseline_dev": "nope"}}]),
+	] {
 		msgs := p.deny with input as reference with data.policy_plan.organization_baseline as ob_decl with data.policy_plan.account_baseline as ab_decl with data.policy_plan.registry_scanning as bad
 		fixture_has("[PLAN-RSC-00]", msgs)
 	}
@@ -145,9 +200,8 @@ test_violation_decl_malformed if {
 	}
 }
 
-# 実の宣言は、admin を外し、型を名指す。
 test_declared if {
-	data.policy_plan.registry_scanning == {"type": "aws_ecr_registry_scanning_configuration", "excluded_envs": ["admin"]}
+	data.policy_plan.registry_scanning == rs_decl
 }
 
 fixture_has(id, msgs) if {

@@ -1,6 +1,4 @@
-# ECR の registry のスキャンの設定（account-baseline/ADR-0105）。account-baseline の instance ごとに、管理アカウントの外では使う
-# リージョンのそれぞれにちょうど1つ在り、値が ENHANCED・継続スキャン・filter * の規則1つであること。管理アカウントには無いこと。
-# reference の plan と、メンバーの workload root の実 plan に掛ける。削除と置換は plan.stateful_protection が見る。
+# ECR の registry のスキャンの設定の件数と値を検査する。削除と置換は plan.stateful_protection が扱う（conftest/plan/README.md の plan.registry_scanning）。
 package plan.registry_scanning
 
 import data.plan.lib
@@ -25,6 +23,14 @@ well_formed_decl if {
 	is_array(decl.excluded_envs)
 	every e in decl.excluded_envs {
 		is_string(e)
+	}
+	is_object(decl.reference)
+	is_string(decl.reference.root)
+	decl.reference.root != ""
+	is_object(decl.reference.instances)
+	count(decl.reference.instances) > 0
+	every _, e in decl.reference.instances {
+		e in envs
 	}
 	is_string(anchor_type)
 	anchor_type != ""
@@ -72,7 +78,10 @@ wanted_rules := [{"scan_frequency": "CONTINUOUS_SCAN", "repository_filter": [{"f
 rules_ok(after) if {
 	rules := object.get(after, "rule", null)
 	is_array(rules)
-	[{"scan_frequency": object.get(r, "scan_frequency", null), "repository_filter": [{"filter": object.get(f, "filter", null), "filter_type": object.get(f, "filter_type", null)} | some f in lib.as_array(object.get(r, "repository_filter", []))]} | some r in rules] == wanted_rules
+	every r in rules {
+		is_array(object.get(r, "repository_filter", null))
+	}
+	[{"scan_frequency": object.get(r, "scan_frequency", null), "repository_filter": [{"filter": object.get(f, "filter", null), "filter_type": object.get(f, "filter_type", null)} | some f in r.repository_filter]} | some r in rules] == wanted_rules
 }
 
 unknown(c, key) if lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), key, false))
@@ -104,6 +113,39 @@ deny contains msg if {
 	want := expected_regions(env)
 	not exactly_once(found, want)
 	msg := sprintf("[PLAN-RSC-01] %s: %s（env %s）の registry のスキャンの設定のリージョン %v が、使うリージョンのそれぞれにちょうど1つではありません（期待 %v。管理アカウントは0。account-baseline/ADR-0105 決定2）", [i.path, i.instance, env, found, sort(want)])
+}
+
+# 設定は在るが、同じ file と instance の analyzer が無い。instance の env を読めないので、期待に当てられない。
+deny contains msg if {
+	well_formed_decl
+	some c in lib.changes
+	c.rc.type == decl.type
+	not has_instance(c.path, instance_of(c.rc.address))
+	msg := sprintf("[PLAN-RSC-04] %s: %s に対応する account-baseline の instance（%s の変更）がありません", [c.path, c.rc.address, anchor_type])
+}
+
+has_instance(path, instance) if {
+	some i in instances
+	i.path == path
+	i.instance == instance
+}
+
+# reference の plan（root の名前が宣言の root）は、宣言した instance と env の組をすべて持つ。1つ欠けると、その env の
+# 期待を一度も確かめずに通る。
+deny contains msg if {
+	well_formed_decl
+	some f in input
+	lib.root_name(f.path) == decl.reference.root
+	some instance, env in decl.reference.instances
+	not reference_instance(f.path, instance, env)
+	msg := sprintf("[PLAN-RSC-05] %s: 宣言した reference の instance %s（env %s）の analyzer がありません", [f.path, instance, env])
+}
+
+reference_instance(path, instance, env) if {
+	some i in instances
+	i.path == path
+	i.instance == instance
+	env_of(i.name) == env
 }
 
 exactly_once(found, want) if {

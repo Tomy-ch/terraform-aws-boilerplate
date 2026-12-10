@@ -1398,7 +1398,15 @@
     },
     "registry_scanning": {
       "type": "aws_ecr_registry_scanning_configuration",
-      "excluded_envs": ["admin"]
+      "excluded_envs": ["admin"],
+      "reference": {
+        "root": "account-baseline",
+        "instances": {
+          "module.account_baseline_dev": "dev",
+          "module.account_baseline_sandbox": "sandbox",
+          "module.account_baseline_admin": "admin"
+        }
+      }
     },
     "audit_evidence": {
       "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",
