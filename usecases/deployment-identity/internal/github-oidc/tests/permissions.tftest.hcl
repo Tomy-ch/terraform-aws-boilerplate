@@ -282,16 +282,23 @@ run "policies" {
       {
         Sid       = "DenyBaselineOutsideRegions"
         Effect    = "Deny"
-        Action    = ["access-analyzer:GetAnalyzer", "config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "ec2:DescribeRegions", "ec2:DescribeVpcBlockPublicAccessOptions", "ec2:GetEbsEncryptionByDefault", "elasticmapreduce:GetBlockPublicAccessConfiguration", "ssm:GetServiceSetting"]
+        Action    = ["access-analyzer:GetAnalyzer", "ec2:DescribeRegions", "ec2:DescribeVpcBlockPublicAccessOptions", "ec2:GetEbsEncryptionByDefault", "elasticmapreduce:GetBlockPublicAccessConfiguration", "ssm:GetServiceSetting"]
         Resource  = "*"
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
+      },
+      {
+        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Effect    = "Deny"
+        Action    = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations"]
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
       {
         Sid       = "DenyDelegatedAdminOutsideRegions"
         Effect    = "Deny"
         Action    = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
         Resource  = "*"
-        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
     error_message = "plan の role の権限が、state と2つの Bucket の設定と identity root の resource と state の鍵の読み取りと、plan の出力の書き込みだけになっていません。"
@@ -502,9 +509,16 @@ run "policies" {
       {
         Sid       = "DenyBaselineOutsideRegions"
         Effect    = "Deny"
-        Action    = ["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer", "config:DeleteConfigurationRecorder", "config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration", "config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder", "ec2:DescribeRegions", "ec2:DescribeVpcBlockPublicAccessOptions", "ec2:EnableEbsEncryptionByDefault", "ec2:GetEbsEncryptionByDefault", "ec2:ModifyVpcBlockPublicAccessOptions", "elasticmapreduce:GetBlockPublicAccessConfiguration", "elasticmapreduce:PutBlockPublicAccessConfiguration", "ssm:GetServiceSetting", "ssm:UpdateServiceSetting"]
+        Action    = ["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer", "ec2:DescribeRegions", "ec2:DescribeVpcBlockPublicAccessOptions", "ec2:EnableEbsEncryptionByDefault", "ec2:GetEbsEncryptionByDefault", "ec2:ModifyVpcBlockPublicAccessOptions", "elasticmapreduce:GetBlockPublicAccessConfiguration", "elasticmapreduce:PutBlockPublicAccessConfiguration", "ssm:GetServiceSetting", "ssm:UpdateServiceSetting"]
         Resource  = "*"
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
+      },
+      {
+        Sid       = "DenyBaselineConfigOutsideUsedRegions"
+        Effect    = "Deny"
+        Action    = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration", "config:StartConfigurationRecorder"]
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
     error_message = "apply の role の権限が、init の前の暗号化の設定と alias の一覧と、workload の state と lock の読み書きと、apply の出力の書き込みと、bootstrap の構成物・identity の state・3つの Bucket・plan の出力・apply の出力の書き込みのほか・state の鍵の変更と、tag を持つ bootstrap の異常検知の変更の拒否になっていません。"
@@ -1034,27 +1048,6 @@ run "policies" {
       { Sid = "EnableEbsEncryptionByDefault", Effect = "Allow", Action = "ec2:EnableEbsEncryptionByDefault", Resource = "*", Condition = { StringEquals = { "ec2:Region" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } } },
       { Sid = "ModifyVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:ModifyVpcBlockPublicAccessOptions", Resource = "*", Condition = { StringEquals = { "ec2:Region" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } } },
       { Sid = "PutEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:PutBlockPublicAccessConfiguration", Resource = "*" },
-      {
-        Sid       = "RetireConfigRecorders"
-        Effect    = "Allow"
-        Action    = ["config:DeleteConfigurationRecorder", "config:StopConfigurationRecorder"]
-        Resource  = "arn:aws:config:*:123456789012:configuration-recorder/tabp-admin/*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = ["ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
-      },
-      {
-        Sid       = "RetireConfigDeliveryChannels"
-        Effect    = "Allow"
-        Action    = "config:DeleteDeliveryChannel"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = ["ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
-      },
-      {
-        Sid       = "RetireConfigRetentionConfigurations"
-        Effect    = "Allow"
-        Action    = "config:DeleteRetentionConfiguration"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = ["ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
-      },
     ]
     error_message = "apply の role の account-baseline の管理の policy が、決めた Action・Resource・条件の文になっていません。"
   }
@@ -1221,7 +1214,7 @@ run "policies" {
         { Sid = "GetMetricWidgetImage", Effect = "Allow", Action = "cloudwatch:GetMetricWidgetImage", Resource = "*" },
         { Sid = "ListMetrics", Effect = "Allow", Action = "cloudwatch:ListMetrics", Resource = "*" },
       ],
-      [for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s if s.Effect == "Deny" && !contains(["DenyBoundaryRemoval", "DenyLockoutSafetyBypass", "DenyBootstrapAnomalyDetectionChange", "DenyBaselineOutsideRegions"], s.Sid)],
+      [for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s if s.Effect == "Deny" && !contains(["DenyBoundaryRemoval", "DenyLockoutSafetyBypass", "DenyBootstrapAnomalyDetectionChange", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], s.Sid)],
     )
     error_message = "ops-notification の boundary の文書が、心拍と Chatbot の role の要る Allow と、apply の role の bootstrap の Deny になっていません。"
   }
@@ -1456,10 +1449,10 @@ run "policies" {
         Effect    = "Deny"
         Action    = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "guardduty:ListOrganizationAdminAccounts", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount", "inspector2:ListDelegatedAdminAccounts", "securityhub:DisableOrganizationAdminAccount", "securityhub:EnableOrganizationAdminAccount", "securityhub:ListOrganizationAdminAccounts"]
         Resource  = "*"
-        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
-    error_message = "委任管理者の policy が、6つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub の信頼アクセスの有効化、CloudTrail と Inspector の SLR の作成と、リージョンごとの Action の集合の外の拒否になっていません。"
+    error_message = "委任管理者の policy が、6つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub の信頼アクセスの有効化、CloudTrail と Inspector の SLR の作成と、リージョンごとの Action の使うリージョンの外の拒否になっていません。"
   }
 
   assert {
@@ -1705,7 +1698,7 @@ run "policies" {
       ] == [
       ["CreateWorkloadKeys", "CreateChatConfigurations", "CreateAnomalyMonitors", "CreateAnomalySubscriptions"],
       ["DescribeChatConfigurations", "ReadAccountPublicAccessBlock", "ReadPasswordPolicy", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess"],
-      ["PutAccountPublicAccessBlock", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "RetireConfigDeliveryChannels", "RetireConfigRetentionConfigurations"],
+      ["PutAccountPublicAccessBlock", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess"],
       ["DescribeLogGroups", "DescribeLogResourcePolicies"],
       ["PutLogResourcePolicies", "DeleteLogResourcePolicies"],
     ]
@@ -3459,7 +3452,7 @@ run "role_arns_follow_data_sources" {
   # 集合を持たない partition では、リージョンごとの文も Deny も置かない（repository-wide/ADR-0209 決定4）。アカウントに1つの設定の文は残す。
   assert {
     condition = [for p in [aws_iam_policy.workload_2.policy, aws_iam_policy.workload_read.policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : [
-      for st in jsondecode(p).Statement : st.Sid if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "RetireConfigRecorders", "RetireConfigDeliveryChannels", "RetireConfigRetentionConfigurations", "DenyBaselineOutsideRegions"], st.Sid)
+      for st in jsondecode(p).Statement : st.Sid if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)
     ]] == [[], [], [], []]
     error_message = "集合を持たない partition に、account-baseline のリージョンごとの文か DenyBaselineOutsideRegions があります。"
   }
@@ -3635,7 +3628,7 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"]
     error_message = "dev の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -3696,6 +3689,7 @@ run "no_governance_in_dev" {
       "DenyLockoutSafetyBypass",
       "DenyBootstrapAnomalyDetectionChange",
       "DenyBaselineOutsideRegions",
+      "DenyBaselineConfigOutsideUsedRegions",
     ]
     error_message = "dev の apply の role の文が、統制の構成物と break-glass の変更の Deny を含む一覧になっていません。"
   }
@@ -3849,7 +3843,7 @@ run "security_tooling_in_security" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"]
     error_message = "security の plan の role の inline policy が、統制の構成物の読み取りを含まない固定の一覧と一致していません。"
   }
 
@@ -4129,7 +4123,7 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"]
     error_message = "log-archive の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -4184,6 +4178,7 @@ run "no_governance_in_log_archive" {
       "DenyLockoutSafetyBypass",
       "DenyBootstrapAnomalyDetectionChange",
       "DenyBaselineOutsideRegions",
+      "DenyBaselineConfigOutsideUsedRegions",
     ]
     error_message = "log-archive の apply の role の文が、統制の構成物と break-glass の変更の Deny を含む一覧になっていません。"
   }
@@ -5317,15 +5312,6 @@ run "baseline_arns_follow_data_sources" {
     values = { account_id = "210987654321" }
   }
 
-  # 移行の間の Config の削除の権限は、既定で有効な集合から、この root の provider のリージョンと us-east-1 を除いたリージョンに限る。
-  assert {
-    condition = jsonencode(distinct([for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st.Condition.StringEquals["aws:RequestedRegion"] if startswith(st.Sid, "RetireConfig")])) == jsonencode([[
-      "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1",
-      "eu-central-1", "eu-north-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-2", "us-west-1", "us-west-2",
-    ]]) && length([for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st if startswith(st.Sid, "RetireConfig")]) == 3
-    error_message = "移行の間の Config の削除の権限のリージョンが、既定で有効な集合から provider のリージョン（eu-west-1）と us-east-1 を除いた集合ではありません。"
-  }
-
   # account-baseline の構成物の ARN（deployment-identity/ADR-0201 決定13）。region は `*` で、集合は Deny が持つ。
   assert {
     condition = { for st in concat(jsondecode(aws_iam_policy.workload_2.policy).Statement, jsondecode(aws_iam_policy.workload_read.policy).Statement) : st.Sid => st.Resource if contains(["PutAlternateContact", "CreateConfigServiceLinkedRole", "CreateAnalyzerServiceLinkedRole", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "ReadConfigRecorders", "ReadAnalyzers"], st.Sid) } == {
@@ -5343,20 +5329,34 @@ run "baseline_arns_follow_data_sources" {
 
   # repository-wide/ADR-0301 決定11 の但し書き。
   assert {
-    condition = [for role in ["plan", "apply"] : toset(flatten([for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Action if st.Sid == "DenyBaselineOutsideRegions"]))] == [
+    condition = [for role in ["plan", "apply"] : toset(flatten([for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)]))] == [
       toset(flatten([for st in jsondecode(aws_iam_policy.workload_read.policy).Statement : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess"], st.Sid)])),
-      toset(flatten([for st in concat(jsondecode(aws_iam_policy.workload_read.policy).Statement, jsondecode(aws_iam_policy.workload_2.policy).Statement) : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess", "RetireConfigRecorders", "RetireConfigDeliveryChannels", "RetireConfigRetentionConfigurations"], st.Sid)])),
+      toset(flatten([for st in concat(jsondecode(aws_iam_policy.workload_read.policy).Statement, jsondecode(aws_iam_policy.workload_2.policy).Statement) : st.Action if contains(["ReadConfigRecorders", "ReadAnalyzers", "ReadSsmServiceSettings", "ReadDeliveryChannels", "ReadRetentionConfigurations", "ReadEbsEncryptionByDefault", "DescribeRegions", "ReadVpcBlockPublicAccess", "ReadEmrBlockPublicAccess", "ManageConfigRecorders", "CreateAnalyzers", "UpdateSsmServiceSettings", "PutDeliveryChannels", "PutRetentionConfigurations", "EnableEbsEncryptionByDefault", "ModifyVpcBlockPublicAccess", "PutEmrBlockPublicAccess"], st.Sid)])),
     ]
-    error_message = "DenyBaselineOutsideRegions の Action が、plan と apply の role のリージョンごとの account-baseline の Allow の Action と一致しません。"
+    error_message = "DenyBaselineOutsideRegions と DenyBaselineConfigOutsideUsedRegions の Action を合わせたものが、plan と apply の role のリージョンごとの account-baseline の Allow の Action と一致しません。"
+  }
+
+  # Config の Action は使うリージョン（provider の region の eu-west-1 と us-east-1）の外を、ほかは集合の外を拒む（repository-wide/ADR-0209 決定4・8）。
+  assert {
+    condition = [for role in ["plan", "apply"] : jsonencode({ for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : st.Sid => [
+      distinct([for a in st.Action : startswith(a, "config:")]), st.Condition.StringNotEquals["aws:RequestedRegion"]
+      ] if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid) })] == [for role in ["plan", "apply"] : jsonencode({
+      DenyBaselineConfigOutsideUsedRegions = [[true], ["eu-west-1", "us-east-1"]]
+      DenyBaselineOutsideRegions = [[false], [
+        "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1",
+        "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+      ]]
+    })]
+    error_message = "plan か apply の role で、Config の Action の Deny が使うリージョン（eu-west-1 と us-east-1）の外を、ほかの Action の Deny が集合の外を拒む形になっていません。"
   }
 
   # workload-2 は account-baseline の文だけを持つ。アカウントに1つの設定の文の外に足した文は、Deny に入らなければ落ちる。
   assert {
     condition = length(setsubtract(
       toset(flatten([for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st.Action if !contains(["PutAlternateContact", "CreateConfigServiceLinkedRole", "CreateAnalyzerServiceLinkedRole", "PassConfigServiceLinkedRole", "PutAccountPublicAccessBlock", "UpdatePasswordPolicy"], st.Sid)])),
-      toset(flatten([for st in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : st.Action if st.Sid == "DenyBaselineOutsideRegions"])),
+      toset(flatten([for st in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : st.Action if contains(["DenyBaselineOutsideRegions", "DenyBaselineConfigOutsideUsedRegions"], st.Sid)])),
     )) == 0
-    error_message = "workload-2 のリージョンごとの文の Action に、DenyBaselineOutsideRegions に無いものがあります。"
+    error_message = "workload-2 のリージョンごとの文の Action に、DenyBaselineOutsideRegions にも DenyBaselineConfigOutsideUsedRegions にも無いものがあります。"
   }
 }
 
@@ -5853,12 +5853,6 @@ run "account_alias_permissions_in_sandbox" {
   override_data {
     target = data.aws_caller_identity.current
     values = { account_id = "111111111111" }
-  }
-
-  # sandbox は Config を置かないので、移行の間の Config の削除の権限も与えない。
-  assert {
-    condition     = length([for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : st if startswith(st.Sid, "RetireConfig")]) == 0
-    error_message = "sandbox の apply の role に、移行の間の Config の削除の権限が在ります。"
   }
 
   assert {

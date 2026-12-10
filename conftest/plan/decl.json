@@ -153,6 +153,12 @@
     ],
     "deployment_identity": {
       "module": "module.deployment_identity.",
+      "used_region_services": [
+        "config",
+        "guardduty",
+        "inspector2",
+        "securityhub"
+      ],
       "roles": [
         "module.deployment_identity.module.github_oidc.aws_iam_role.this",
         "module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity"
@@ -576,7 +582,8 @@
           "DenyBoundaryRemoval",
           "DenyLockoutSafetyBypass",
           "DenyBootstrapAnomalyDetectionChange",
-          "DenyBaselineOutsideRegions"
+          "DenyBaselineOutsideRegions",
+          "DenyBaselineConfigOutsideUsedRegions"
         ],
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",

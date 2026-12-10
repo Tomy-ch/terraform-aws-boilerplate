@@ -181,11 +181,11 @@ run "config_role_in_sandbox" {
           Effect    = "Deny"
           Action    = ["config:DeleteConfigurationRecorder", "config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration", "config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders", "config:DescribeDeliveryChannels", "config:DescribeRetentionConfigurations", "config:ListConfigurationRecorders", "config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"]
           Resource  = "*"
-          Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"] } }
+          Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
         },
       ]
     }
-    error_message = "Config の検証の role の inline policy が、常駐を守る Deny・配信先の Bucket と鍵と alias・Config の service-linked role・recorder と delivery channel と retention configuration・集合の外のリージョンの Deny になっていません。"
+    error_message = "Config の検証の role の inline policy が、常駐を守る Deny・配信先の Bucket と鍵と alias・Config の service-linked role・recorder と delivery channel と retention configuration・使うリージョンの外の Deny になっていません。"
   }
 
   # Config の Action と、Config の service-linked role への権限は、この role だけが持つ（決定25）。apply の role の作成と読み取りは決定13 の分で、
@@ -255,6 +255,12 @@ run "config_role_follows_inputs" {
       DenyOtherKeyChange         = ["arn:aws:kms:*:222222222222:key/*", { "ForAnyValue:StringNotLike" = { "kms:ResourceAliases" = "alias/zzcfg*-sandbox-config" } }]
     })
     error_message = "ほかの alias を持つ鍵の変更の Deny と、provider の region の外の鍵の作成の Deny が、入力の接頭辞と region になっていません。"
+  }
+
+  # Config の Deny は、provider の region と us-east-1（使うリージョン）の外を拒む。
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Condition if s.Sid == "DenyConfigOutsideRegions"]) == jsonencode([{ StringNotEquals = { "aws:RequestedRegion" = ["us-east-1", "us-west-2"] } }])
+    error_message = "Config の Deny のリージョンが、provider の region（us-west-2）と us-east-1 になっていません。"
   }
 
   # tag の key は project に依らない字面（fixture の default_tags の key）で、値の接頭辞と usecase は入力に従う。
