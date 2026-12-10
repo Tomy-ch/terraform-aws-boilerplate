@@ -288,7 +288,7 @@ func Test_entries(t *testing.T) {
 		"audit-guardduty-replication-retry-check": {nil, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{
 				callerIdentity: callerOf(auditLA),
-				listJobs:       jobsOf(t, retryJob("j", guarddutyLanding.retryDescription(), "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
+				listJobs:       jobsOf(t, retryJob("j", guarddutyLanding.retryDescription(gdRetry(auditLanding)), "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
 			})
 		}, "", listJobs},
 		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {

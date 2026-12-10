@@ -506,8 +506,8 @@ var entries = map[string]entry{
 		},
 	},
 	"audit-config-replication-retry-check": {
-		run: func(_ options, c *client, t *terminal, _ organization) error {
-			return checkReplicationRetry(c, t.out, configLanding)
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkReplicationRetry(o, c, t.out, configLanding)
 		},
 	},
 	"audit-config-replication-retry": {
@@ -517,8 +517,8 @@ var entries = map[string]entry{
 		},
 	},
 	"audit-guardduty-replication-retry-check": {
-		run: func(_ options, c *client, t *terminal, _ organization) error {
-			return checkReplicationRetry(c, t.out, guarddutyLanding)
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkReplicationRetry(o, c, t.out, guarddutyLanding)
 		},
 	},
 	"audit-guardduty-replication-retry": {

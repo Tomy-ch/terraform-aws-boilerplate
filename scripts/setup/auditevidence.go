@@ -31,8 +31,6 @@ const (
 	auditLandingPolicyFile = "internal/landing/policy.tf"
 	// auditReplicationRule は、受けの Bucket から保管庫への複製のルールの ID（audit-evidence/ADR-0106 決定3）。
 	auditReplicationRule = "config-to-vault"
-	// auditRetryDescription は、Config の受けの Bucket の複製に失敗した版を運ぶ job の Description。
-	auditRetryDescription = auditReplicationRule + " FAILED retry"
 	// auditConfigDelivery は、Config の配信元のアカウントごとの文の Sid の接頭辞（Sid は接頭辞にアカウント ID を続ける）。
 	auditConfigDelivery = "AWSConfigBucketDelivery"
 )
@@ -82,9 +80,10 @@ var (
 	guarddutyLanding = landingWriter{token: "gd", rule: "guardduty-to-vault", label: "GuardDuty"}
 )
 
-// retryDescription は、その書き手の受けの Bucket の複製に失敗した版を運ぶ job の Description。確認はこれで job を見分ける。
-func (w landingWriter) retryDescription() string {
-	return w.rule + " FAILED retry"
+// retryDescription は、その書き手の受けの Bucket landing の複製に失敗した版を運ぶ job の Description。確認はこれで job を
+// 見分ける。Bucket の名前は project とアカウントを持つので、同じアカウントのほかの project の job と分かれる。
+func (w landingWriter) retryDescription(landing string) string {
+	return w.rule + " FAILED retry " + landing
 }
 
 func readCaller(c *client) (auditCaller, error) {
@@ -947,7 +946,7 @@ func createReplicationJob(o options, c *client, v auditVault, la auditCaller, w 
 	res, err := c.call("", "s3control", "create-job", "--account-id", la.account, "--no-confirmation-required",
 		"--operation", `{"S3ReplicateObject":{}}`, "--report", `{"Enabled":false}`, "--manifest-generator", string(generator),
 		"--priority", "10", "--role-arn", v.batchRoleARN, "--client-request-token", token,
-		"--description", w.retryDescription())
+		"--description", w.retryDescription(v.landing))
 	if err != nil {
 		return "", err
 	}
@@ -966,11 +965,13 @@ func createReplicationJob(o options, c *client, v auditVault, la auditCaller, w 
 // checkReplicationRetry は、log-archive のアカウントの資格情報で、retryReplication が書き手 lw について作った job のうち
 // 最も新しいもの（list-jobs が返す90日以内）が Complete で、失敗した task が無いことを確かめる。job は完了の report を
 // 保存しないので、版ごとの失敗の理由は読めない（audit-evidence/ADR-0106 の保証範囲）。
-func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
+func checkReplicationRetry(o options, c *client, w io.Writer, lw landingWriter) error {
 	la, err := readCaller(c)
 	if err != nil {
 		return err
 	}
+
+	description := lw.retryDescription(auditNamesFor(o.project, o.region, la, lw).landing)
 
 	var resp struct {
 		Jobs []struct {
@@ -998,7 +999,16 @@ func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
 	var latestAt time.Time
 
 	for i, j := range resp.Jobs {
-		if j.Description != lw.retryDescription() || j.Operation != "S3ReplicateObject" {
+		if j.Description != description {
+			continue
+		}
+
+		// Description の合う行の Operation が読めなければ、ほかの行へ進まずに止める（古い job を最新と取り違えない）。
+		if j.Operation == "" {
+			return xerrors.Wrap(errAWSResponse, "s3control list-jobs: Operation がありません")
+		}
+
+		if j.Operation != "S3ReplicateObject" {
 			continue
 		}
 
@@ -1026,6 +1036,7 @@ func checkReplicationRetry(c *client, w io.Writer, lw landingWriter) error {
 	fmt.Fprintf(w, "  最新の job %s（作成 %s）: task 全 %d・成功 %d・失敗 %d\n", j.JobID, latestAt.UTC().Format(time.RFC3339), *j.Progress.Total, *j.Progress.Succeeded, *j.Progress.Failed)
 	r.check(j.Status == "Complete", "最新の job の状態が Complete（"+j.Status+"）")
 	r.check(*j.Progress.Failed == 0, fmt.Sprintf("最新の job の失敗した task が無い（%d 件）", *j.Progress.Failed))
+	r.check(*j.Progress.Total > 0, fmt.Sprintf("最新の job が運んだ版が在る（task 全 %d 件。0 件なら FAILED の版が無いときに作った job）", *j.Progress.Total))
 
 	return r.result()
 }

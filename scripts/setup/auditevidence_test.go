@@ -742,9 +742,9 @@ func Test_landingWriter_retryDescription(t *testing.T) {
 	t.Run("複製のルールの ID に FAILED retry を続ける", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "config-to-vault FAILED retry", configLanding.retryDescription())
-		assert.Equal(t, auditRetryDescription, configLanding.retryDescription())
-		assert.Equal(t, "guardduty-to-vault FAILED retry", guarddutyLanding.retryDescription())
+		assert.Equal(t, "config-to-vault FAILED retry "+auditLanding, configLanding.retryDescription(auditLanding))
+		assert.Equal(t, auditRetryDescription, configLanding.retryDescription(auditLanding))
+		assert.Equal(t, "guardduty-to-vault FAILED retry x", guarddutyLanding.retryDescription("x"))
 	})
 }
 
@@ -2092,13 +2092,16 @@ func Test_checkReplicationAlarms(t *testing.T) {
 	})
 }
 
+// auditRetryDescription は、Config の受けの Bucket の複製に失敗した版を運ぶ job の Description。
+const auditRetryDescription = "config-to-vault FAILED retry " + auditLanding
+
 const (
 	retryToken     = "config-replication-retry-20261126T000000.000000000Z"
 	retryGenerator = `{"S3JobManifestGenerator":{"EnableManifestOutput":false,"ExpectedBucketOwner":"` + auditLA +
 		`","Filter":{"EligibleForReplication":true,"ObjectReplicationStatuses":["FAILED"]},"SourceBucket":"arn:aws:s3:::` + auditLanding + `"}}`
 	createJob = "s3control create-job --account-id " + auditLA + ` --no-confirmation-required --operation {"S3ReplicateObject":{}} --report {"Enabled":false}` +
 		" --manifest-generator " + retryGenerator + " --priority 10 --role-arn " + auditBatchARN + " --client-request-token " + retryToken +
-		" --description config-to-vault FAILED retry"
+		" --description config-to-vault FAILED retry " + auditLanding
 	describeJob = "s3control describe-job --account-id " + auditLA + " --job-id job-1"
 )
 
@@ -2421,7 +2424,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 
 		var out bytes.Buffer
 
-		err := checkReplicationRetry(testClient(f), &out, guarddutyLanding)
+		err := checkReplicationRetry(testOptions(), testClient(f), &out, guarddutyLanding)
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out.String(), "❌ この入口が作った job が90日以内に在る")
 		assert.Contains(t, out.String(), "GuardDuty の複製に失敗した版を運ぶ job")
@@ -2433,7 +2436,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 		var out bytes.Buffer
 
 		f := newFakeAWS(t, map[string]awsResult{callerIdentity: callerOf(auditLA), listJobs: r})
-		err := checkReplicationRetry(testClient(f), &out, configLanding)
+		err := checkReplicationRetry(testOptions(), testClient(f), &out, configLanding)
 
 		return out.String(), err
 	}
@@ -2442,6 +2445,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 		foundLine  = "この入口が作った job が90日以内に在る"
 		statusLine = "最新の job の状態が Complete"
 		failedLine = "最新の job の失敗した task が無い"
+		totalLine  = "最新の job が運んだ版が在る"
 	)
 
 	t.Run("最新の job が Complete で失敗が無ければ通し、件数を出す", func(t *testing.T) {
@@ -2452,7 +2456,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 			retryJob("new", auditRetryDescription, "Complete", "2026-11-20T00:00:00.500000+00:00", 4, 0),
 		))
 		require.NoError(t, err)
-		assert.Equal(t, 3, strings.Count(out, "✅"))
+		assert.Equal(t, 4, strings.Count(out, "✅"))
 		assert.Contains(t, out, "最新の job new（作成 2026-11-20T00:00:00Z）: task 全 4・成功 4・失敗 0")
 	})
 
@@ -2479,7 +2483,10 @@ func Test_checkReplicationRetry(t *testing.T) {
 		}, []string{statusLine + "（Active）"}, []string{foundLine, failedLine}},
 		"最新の job に失敗した task が在る": {func(t *testing.T) awsResult {
 			return jobsOf(t, retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 2, 1))
-		}, []string{failedLine + "（1 件）"}, []string{foundLine, statusLine}},
+		}, []string{failedLine + "（1 件）"}, []string{foundLine, statusLine, totalLine}},
+		"最新の job の task が 0 件": {func(t *testing.T) awsResult {
+			return jobsOf(t, retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 0, 0))
+		}, []string{totalLine + "（task 全 0 件"}, []string{foundLine, statusLine, failedLine}},
 		"古い job が Complete で最新が Failed": {func(t *testing.T) awsResult {
 			return jobsOf(t,
 				retryJob("new", auditRetryDescription, "Failed", "2026-11-21T00:00:00+00:00", 0, 0),
@@ -2531,6 +2538,12 @@ func Test_checkReplicationRetry(t *testing.T) {
 
 			return jobsOf(t, j)
 		},
+		"Description の合う行に Operation が無い": func(t *testing.T) awsResult {
+			j := retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)
+			delete(j, "Operation")
+
+			return jobsOf(t, j)
+		},
 		"JobId が空": func(t *testing.T) awsResult {
 			return jobsOf(t, retryJob("", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0))
 		},
@@ -2556,7 +2569,7 @@ func Test_checkReplicationRetry(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{callerIdentity: ok(`{}`)})
-		err := checkReplicationRetry(testClient(f), &bytes.Buffer{}, configLanding)
+		err := checkReplicationRetry(testOptions(), testClient(f), &bytes.Buffer{}, configLanding)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Equal(t, []string{callerIdentity}, f.joined())
 	})
