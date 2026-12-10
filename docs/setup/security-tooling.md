@@ -142,7 +142,7 @@ make setup-security-tooling-export-check PROFILE=<security の profile>
 - 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
 - 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から log-archive のアカウントの ID を読み、GuardDuty の受けの Bucket の ARN（`<project>-log-archive-audit-gd-<log-archive のアカウント>-<provider の region>-an`）を組む。一覧に log-archive が無ければ、書き出し先を読まずに止まる
 - 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその受けの Bucket の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
-- 状態が `PUBLISHING` でも、保管庫に object が届いたことにはならない。書き出し先を置いた（作り直した）時刻より後に生まれたか更新された finding が出た後に、log-archive のアカウントの資格情報で、GuardDuty の受けの Bucket のアクセスログ（Log Group `<project>-log-archive-audit-access-log`）で GuardDuty の主体の `REST.PUT.OBJECT` が 200 であることと、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下にその時刻より後の replica が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
+- 状態が `PUBLISHING` でも、保管庫に object が届いたことにはならない。書き出し先を置いた（作り直した）時刻より後に生まれたか更新された finding が出た後に、log-archive のアカウントの資格情報で、GuardDuty の受けの Bucket のアクセスログ（Log Group `<project>-log-archive-audit-access-log`）で GuardDuty の主体の `REST.PUT.OBJECT` が 200 であることと、その要求の key と同じ key の replica が保管庫に在ること（`aws s3api head-object` の `ReplicationStatus` が `REPLICA`）を人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
 - 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、GuardDuty の受けの Bucket のアクセスログで GuardDuty の主体の要求の status を読み、受けの Bucket の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。保管庫の Bucket Policy は変えない
 - 受けの Bucket に object が在って保管庫に replica が無ければ、受けの Bucket の object の複製の状態（`aws s3api head-object` の `ReplicationStatus`）を読む。`PENDING` なら複製を待つ（多くは15分以内）。`FAILED` なら複製の失敗で、`make setup-audit-evidence-guardduty-replication-retry` で運ぶ（[audit-evidence の手順書](audit-evidence.md) の 4）
 
@@ -158,6 +158,6 @@ make setup-security-tooling-export-check PROFILE=<security の profile>
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
 
 - 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
-- GuardDuty が、Object Lock の既定の保持を持つ保管庫へ finding を書けること。書き出しの前に作ると公式が書く folder（`AWSLogs/<アカウント>/GuardDuty/<リージョン>`）を作らずに書けること。3.6 が状態と object を読むまで分からない
-- 書き出し先の作成が、呼び手の資格情報で保管庫を確かめるか。確かめるなら、security の CI の role は保管庫への `s3:GetBucketLocation`・`s3:PutObject` を持たないので、作成が落ちる
+- GuardDuty が、folder の在る GuardDuty の受けの Bucket へ finding を書けること。3.6 が状態と、最初の finding の後のアクセスログと replica を読むまで分からない
+- 書き出し先の作成が、呼び手の資格情報で受けの Bucket を確かめるか。security の CI の role は受けの Bucket への `s3:GetBucketLocation`・`s3:PutObject` を持つが、受けの Bucket の Bucket Policy はその role を許さないので、確かめるなら作成が落ちる
 - `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）
