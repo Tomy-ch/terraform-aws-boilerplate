@@ -157,10 +157,10 @@ func judgeEc2DefaultsItem(region string, item ec2DefaultsItem, state ec2Defaults
 		region, item.path, item.policy, got, item.want, ec2ManagedByKey, state.managedBy, ec2ManagedByPolicy), nil
 }
 
-// checkEc2Defaults は、3.15 手順5: -env のメンバーアカウントの、使えるすべてのリージョンで、ec2-defaults が値を課す項目の
+// checkEc2Defaults は、3.15 手順5: -env のメンバーアカウントの、使えるリージョンのうち使うリージョンで、ec2-defaults が値を課す項目の
 // それぞれが、課した値であり declarative policy の管理であることを確かめる。値の違いと account の管理は ❌ にして残りも
-// 判定し、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止める。課す項目かリージョンが1つも無ければ、
-// 何も判定しないのでエラーにする。
+// 判定し、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止める。課す項目か読むリージョンが1つも無ければ、
+// 何も判定しないのでエラーにする。使うリージョンの外は読まずに名指して出す（checkEc2Impact と同じ）。
 func checkEc2Defaults(o options, c *client, w io.Writer, org organization) error {
 	policy, err := readEc2Policy(o.readFile, o.usecase)
 	if err != nil {
@@ -198,6 +198,13 @@ func checkEc2Defaults(o options, c *client, w io.Writer, org organization) error
 	r := newReport(w, "env "+o.env+" のアカウントの、ec2-defaults が課す値と管理主体（3.15 手順5）")
 	r.check(true, "資格情報のアカウントが、組織の "+name+" と同じ ID である")
 	r.check(true, fmt.Sprintf("使えるリージョンを読んだ（%d: %s）", len(regions), strings.Join(regions, "・")))
+
+	regions, skipped := splitEc2Regions(o.region, regions)
+	printEc2Skipped(w, skipped, ec2SkippedValues)
+
+	if len(regions) == 0 {
+		return xerrors.Wrap(errAWSResponse, "ec2 describe-regions: 使えるリージョンに、読む使うリージョン（"+o.region+" と us-east-1）が1つもありません")
+	}
 
 	fmt.Fprintln(w, "# 判定しない項目（ec2-defaults が値を課さない）")
 
