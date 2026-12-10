@@ -15,7 +15,7 @@ import (
 
 const (
 	cleanMain = `module "organization_baseline" {
-	source = "../../usecases/organization-baseline"
+	source = "../../../usecases/organization-baseline"
 
 	bootstrapping = []
 }
@@ -74,6 +74,13 @@ func tree(main, providers string) map[string]string {
 func Test_treeCheck(t *testing.T) {
 	t.Parallel()
 
+	t.Run("見る source は、identity root から usecases/organization-baseline を指す", func(t *testing.T) {
+		t.Parallel()
+
+		// 固定値は同じ定数を使うので、定数の深さの誤りはほかのケースでは落ちない。
+		assert.Equal(t, "usecases/organization-baseline", path.Join(identityDir, orgBaselineSource))
+	})
+
 	t.Run("desc は段2-4 の前提を名指し、aws を起動せずに木の判定を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -106,15 +113,15 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			want:  verdict{ok: true},
 		},
 		"bootstrapping を省いた形（既定の []）も ok": {
-			files: tree("module \"organization_baseline\" {\n  source = \"../../usecases/organization-baseline\"\n}\n", cleanProviders),
+			files: tree("module \"organization_baseline\" {\n  source = \"../../../usecases/organization-baseline\"\n}\n", cleanProviders),
 			want:  verdict{ok: true},
 		},
 		"bootstrapping にアカウントが在れば NG": {
-			files: tree("module \"organization_baseline\" {\n  source        = \"../../usecases/organization-baseline\"\n  bootstrapping = [\"security\", \"log-archive\"]\n}\n", cleanProviders),
+			files: tree("module \"organization_baseline\" {\n  source        = \"../../../usecases/organization-baseline\"\n  bootstrapping = [\"security\", \"log-archive\"]\n}\n", cleanProviders),
 			want:  verdict{reason: "env/admin/identity/main.tf: bootstrapping に立ち上げの中のアカウントが 2 個在る"},
 		},
 		"bootstrapping が直書きでなければ、読めないものとして NG": {
-			files: tree("module \"organization_baseline\" {\n  source        = \"../../usecases/organization-baseline\"\n  bootstrapping = local.waves\n}\n", cleanProviders),
+			files: tree("module \"organization_baseline\" {\n  source        = \"../../../usecases/organization-baseline\"\n  bootstrapping = local.waves\n}\n", cleanProviders),
 			want:  verdict{reason: "env/admin/identity/main.tf: bootstrapping が、リストの直書きではない"},
 		},
 		"bootstrapping が空でも、provider が module の出力を参照すれば NG": {
@@ -122,19 +129,19 @@ func Test_bootstrapFreeTree(t *testing.T) {
 			want:  verdict{reason: "env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する"},
 		},
 		"両方が崩れていれば、両方の理由を出す": {
-			files: tree("module \"organization_baseline\" {\n  source        = \"../../usecases/organization-baseline\"\n  bootstrapping = [\"sandbox\"]\n}\n", memberProvider),
+			files: tree("module \"organization_baseline\" {\n  source        = \"../../../usecases/organization-baseline\"\n  bootstrapping = [\"sandbox\"]\n}\n", memberProvider),
 			want:  verdict{reason: "env/admin/identity/main.tf: bootstrapping に立ち上げの中のアカウントが 1 個在る。env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する"},
 		},
 		"organization-baseline の module が無ければ、検査の対象を失ったものとして NG": {
 			files: tree("module \"other\" {\n  source = \"../../usecases/state-backend\"\n}\n", cleanProviders),
-			want:  verdict{reason: "source が ../../usecases/organization-baseline の module が1つではない（0 個）"},
+			want:  verdict{reason: "source が ../../../usecases/organization-baseline の module が1つではない（0 個）"},
 		},
 		"organization-baseline の module が2つなら NG": {
 			files: map[string]string{
 				identityDir + "/main.tf":  cleanMain,
-				identityDir + "/extra.tf": "module \"organization_baseline_2\" {\n  source = \"../../usecases/organization-baseline\"\n}\n",
+				identityDir + "/extra.tf": "module \"organization_baseline_2\" {\n  source = \"../../../usecases/organization-baseline\"\n}\n",
 			},
-			want: verdict{reason: "source が ../../usecases/organization-baseline の module が1つではない（2 個）"},
+			want: verdict{reason: "source が ../../../usecases/organization-baseline の module が1つではない（2 個）"},
 		},
 		".tf が1つも無ければ NG": {
 			files: map[string]string{},

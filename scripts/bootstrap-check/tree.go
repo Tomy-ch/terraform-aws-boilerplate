@@ -15,7 +15,7 @@ const (
 	// identityDir は、管理アカウントの identity root（リポジトリの直下からのパス）。
 	identityDir = "env/admin/identity"
 	// orgBaselineSource は、bootstrapping を受ける organization-baseline の module の source。
-	orgBaselineSource = "../../usecases/organization-baseline"
+	orgBaselineSource = "../../../usecases/organization-baseline"
 
 	treeCheckDesc = "段2-4 の前提 " + identityDir + " が立ち上げの中のメンバーアカウントを持たない"
 )
