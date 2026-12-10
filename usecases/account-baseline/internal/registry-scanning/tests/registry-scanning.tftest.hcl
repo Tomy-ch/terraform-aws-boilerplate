@@ -23,6 +23,20 @@ run "enhanced_continuous_for_all_repositories_per_region" {
   }
 }
 
+# home が us-east-1 なら、使うリージョンは1つになる（modules/default-regions）。
+run "single_region" {
+  command = plan
+
+  variables {
+    regions = ["us-east-1"]
+  }
+
+  assert {
+    condition     = keys(aws_ecr_registry_scanning_configuration.this) == ["us-east-1"] && aws_ecr_registry_scanning_configuration.this["us-east-1"].region == "us-east-1"
+    error_message = "リージョンが1つの集合で、そのリージョンにちょうど1つ置かれていません。"
+  }
+}
+
 run "empty_regions" {
   command = plan
 

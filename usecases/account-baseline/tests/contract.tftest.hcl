@@ -152,12 +152,12 @@ run "every_other_env_has_config_and_password_policy" {
   }
 
   assert {
-    condition     = length(module.registry_scanning) == 1
-    error_message = "security に registry のスキャンの設定を置いていません。"
+    condition     = length(module.registry_scanning) == 1 && sort(keys(module.registry_scanning[0].configurations)) == tolist(["ap-northeast-1", "us-east-1"])
+    error_message = "security の使うリージョン（ap-northeast-1 と us-east-1）に、registry のスキャンの設定が置かれていません。"
   }
 }
 
-# sandbox は Config を置かないが、registry のスキャンの設定は置く（Inspector の範囲に在る）。
+# Config の除外を Inspector の対象判定に流用すると、このケースが落ちる（account-baseline/ADR-0105 決定2）。
 run "sandbox_has_registry_scanning" {
   command = plan
 
