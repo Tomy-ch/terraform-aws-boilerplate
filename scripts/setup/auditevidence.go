@@ -65,6 +65,8 @@ type auditVault struct {
 	landingRule       string
 	replicationAlarms []string
 	batchRoleARN      string
+	// rowPrefix は、受けの Bucket の行の頭（landingRowPrefix）。
+	rowPrefix string
 }
 
 // landingWriter は、受けの Bucket の書き手の種類（audit-evidence/ADR-0106 決定1）。token は名前の
@@ -112,6 +114,16 @@ type auditDecl struct {
 	configSources []string
 	vault         map[string]string
 	landing       map[string]string
+	guardduty     *auditGuardDutyDecl
+}
+
+// auditGuardDutyDecl は、workload root が渡す GuardDuty の書き手。env は委任管理者のアカウントを引くアカウントの ID の
+// 対応表の env、regions は detector のリージョン（folder を置くリージョン）、landing は GuardDuty の受けの Bucket の
+// Bucket Policy の文の Sid と Effect。
+type auditGuardDutyDecl struct {
+	env     string
+	regions []string
+	landing map[string]string
 }
 
 // readAuditDecl は、-usecase の workload root の module "audit_evidence" の retention_days と local.config_source_envs の
@@ -189,7 +201,114 @@ func readAuditDecl(o options) (auditDecl, error) {
 		return auditDecl{}, err
 	}
 
+	if d.guardduty, err = readGuardDutyWriter(body); err != nil {
+		return auditDecl{}, err
+	}
+
+	if d.guardduty != nil {
+		if d.guardduty.landing, err = readPolicySids(landing, "", "deny_statements", "folder_writer_statements", "guardduty_statements"); err != nil {
+			return auditDecl{}, err
+		}
+	}
+
 	return d, nil
+}
+
+// readGuardDutyWriter は、locals の audit_evidence_writers の guardduty を読む。guardduty が無ければ nil。account_id は
+// local.account_ids["<env>"] の形、detectors はリージョンの名前を字面のキーに持つ1件以上の object でなければ errDeclShape。
+func readGuardDutyWriter(body *hclsyntax.Body) (*auditGuardDutyDecl, error) {
+	attr, err := singleLocal(body, "audit_evidence_writers")
+	if err != nil {
+		return nil, err
+	}
+
+	writers, ok := attr.Expr.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return nil, xerrors.Wrap(errDeclShape, "locals の audit_evidence_writers が object の式ではありません")
+	}
+
+	var values []hclsyntax.Expression
+
+	for _, item := range writers.Items {
+		if objectKey(item.KeyExpr) == "guardduty" {
+			values = append(values, item.ValueExpr)
+		}
+	}
+
+	if len(values) == 0 {
+		return nil, nil //nolint:nilnil // guardduty を渡さない root は GuardDuty の受けの Bucket を持たない
+	}
+
+	writer, ok := values[0].(*hclsyntax.ObjectConsExpr)
+	if len(values) != 1 || !ok {
+		return nil, xerrors.Wrap(errDeclShape, "audit_evidence_writers の guardduty がただ1つの object の式ではありません")
+	}
+
+	var (
+		envs      []string
+		detectors []*hclsyntax.ObjectConsExpr
+	)
+
+	for _, item := range writer.Items {
+		switch objectKey(item.KeyExpr) {
+		case "account_id":
+			env, ok := accountIDsEnv(item.ValueExpr)
+			if !ok {
+				return nil, xerrors.Wrap(errDeclShape, `guardduty の account_id が local.account_ids["<env>"] の形ではありません`)
+			}
+
+			envs = append(envs, env)
+		case "detectors":
+			d, ok := item.ValueExpr.(*hclsyntax.ObjectConsExpr)
+			if !ok {
+				return nil, xerrors.Wrap(errDeclShape, "guardduty の detectors が object の式ではありません")
+			}
+
+			detectors = append(detectors, d)
+		}
+	}
+
+	if len(envs) != 1 || len(detectors) != 1 {
+		return nil, xerrors.Wrap(errDeclShape, "guardduty の account_id と detectors がそれぞれただ1つではありません")
+	}
+
+	g := &auditGuardDutyDecl{env: envs[0]}
+
+	for _, item := range detectors[0].Items {
+		region := objectKey(item.KeyExpr)
+		if !regionName.MatchString(region) || slices.Contains(g.regions, region) {
+			return nil, xerrors.Wrap(errDeclShape, "guardduty の detectors のキーが、重複の無いリージョンの名前の字面ではありません")
+		}
+
+		g.regions = append(g.regions, region)
+	}
+
+	if len(g.regions) == 0 {
+		return nil, xerrors.Wrap(errDeclShape, "guardduty の detectors が空です")
+	}
+
+	slices.Sort(g.regions)
+
+	return g, nil
+}
+
+// accountIDsEnv は、local.account_ids["<env>"] の形の式の env。
+func accountIDsEnv(expr hclsyntax.Expression) (string, bool) {
+	t, diags := hcl.AbsTraversalForExpr(expr)
+	if diags.HasErrors() || len(t) != 3 || t.RootName() != "local" {
+		return "", false
+	}
+
+	attr, isAttr := t[1].(hcl.TraverseAttr)
+	index, isIndex := t[2].(hcl.TraverseIndex)
+
+	if !isAttr || !isIndex || attr.Name != "account_ids" || index.Key.IsNull() || index.Key.Type() != cty.String {
+		return "", false
+	}
+
+	env := index.Key.AsString()
+
+	return env, auditSourceEnv.MatchString(env)
 }
 
 // configSourceEnvs は、locals の config_source_envs の字面（重複の無い env の名前の list。空の list でもよい）の要素。
@@ -342,6 +461,15 @@ func literalText(expr hclsyntax.Expression) string {
 	return v.AsString()
 }
 
+// landingRowPrefix は、受けの Bucket の行の頭。Config の受けの Bucket の行は頭を持たない。
+func landingRowPrefix(w landingWriter) string {
+	if w == configLanding {
+		return ""
+	}
+
+	return w.label + " の"
+}
+
 // auditNames は、log-archive のアカウント la の保管庫と Config の受けの Bucket の名前を組む。
 func auditNames(project, region string, la auditCaller) auditVault {
 	return auditNamesFor(project, region, la, configLanding)
@@ -373,6 +501,7 @@ func auditNamesFor(project, region string, la auditCaller, w landingWriter) audi
 		landingARN:        s3ARN + landing + suffix,
 		landingRule:       w.rule,
 		replicationAlarms: []string{landing + "-replication-failed", landing + "-replication-delayed"},
+		rowPrefix:         landingRowPrefix(w),
 		batchRoleARN:      "arn:" + la.partition + ":iam::" + la.account + ":role/" + landing + "-batch-replication",
 	}
 }
@@ -411,6 +540,26 @@ func checkAuditVault(o options, c *client, w io.Writer) error {
 			func() error { return checkLandingReplication(c, r, v) },
 			func() error { return checkReplicationAlarms(c, r, v) },
 		)
+	}
+
+	// GuardDuty の受けの Bucket は、GuardDuty の書き手を渡すときだけ在る。
+	if g := d.guardduty; g != nil {
+		vg := auditNamesFor(o.project, o.region, la, guarddutyLanding)
+		steps = append(steps,
+			func() error { return checkLandingObjectLock(c, r, vg) },
+			func() error {
+				return checkAuditBucketPolicy(c, r, vg.landing, "GuardDuty の受けの Bucket の Bucket Policy ", g.landing, 0)
+			},
+			func() error { return checkLandingReplication(c, r, vg) },
+			func() error { return checkReplicationAlarms(c, r, vg) },
+			func() error { return checkGuardDutyFolders(c, r, vg, la, o.project, g) },
+		)
+	} else {
+		steps = append(steps, func() error {
+			fmt.Fprintln(w, "  GuardDuty の受けの Bucket は確かめていません（宣言の書き手に guardduty が無い）")
+
+			return nil
+		})
 	}
 
 	for _, step := range steps {
@@ -645,7 +794,7 @@ func checkLandingObjectLock(c *client, r *report, v auditVault) error {
 		return err
 	}
 
-	r.check(!found || resp.Config == nil || resp.Config.Enabled != "Enabled", "受けの Bucket の Object Lock が有効でない")
+	r.check(!found || resp.Config == nil || resp.Config.Enabled != "Enabled", v.rowPrefix+"受けの Bucket の Object Lock が有効でない")
 
 	return nil
 }
@@ -692,10 +841,10 @@ func checkLandingReplication(c *client, r *report, v auditVault) error {
 	}
 
 	one := len(rules) == 1 && rules[0].ID == v.landingRule
-	r.check(one, fmt.Sprintf("受けの Bucket の複製のルールがただ1つの %s（%d 件）", v.landingRule, len(rules)))
+	r.check(one, fmt.Sprintf("%s受けの Bucket の複製のルールがただ1つの %s（%d 件）", v.rowPrefix, v.landingRule, len(rules)))
 
 	if one {
-		r.check(replicatesToVault(rules, v), "複製のルールが Enabled で、送り先が保管庫")
+		r.check(replicatesToVault(rules, v), v.rowPrefix+"複製のルールが Enabled で、送り先が保管庫")
 	}
 
 	return nil
@@ -726,7 +875,7 @@ func eachReplicationAlarm(c *client, r *report, v auditVault, each func(label st
 		return err
 	}
 
-	labels := []string{"複製の失敗", "複製の滞り"}
+	labels := []string{v.rowPrefix + "複製の失敗", v.rowPrefix + "複製の滞り"}
 
 	for i, name := range v.replicationAlarms {
 		var got []metricAlarm
@@ -742,6 +891,52 @@ func eachReplicationAlarm(c *client, r *report, v auditVault, each func(label st
 		if len(got) == 1 {
 			each(labels[i], got[0])
 		}
+	}
+
+	return nil
+}
+
+// checkGuardDutyFolders は、GuardDuty の受けの Bucket に、detector のリージョンごとの folder
+// （AWSLogs/<委任管理者のアカウント>/GuardDuty/<リージョン>/）が 0 byte で在ることを確かめる（audit-evidence/ADR-0106
+// 決定9）。委任管理者のアカウントの ID は、アカウントの ID の対応表から宣言の env で引く。行にアカウントの ID は載せない。
+func checkGuardDutyFolders(c *client, r *report, v auditVault, la auditCaller, project string, g *auditGuardDutyDecl) error {
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return err
+	}
+
+	ids, err := auditAccountIDs(c, la, project, org)
+	if err != nil {
+		return err
+	}
+
+	account := ids[g.env]
+	if account == "" {
+		return xerrors.Wrap(errPrecondition, "アカウントの ID の対応表に、GuardDuty の書き手の env "+g.env+" がありません")
+	}
+
+	for _, region := range g.regions {
+		// folder の key は、その key を接頭辞に持つ key の辞書順で最初に来る。
+		var resp struct {
+			KeyCount *int `json:"KeyCount"`
+			Contents []struct {
+				Key  string `json:"Key"`
+				Size *int64 `json:"Size"`
+			} `json:"Contents"`
+		}
+
+		key := "AWSLogs/" + account + "/GuardDuty/" + region + "/"
+
+		if err := c.read(&resp, "s3api", "list-objects-v2", "--bucket", v.landing, "--prefix", key, "--max-keys", "1", "--no-paginate"); err != nil {
+			return quietAWS("s3api list-objects-v2", err)
+		}
+
+		if resp.KeyCount == nil || *resp.KeyCount != len(resp.Contents) || len(resp.Contents) > 1 || len(resp.Contents) == 1 && resp.Contents[0].Size == nil {
+			return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: KeyCount か Contents の Size を読めません")
+		}
+
+		found := len(resp.Contents) == 1 && resp.Contents[0].Key == key
+		r.check(found && *resp.Contents[0].Size == 0, fmt.Sprintf("GuardDuty の受けの Bucket に %s の folder（AWSLogs/<%s>/GuardDuty/%s/）が 0 byte で在る", region, g.env, region))
 	}
 
 	return nil
