@@ -185,24 +185,33 @@ func run(args []string, out io.Writer, d deps) error {
 		return errSession
 	}
 
-	found, err := keyEvents(d, "", regions, start, keys)
+	used := regionList(o.rootRegion, nil)
+
+	found, err := keyEvents(d, "", regions, used, start, keys)
 	if err != nil {
 		return err
 	}
 
 	// session の role は plan か apply で必ず何かを呼ぶので、event が1件も見えないのは、反映の遅れか取りこぼしである。
+	// 引けなかったリージョンが在れば、そこに event が在りうるので名指す。
 	if found.seen == 0 {
+		printUnreadRegions(out, found.unreadRegions)
+
 		return errNoEvents
 	}
 
 	if o.memberProfile != "" && len(found.members) > 0 {
-		more, err := keyEvents(d, o.memberProfile, regions, start, found.members)
+		// メンバーでは、使うリージョンの外の人の要求を SCP（deny-enable-region）が拒むので、使うリージョンだけを引く。
+		memberRegions := used
+
+		more, err := keyEvents(d, o.memberProfile, memberRegions, used, start, found.members)
 		if err != nil {
 			return err
 		}
 
 		found.failed = append(found.failed, more.failed...)
 		found.unread += more.unread
+		found.memberSkipped = slices.DeleteFunc(slices.Clone(regions), func(r string) bool { return slices.Contains(memberRegions, r) })
 		sortEvents(found.failed)
 	}
 
@@ -423,15 +432,28 @@ type keyFindings struct {
 	// seen は読めた event の数、unread は読めなかった event の数。
 	seen   int
 	unread int
+	// memberSkipped は、メンバーの key を引かなかったリージョン（使うリージョンの外）。
+	memberSkipped []string
+	// unreadRegions は、使うリージョンの外で引けなかったリージョン。メンバーの profile では SCP が拒む。
+	unreadRegions []string
 }
 
-// keyEvents は、key ごと・リージョンごとに event を引きます。
-func keyEvents(d deps, profile string, regions []string, start string, keys []string) (keyFindings, error) {
+// keyEvents は、key ごと・リージョンごとに event を引きます。used の外のリージョンで引けなければ、止まらずにそのリージョンを
+// unreadRegions に名指します（メンバーの profile では、使うリージョンの外の人の要求を SCP が拒む）。used の中で引けなければ止まる。
+func keyEvents(d deps, profile string, regions, used []string, start string, keys []string) (keyFindings, error) {
 	var f keyFindings
 
 	for _, key := range keys {
 		for _, region := range regions {
 			events, unread, err := lookup(d, profile, region, "AccessKeyId", key, start)
+			if err != nil && !slices.Contains(used, region) && xerrors.Is(err, errAWS) {
+				if !slices.Contains(f.unreadRegions, region) {
+					f.unreadRegions = append(f.unreadRegions, region)
+				}
+
+				continue
+			}
+
 			if err != nil {
 				return keyFindings{}, err
 			}
@@ -486,10 +508,27 @@ func report(out io.Writer, f keyFindings, keys int, memberChecked, raw bool) err
 		fmt.Fprintf(out, "⚠️ 形の読めない event %d 件は数えていません\n", f.unread)
 	}
 
+	if len(f.memberSkipped) > 0 {
+		fmt.Fprintf(out, "⚠️ メンバーの key は、使うリージョンの外の %d リージョン（%s）で引いていません。SCP が人の要求を拒むためです。"+
+			"例外の CI の role のそこでの失敗は、この手順では読めません\n", len(f.memberSkipped), strings.Join(f.memberSkipped, "・"))
+	}
+
+	printUnreadRegions(out, f.unreadRegions)
+
 	_, err := fmt.Fprintf(out, "CloudTrail: session の key %d 件、メンバーの key %d 件、読めた event %d 件、失敗した event %d 件\n",
 		keys, len(f.members), f.seen, len(f.failed))
 
 	return err
+}
+
+// printUnreadRegions は、session の key を引けなかった使うリージョンの外のリージョンを名指します。
+func printUnreadRegions(out io.Writer, regions []string) {
+	if len(regions) == 0 {
+		return
+	}
+
+	fmt.Fprintf(out, "⚠️ session の key を、使うリージョンの外の %d リージョン（%s）で引けませんでした。そのリージョンの event は確かめていません"+
+		"（メンバーの profile なら、SCP が拒んだことが考えられます）\n", len(regions), strings.Join(regions, "・"))
 }
 
 // eventLine は、失敗した event を公開の文法の1行にします。
