@@ -83,6 +83,31 @@ override_resource {
   values          = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-batch-replication" }
 }
 
+override_resource {
+  target          = module.audit_evidence.module.guardduty_landing[0].aws_s3_bucket.this
+  override_during = plan
+  values = {
+    id                  = "tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    arn                 = "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an"
+    acceleration_status = null
+    acl                 = null
+    policy              = null
+    request_payer       = null
+  }
+}
+
+override_resource {
+  target          = module.audit_evidence.module.guardduty_landing[0].aws_iam_role.replication
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication" }
+}
+
+override_resource {
+  target          = module.audit_evidence.module.guardduty_landing[0].aws_iam_role.batch_replication
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-batch-replication" }
+}
+
 run "policy_input" {
   command = plan
 }

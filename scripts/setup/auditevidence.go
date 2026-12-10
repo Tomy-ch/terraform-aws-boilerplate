@@ -28,7 +28,7 @@ const (
 	// auditPolicyFile と auditLandingPolicyFile は、module の source の中で、保管庫と Config の受けの Bucket の
 	// Bucket Policy の文を持つファイル。
 	auditPolicyFile        = "internal/archive-bucket/policy.tf"
-	auditLandingPolicyFile = "internal/config-landing/policy.tf"
+	auditLandingPolicyFile = "internal/landing/policy.tf"
 	// auditReplicationRule は、受けの Bucket から保管庫への複製のルールの ID（audit-evidence/ADR-0106 決定3）。
 	auditReplicationRule = "config-to-vault"
 	// auditRetryDescription は、複製に失敗した版を運ぶ job の Description。確認はこれで job を見分ける。

@@ -1,4 +1,4 @@
-# ADR-0106: Config の配信は受けの Bucket で受け、同じリージョンの複製で保管庫へ運ぶ
+# ADR-0106: Config の配信と GuardDuty の finding の書き出しは、書き手ごとの受けの Bucket で受け、同じリージョンの複製で保管庫へ運ぶ
 
 - Status: Accepted
 - Date: 2026-12-03
@@ -11,16 +11,19 @@ AWS Config は、Object Lock の既定の保持を有効にした Bucket への�
 
 S3 の複製は、Object Lock を持たない Bucket から Object Lock の既定の保持を持つ Bucket へ運べる。保持を持たない object の replica には、宛先の既定の保持が掛かる（Amazon S3 User Guide「What is replicated with replication configurations」）。同じアカウントの複製は、複製の role の IAM の権限で書く（同「Setting up permissions for live replication」）。S3 Lifecycle は、複製が済んでいない版（`PENDING`・`FAILED`）を失効させない。`FAILED` の版は自動で再試行されず、S3 Batch Replication でしか運べない（同「S3 Lifecycle and S3 Replication」）。
 
+GuardDuty User Guide「Exporting generated findings to Amazon S3」は Object Lock に触れない。書き出しの前に `AWSLogs/<account>/GuardDuty/<Region>` の folder を作り、GuardDuty は folder を作らないと書き、書き出しを設定する主体に `s3:GetBucketLocation`・`s3:PutObject` を求める。保管庫はサービスでない主体の書き込みを拒むので、保管庫に folder を置けない。
+
 ## Decision
 
-1. Config の配信を受ける Bucket（受けの Bucket）を、保管庫と同じアカウントとリージョンに、`writers.config_source_accounts` が空でないときに1つ置く。名前は `<project>-<env>-audit-cfg-<account_id>-<region>-an` とし、公開契約とする。Object Lock を持たず、versioning を有効にする。
+1. 書き手の種類ごとに、受けの Bucket を保管庫と同じアカウントとリージョンに1つ置く。Config の受けの Bucket は `writers.config_source_accounts` が空でないときに置き、名前を `<project>-<env>-audit-cfg-<account_id>-<region>-an` とする。GuardDuty の受けの Bucket は `writers.guardduty` が在るときに置き、名前を `<project>-<env>-audit-gd-<account_id>-<region>-an` とする。名前は公開契約とする。どちらも Object Lock を持たず、versioning を有効にする。書き手の種類を1つの Bucket に混ぜないのは、名前が受けるものを表し、一方の書き手の変更が他方の宛先に触れないようにするためである。
 2. 受けの Bucket の暗号化は証跡の鍵の SSE-KMS とし、Bucket Key を使わない。
-3. 受けの Bucket から保管庫へ、`AWSLogs/` の下の SSE-KMS の object を、同じリージョンの複製の1ルールで運ぶ。replica の鍵は証跡の鍵とする。delete marker を複製しない。複製の metrics を有効にし、S3 Replication Time Control を使わない。
-4. 複製の role はこのユースケースが持ち、名前を `<project>-<env>-audit-cfg-replication` とする。IAM の権限は、受けの Bucket の読み取りと、保管庫の `AWSLogs/<Config のアカウント>/Config/*` への `s3:ReplicateObject`・`s3:ReplicateTags` だけとする。鍵の暗号操作は IAM policy に書かず、証跡の鍵の Key Policy が role を名指して許す（repository-wide/ADR-0301 決定12、audit-evidence/ADR-0201 決定1）。role には deployment-identity の boundary を付ける。trust は `s3.amazonaws.com` で、条件を付けない（Amazon S3 User Guide「Setting up permissions for live replication」の例の形）。複製のルールに role を渡すには、同じアカウントで role への `iam:PassRole` が要る。
-5. 受けの Bucket の現行の版を1日で失効させ、非現行の版を1日で消し、中断した multipart upload を消し、失効の後に残る期限切れの delete marker を消す。複製が済んでいない版は S3 が失効させない。失効は複製されず、保管庫の版は残る。
-6. 受けの Bucket Policy は、Principal `"*"` の Deny（TLS でない要求、サービスでない主体の `s3:PutObject`、`s3:DeleteObject`・`s3:DeleteObjectVersion`）と、Config の Allow（audit-evidence/ADR-0102 決定2・4 の形）だけを持つ。
-7. 複製の失敗（`OperationsFailedReplication` の5分の合計が1以上）と滞り（`ReplicationLatency` の最大が1時間を超える）を、audit-evidence/ADR-0301 と同じ Topic へ知らせる alarm を置く。欠けた data は `ignore` として扱う（Amazon S3 User Guide「Metrics and dimensions」）。OK への遷移は `FAILED` の版の解消を意味しない。
-8. `FAILED` の版を運ぶ S3 Batch Replication の role をこのユースケースが持ち、名前を `<project>-<env>-audit-cfg-batch-replication` とする。trust は `batchoperations.s3.amazonaws.com` とする。IAM の権限は、受けの Bucket の object への `s3:InitiateReplication` と、受けの Bucket への `s3:GetReplicationConfiguration`・`s3:PutInventoryConfiguration` だけとする（Amazon S3 User Guide「Configuring an IAM role for S3 Batch Replication」の生成した manifest の例から、manifest と完了の report の Bucket の文を除いた形）。複写は複製のルールの role（決定4）が行うので、鍵の権限を持たない。role には deployment-identity の boundary を付ける。job は、複製の状態が `FAILED` の版を対象に S3 が生成する manifest を使い、manifest と完了の report を保存しない。job の作成は人の手順とし、make の入口を持つ。
+3. それぞれの受けの Bucket から保管庫へ、`AWSLogs/` の下の SSE-KMS の object を、同じリージョンの複製の1ルールで運ぶ。replica の鍵は証跡の鍵とする。delete marker を複製しない。複製の metrics を有効にし、S3 Replication Time Control を使わない。
+4. 複製の role は受けの Bucket ごとにこのユースケースが持ち、名前を `<受けの Bucket の名前の前半>-replication`（`<project>-<env>-audit-cfg-replication`・`<project>-<env>-audit-gd-replication`）とする。IAM の権限は、その受けの Bucket の読み取りと、保管庫の、その書き手の prefix（Config は `AWSLogs/<Config のアカウント>/Config/*`、GuardDuty は `AWSLogs/<委任管理者のアカウント>/GuardDuty/*`）への `s3:ReplicateObject`・`s3:ReplicateTags` だけとする。鍵の暗号操作は IAM policy に書かず、証跡の鍵の Key Policy が role を名指して許す（repository-wide/ADR-0301 決定12、audit-evidence/ADR-0201 決定1）。role には deployment-identity の boundary を付ける。trust は `s3.amazonaws.com` で、条件を付けない（Amazon S3 User Guide「Setting up permissions for live replication」の例の形）。複製のルールに role を渡すには、同じアカウントで role への `iam:PassRole` が要る。
+5. 受けの Bucket の現行の版を1日で失効させ、非現行の版を1日で消し、中断した multipart upload を消し、失効の後に残る期限切れの delete marker を消す。GuardDuty の受けの Bucket では、0 byte の object（決定9 の folder）を失効させない（失効のルールの filter を、大きさが 0 byte を超える object に限る）。複製が済んでいない版は S3 が失効させない。失効は複製されず、保管庫の版は残る。
+6. 受けの Bucket Policy は、Principal `"*"` の Deny（TLS でない要求、サービスでない主体の `s3:PutObject`、`s3:DeleteObject`・`s3:DeleteObjectVersion`）と、その書き手の Allow だけを持つ。Config の受けの Bucket は Config の Allow（audit-evidence/ADR-0102 決定2・4 の形）を持つ。GuardDuty の受けの Bucket は GuardDuty の Allow 2文と、Principal を GuardDuty に限った Deny 2文（同 決定1・2 の形）を持つ。GuardDuty の受けの Bucket のサービスでない主体の `s3:PutObject` の Deny は、決定9 の folder の key に限って、log-archive の CI の apply の role を例外にする。Config の受けの Bucket の Deny は例外を持たない。
+7. 受けの Bucket ごとに、複製の失敗（`OperationsFailedReplication` の5分の合計が1以上）と滞り（`ReplicationLatency` の最大が1時間を超える）を、audit-evidence/ADR-0301 と同じ Topic へ知らせる alarm を置く。欠けた data は `ignore` として扱う（Amazon S3 User Guide「Metrics and dimensions」）。OK への遷移は `FAILED` の版の解消を意味しない。
+8. `FAILED` の版を運ぶ S3 Batch Replication の role を受けの Bucket ごとにこのユースケースが持ち、名前を `<受けの Bucket の名前の前半>-batch-replication` とする。trust は `batchoperations.s3.amazonaws.com` とする。IAM の権限は、受けの Bucket の object への `s3:InitiateReplication` と、受けの Bucket への `s3:GetReplicationConfiguration`・`s3:PutInventoryConfiguration` だけとする（Amazon S3 User Guide「Configuring an IAM role for S3 Batch Replication」の生成した manifest の例から、manifest と完了の report の Bucket の文を除いた形）。複写は複製のルールの role（決定4）が行うので、鍵の権限を持たない。role には deployment-identity の boundary を付ける。job は、複製の状態が `FAILED` の版を対象に S3 が生成する manifest を使い、manifest と完了の report を保存しない。job の作成は人の手順とし、make の入口を持つ。
+9. GuardDuty の受けの Bucket に、`writers.guardduty` のリージョンごとに folder（key `AWSLogs/<委任管理者のアカウント>/GuardDuty/<Region>/`、中身は空）を置く。書くのは log-archive の CI の apply の role で、証跡の鍵の Key Policy は、その role に S3 を経た鍵の生成と復号を、その key に限って許す（`modules/kms` の S3 を経た書き込みの文）。folder は複製で保管庫にも置かれる。
 
 ## 検討した代替案
 
@@ -50,11 +53,13 @@ customer managed の recorder は delivery channel が無いと記録を始め�
 
 ## 意図的に捨てるもの
 
-Config の履歴が、配信から保管庫に複製されるまでの間に WORM であること。その間は多くが15分以内で、S3 Replication Time Control を使わないので上限の SLA を持たない（Amazon S3 User Guide「Troubleshooting replication」）。
+Config の履歴と GuardDuty の finding が、受けの Bucket に書かれてから保管庫に複製されるまでの間に WORM であること。その間は多くが15分以内で、S3 Replication Time Control を使わないので上限の SLA を持たない（Amazon S3 User Guide「Troubleshooting replication」）。
 
 ## 保証範囲
 
-- 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic が決定7 に一致すること
+- 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic が決定7 に一致すること。GuardDuty の受けの Bucket の Bucket Policy の文書が決定6 に一致し、Deny の例外が folder の key と log-archive の CI の apply の role に限ること。folder の object が決定9 の key と空の中身に一致すること。GuardDuty の受けの Bucket の失効のルールが 0 byte の object を除くこと
+- 保証しないこと: Config と GuardDuty が 0 byte の object を書くか。書けば、GuardDuty の受けの Bucket の 0 byte の object は失効しない（Config の受けの Bucket の lifecycle は変えていない）
+- 保証しないこと: GuardDuty が folder の在る受けの Bucket へ書けること。最初の finding の後に人が確かめる
 - 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` の例外の、log-archive の CI の apply の role）が、複製の前の版を消せる
 - 保証しないこと: replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、保管庫の lifecycle（audit-evidence/ADR-0101 決定4）が保持の切れる前に delete marker を置き、複製の遅れの分だけ現行の版が隠れる。版は消えない
 - 保証しないこと: 複製が実際に届くこと。どのテストも見ない。昇格の後に人が確かめる
@@ -63,8 +68,8 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 
 ## 検証方法
 
-- Unit Test: `internal/config-landing/tests/` が、Bucket の設定・複製のルール・role の policy・Bucket Policy・alarm を mock の apply で確かめる。`config_source_accounts` が空のとき受けの Bucket が0件であることを確かめる
-- Policy Test: `PLAN-AUDIT-*` に、受けの Bucket が Object Lock を持たないこと、複製のルールの形、Config の突き合わせを受けの Bucket で行うことを足す
+- Unit Test: `internal/landing/tests/` が、2つの受けの Bucket の Bucket の設定・複製のルール・role の policy・Bucket Policy・alarm と、GuardDuty の受けの Bucket の folder を mock の apply で確かめる。`config_source_accounts` が空のとき受けの Bucket が0件であることを確かめる
+- Policy Test: `PLAN-AUDIT-*` に、受けの Bucket が Object Lock を持たないこと、複製のルールの形、Config の突き合わせを受けの Bucket で行うことを足す。`PLAN-AUDIT-07` は、GuardDuty の受けの Bucket の Deny の例外の形と、失効のルールの filter を見る
 - 実環境: log-archive の workload の昇格の後、受けの Bucket と複製のルールが在ることを、admin の workload の昇格の後、受けの Bucket に Config の object が届き、保管庫に replica が在ること（trust に条件を付けない形と鍵の Action の組で複製が通ること）、replica の retain-until-date の起点と所有、`PutRequests` が replica を数えるかを、人が確かめる
 - 実環境（メンバー）: 配信元の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、宣言した配信元（`config_source_envs`）の env ごとに、受けの Bucket の `AWSLogs/<アカウント>/Config/` の下に Config が配信した object（`ConfigHistory` か `ConfigSnapshot`）が在り、その replica が保管庫に在り既定の保持が付くことを確かめる。入口は、宣言の配信元と、受けの Bucket の Bucket Policy の配信の文の配信元が一致することも見る。`SINCE` を渡さなければ、いつの配信かは見ない
 
