@@ -3819,7 +3819,7 @@ run "finding_notification_in_us_east_1" {
 
   assert {
     condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
-      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
       ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
     ]
     error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
@@ -3855,8 +3855,15 @@ run "finding_notification_in_us_east_1" {
     ]
     error_message = "provider の region が us-east-1 のとき、aggregator の4つの文の Resource と条件が、us-east-1 の aggregator と、Config が引き受ける role の1つと、us-east-1 の endpoint への一覧になっていません。"
   }
-}
 
+  assert {
+    condition = [for st in jsondecode(aws_iam_policy.security_tooling[0].policy).Statement : [st.Sid, st.Resource] if startswith(st.Sid, "FindingExportDestination")] == [
+      ["FindingExportDestinationLocation", "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-us-east-1-an"],
+      ["FindingExportDestinationWrite", "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-us-east-1-an/AWSLogs/123456789012/GuardDuty/*"],
+    ]
+    error_message = "provider の region が us-east-1 のとき、書き出し先の Bucket の S3 の文が、us-east-1 の GuardDuty の受けの Bucket を名指していません。"
+  }
+}
 run "security_tooling_in_security" {
   command = apply
 
@@ -3946,6 +3953,8 @@ run "security_tooling_in_security" {
       { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq" },
       { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
       { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = "arn:aws:guardduty:*:123456789012:detector/*/publishingdestination/*" },
+      { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an" },
+      { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an/AWSLogs/123456789012/GuardDuty/*" },
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
       { Sid = "ListConfigDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       {
@@ -4297,7 +4306,8 @@ run "audit_evidence_in_log_archive" {
 
   assert {
     condition = jsondecode(aws_iam_policy.audit_evidence[0].policy).Statement == [
-      { Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*" },
+      { Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = ["arn:aws:s3:::tabp-log-archive-audit-cfg-*", "arn:aws:s3:::tabp-log-archive-audit-gd-*"] },
+      { Sid = "WriteGuardDutyFolders", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-123456789012-ap-northeast-1-an/AWSLogs/*/GuardDuty/*/", Condition = { StringEquals = { "s3:ResourceAccount" = "123456789012" } } },
       {
         Sid    = "ManageBoundedRoles"
         Effect = "Allow"
@@ -4319,11 +4329,11 @@ run "audit_evidence_in_log_archive" {
         Sid       = "PassWorkloadRoles"
         Effect    = "Allow"
         Action    = "iam:PassRole"
-        Resource  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+        Resource  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication", "arn:aws:iam::123456789012:role/tabp-log-archive-audit-gd-replication"]
         Condition = { StringEquals = { "iam:PassedToService" = ["s3.amazonaws.com"] } }
       },
     ] && aws_iam_policy.audit_evidence[0].name == "tabp-log-archive-ci-apply-audit-evidence"
-    error_message = "audit-evidence の管理の policy が、受けの Bucket の複製のルールの書き込みと、audit-evidence の接頭辞と boundary に限った role の書き込みと、複製の role だけの S3 への PassRole になっていません。"
+    error_message = "audit-evidence の管理の policy が、2つの受けの Bucket の複製のルールの書き込みと、GuardDuty の受けの Bucket の folder の書き込みと、audit-evidence の接頭辞と boundary に限った role の書き込みと、2つの複製の role だけの S3 への PassRole になっていません。"
   }
 
   # 受けの Bucket の複製のルールの読み取りは、共有の読み取りの policy の Bucket の文が持つ。
@@ -4339,14 +4349,14 @@ run "audit_evidence_in_log_archive" {
       { for k, p in aws_iam_policy.boundary : k => p.name } == { "audit-evidence" = "tabp-log-archive-ci-boundary-audit-evidence", "ops-notification" = "tabp-log-archive-ci-boundary-ops-notification" } &&
       jsondecode(aws_iam_policy.boundary["audit-evidence"].policy).Statement == concat(
         [
-          { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*" },
+          { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = ["arn:aws:s3:::tabp-log-archive-audit-cfg-*", "arn:aws:s3:::tabp-log-archive-audit-gd-*"] },
           {
             Sid      = "LandingObjects"
             Effect   = "Allow"
             Action   = ["s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl", "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging", "s3:InitiateReplication"]
-            Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*/*"
+            Resource = ["arn:aws:s3:::tabp-log-archive-audit-cfg-*/*", "arn:aws:s3:::tabp-log-archive-audit-gd-*/*"]
           },
-          { Sid = "ReplicateToVault", Effect = "Allow", Action = ["s3:ReplicateObject", "s3:ReplicateTags"], Resource = "arn:aws:s3:::tabp-log-archive-audit-123456789012-*/AWSLogs/*/Config/*" },
+          { Sid = "ReplicateToVault", Effect = "Allow", Action = ["s3:ReplicateObject", "s3:ReplicateTags"], Resource = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-*/AWSLogs/*/Config/*", "arn:aws:s3:::tabp-log-archive-audit-123456789012-*/AWSLogs/*/GuardDuty/*"] },
           {
             Sid       = "UseKeysViaS3"
             Effect    = "Allow"
@@ -4359,7 +4369,7 @@ run "audit_evidence_in_log_archive" {
       ) &&
       output.permissions_boundary_arns == { "audit-evidence" = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence", "ops-notification" = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-ops-notification" }
     )
-    error_message = "log-archive の audit-evidence の boundary が、受けの Bucket の読み取りと inventory の書き込み、受けの object の複製の読み取りと Batch Replication の開始、保管庫の Config の prefix への複製、S3 を経た鍵の利用と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
+    error_message = "log-archive の audit-evidence の boundary が、2つの受けの Bucket の読み取りと inventory の書き込み、受けの object の複製の読み取りと Batch Replication の開始、保管庫の Config と GuardDuty の prefix への複製、S3 を経た鍵の利用と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
   }
 
   assert {
@@ -4745,6 +4755,7 @@ run "storage_permissions_in_log_archive" {
       { Sid = "DescribeLogGroups", Effect = "Allow", Action = "logs:DescribeLogGroups", Resource = "*" },
       { Sid = "DescribeLogResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
       { Sid = "ReadWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-log-archive-*", "arn:aws:cloudwatch:us-east-1:111111111111:alarm:tabp-log-archive-*"] },
+      { Sid = "ReadGuardDutyFolders", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectTagging"], Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-111111111111-ap-northeast-1-an/AWSLogs/*/GuardDuty/*/", Condition = { StringEquals = { "s3:ResourceAccount" = "111111111111" } } },
     ]
     error_message = "log-archive の workload-read-2 の、env の root が渡す値の外の文が、組織の DescribeOrganization と S3 の Bucket・CloudWatch Logs（metric filter を含む）・metric alarm の読み取りになっていません。"
   }
@@ -4793,6 +4804,13 @@ run "storage_permissions_in_dev" {
       ]
     ]))
     error_message = "dev の apply の role が、s3:PutBucketObjectLockConfiguration を許しています。"
+  }
+  # GuardDuty の受けの Bucket の folder は log-archive にだけ在る。
+  assert {
+    condition = length(flatten([for d in [aws_iam_policy.workload.policy, aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy, aws_iam_policy.workload_read_2.policy, aws_iam_policy.workload_3.policy] : [
+      for st in jsondecode(d).Statement : st if st.Effect == "Allow" && length([for r in flatten([try(st.Resource, [])]) : r if strcontains(r, "/GuardDuty/")]) > 0
+    ]])) == 0
+    error_message = "dev の読み取りの policy に、GuardDuty の受けの Bucket の folder の読み取りがあります。"
   }
 }
 

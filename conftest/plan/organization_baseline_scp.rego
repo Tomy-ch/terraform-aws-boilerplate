@@ -709,14 +709,16 @@ vault_resources := {
 	"inventory": sprintf(`^arn:aws:s3:::%s-log-archive-audit-\*$`, [vault_project]),
 	"role": sprintf(`^arn:aws:iam::\*:role/%s-log-archive-audit-\*$`, [vault_project]),
 	"replication-role": sprintf(`^arn:aws:iam::\*:role/%s-log-archive-audit-cfg-replication$`, [vault_project]),
+	"guardduty-replication-role": sprintf(`^arn:aws:iam::\*:role/%s-log-archive-audit-gd-replication$`, [vault_project]),
 }
 
 vault_ci_apply := sprintf("arn:aws:iam::*:role/%s-log-archive-ci-apply", [vault_project])
 
-vault_batch_replication := sprintf("arn:aws:iam::*:role/%s-log-archive-audit-cfg-batch-replication", [vault_project])
+# 受けの Bucket（Config と GuardDuty）ごとの Batch Replication の role（audit-evidence/ADR-0106 決定8）。
+vault_batch_replications := {sprintf("arn:aws:iam::*:role/%s-log-archive-audit-%s-batch-replication", [vault_project, k]) | some k in {"cfg", "gd"}}
 
 # 例外にしてよい主体（audit-evidence/ADR-0105 決定2）。
-vault_exceptions(kind) := {vault_ci_apply, vault_batch_replication} if kind == "inventory"
+vault_exceptions(kind) := {vault_ci_apply} | vault_batch_replications if kind == "inventory"
 
 vault_exceptions(kind) := {vault_ci_apply} if kind != "inventory"
 
@@ -775,6 +777,8 @@ vault_required contains [a, "role"] if {
 }
 
 vault_required contains ["iam:passrole", "replication-role"]
+
+vault_required contains ["iam:passrole", "guardduty-replication-role"]
 
 vault_required contains [a, "alarm"] if {
 	some a in {
@@ -853,7 +857,7 @@ vault_condition_shape("StringEquals", keys) if {
 
 vault_exception_shape(v) if regex.match(`^arn:aws:iam::\*:role/[a-z0-9]+-log-archive-ci-apply$`, v)
 
-vault_exception_shape(v) if v == vault_batch_replication
+vault_exception_shape(v) if v in vault_batch_replications
 
 # 組織の検知を止める操作と隠す操作を拒む SCP（security-tooling/ADR-0201）。例外は security のアカウントの CI の apply の role で、
 # アカウントの ID は plan の security のアカウントから、project は例外の role の名前から読む。

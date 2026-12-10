@@ -1,8 +1,8 @@
 output "bucket_name" {
-  description = "受けの Bucket の名前。Bucket Policy と複製のルールの後に決まり、Config の配信先を設定する消費者がそれらの前に書き始めない。"
+  description = "受けの Bucket の名前。Bucket Policy・複製のルール・folder の後に決まり、書き手の宛先を設定する消費者がそれらの前に書き始めない。"
   value       = aws_s3_bucket_policy.this.bucket
 
-  depends_on = [aws_s3_bucket_replication_configuration.this]
+  depends_on = [aws_s3_bucket_replication_configuration.this, aws_s3_object.folder]
 }
 
 # Key Policy の Policy Test が作成の plan で文書を読めるよう、ARN を role の名前から組む。名前を参照するので、Key Policy は role の

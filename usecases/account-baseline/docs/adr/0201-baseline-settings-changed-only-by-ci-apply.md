@@ -78,14 +78,16 @@ CI の経路が使えないときにも、break-glass で設定を直せる。�
 - 保証しないこと: メンバーで role を作れるか信頼を書き換えられる主体が、`<project>-<env>-ci-apply` の名前の role を作って例外に入ること。例外は名前で当て、アカウントと env の組を問わない
 - 保証しないこと: sandbox で role を作れるか書き換えられる主体（sandbox の apply-identity の role、break-glass の role）が、`<project>-sandbox-ci-integration-config` の名前の role を作るか書き換えて、Config の7つの Action の例外に入ること。例外は role の ARN で当て、その role が在るか、誰が引き受けられるかを見ない
 - 保証しないこと: 代替の連絡先と password policy の変更を拒むこと。決定1 の Action に含めない
-- 保証しないこと: SCP が実際に要求を拒むこと。付け先を広げる前の、PolicyStaging に sandbox を移した間の人の確認だけが見る。文を変える変更の後には、確かめない（検証方法）
+- 保証しないこと: SCP が実際に要求を拒むことを、変更のたびに確かめること。実環境では、付け先を広げる前の、PolicyStaging に sandbox を移した間の人の確認と、人が確かめの入口を打ったときだけが見る（検証方法）
+- 保証しないこと: 確かめの入口が打たない Action（作成・無効化・既定へ戻す Action と、拒まれなければ何も変えない形を文書で確かめられなかった Action）を、実環境で拒むこと。その Action は Unit Test と Policy Test が文書で見るだけである
 
 ## 検証方法
 
 - Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `baseline_scps` が、`deny-baseline-stop` の2つの文（Config の7つの Action の文と、そのほかの Action の文）を、sandbox のアカウントの ID をほかのアカウントと別にして固定し、`deny-enable-region` の `DenyEnableRegion` の文を固定する
 - Policy Test（`make tf-policy`）: `PLAN-ORG-09` が、`deny-baseline-stop` が Config の7つの Action の文と、そのほかの Action の文の2つだけを持ち、それぞれの文の key が決まった形（`Sid`・`Effect`・`Action`・`Resource`・`Condition`）で、決定1 の Action のすべてを、どの Action も一方の文だけで、Resource `*` について拒むことを見る。例外が `ArnNotLike` の `aws:PrincipalArn` だけで、そのほかの文ではメンバーの env の CI の apply の role に、Config の文ではそれに sandbox の Config の検証の role を足したものに一致し、その role の ARN のアカウントが plan の sandbox のアカウントの ID であることを見る。`deny-enable-region` が条件なしに拒むことを見る。`PLAN-ORG-05` が、break-glass の role を例外にする SCP が `deny-state-write` だけであることを見る。`PLAN-ORG-01` が付け先を見る
 - 実環境（付け先を広げる変更）: PolicyStaging に sandbox を移した間に、sandbox の break-glass の role で決定1 の Action と `account:EnableRegion` が拒まれることを人が確かめ、結果を Pull Request に記録する。CI の apply の role の例外は、Unit Test と Policy Test が文書で見る。実環境では確かめない。例外が欠けていれば、その後に決定1 の Action を呼ぶ CI の apply が拒まれ、その run の失敗で気づく
-- 実環境（`deny-baseline-stop` の文を変える変更）: 付け先を変えずに文を変える変更は、同じ policy のままでは PolicyStaging で先に試せない。文の変更は、PolicyStaging の写しを含むすべての付け先に同時に効く。Unit Test と Policy Test で文書を見る。昇格の後の実環境では、例外が残っていることも、拒否そのものも確かめない。例外が欠けていれば、その後に決定1 の Action を呼ぶメンバーの CI の apply か sandbox の `sandbox-apply` が拒まれ、その run の失敗で気づく。
+- 実環境（`deny-baseline-stop` の文を変える変更）: 付け先を変えずに文を変える変更は、同じ policy のままでは PolicyStaging で先に試せない。文の変更は、PolicyStaging の写しを含むすべての付け先に同時に効く。Unit Test と Policy Test で文書を見る。昇格の後の実環境では、例外が残っていることを確かめない。拒否そのものは、人が確かめの入口を打ったときにだけ見る。例外が欠けていれば、その後に決定1 の Action を呼ぶメンバーの CI の apply か sandbox の `sandbox-apply` が拒まれ、その run の失敗で気づく。
+- 実環境（確かめの入口）: 人が `make setup-account-baseline-deny-probe` を、sandbox の break-glass の role の資格情報で打つ。入口は、決定1 の Action のそれぞれについて、拒まれなければ何も変えない要求を打つか、打たない理由を持つ。打つ要求は、存在しない名前への削除・停止と、Terraform の宣言の値とちょうど同じと読み取りで確かめた設定への、宣言の値の put に限る。応答が SCP の明示の拒否で、拒まれた Action と操作が要求と一致し、主体が IAM では許されていて、要求のリージョンが使うリージョンの内のときだけ、その要求を合格とする。決定1 の Action を足す変更は、同じ変更で入口の一覧に、要求か打たない理由を足す。足さなければ、入口は何も打たずに止まる
 
 ## 未確認
 
@@ -97,7 +99,7 @@ AWS の公式の文書で次を確かめきれていない。PolicyStaging で�
 
 ## 影響
 
-- このユースケースに設定を足す変更は、その設定を止める Action を `deny-baseline-stop` に足し、`PLAN-ORG-09` と `baseline_scps` の一覧を同じ変更で改める
+- このユースケースに設定を足す変更は、その設定を止める Action を `deny-baseline-stop` に足し、`PLAN-ORG-09` と `baseline_scps` の一覧と、確かめの入口の一覧（要求か打たない理由）を同じ変更で改める
 - メンバーの CI の apply の role の名前を変える変更は、`deny-baseline-stop` の例外も改める
 - sandbox の掃除の CI（#76）の role は例外にしないので、掃除の設定は常駐の設定を対象から外す必要がある
 - EBS の既定の暗号化の鍵を CMK にする変更は、`ec2:ModifyEbsDefaultKmsKeyId`・`ec2:ResetEbsDefaultKmsKeyId` を決定1 に足す
