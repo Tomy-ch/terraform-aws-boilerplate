@@ -162,6 +162,10 @@ func readInspectorEffective(c *client, target, name string) (inspectorEffective,
 			return inspectorEffective{}, false, nil
 		}
 
+		if !xerrors.Is(err, errAWSFailed) {
+			return inspectorEffective{}, false, xerrors.Wrap(err, "organizations describe-effective-policy（"+name+"）")
+		}
+
 		return inspectorEffective{}, false, quietAWS("organizations describe-effective-policy（"+name+"）", err)
 	}
 

@@ -542,13 +542,20 @@ func Test_readInspectorEffective(t *testing.T) {
 	t.Run("読めない形の誤りと AWS の失敗の誤りに、対象の名前を出し、ID を出さない", func(t *testing.T) {
 		t.Parallel()
 
-		for name, res := range map[string]awsResult{
-			"形":  ok(`{"EffectivePolicy":{"PolicyContent":"{\"ec2\":{}}"}}`),
-			"失敗": fail(t, "An error occurred (TargetNotFoundException) when calling the DescribeEffectivePolicy operation: x"),
+		for name, c := range map[string]struct {
+			res  awsResult
+			want error
+		}{
+			"PolicyContent の形": {ok(`{"EffectivePolicy":{"PolicyContent":"{\"ec2\":{}}"}}`), errAWSResponse},
+			"応答の本体の型":          {ok(`{"EffectivePolicy":{"PolicyContent":{"inspector":{}}}}`), errAWSResponse},
+			"本文に ID が在る AWS の失敗": {
+				fail(t, "An error occurred (TargetNotFoundException) when calling the DescribeEffectivePolicy operation: You specified a target 333333333333 that doesn't exist."),
+				errAWSFailed,
+			},
 		} {
-			f := newFakeAWS(t, map[string]awsResult{call: res})
+			f := newFakeAWS(t, map[string]awsResult{call: c.res})
 			_, _, err := readInspectorEffective(testClient(f), "333333333333", "sandbox")
-			require.Error(t, err, name)
+			require.ErrorIs(t, err, c.want, name)
 			assert.Contains(t, err.Error(), "describe-effective-policy（sandbox）", name)
 			assert.NotContains(t, err.Error(), "333333333333", name)
 		}
