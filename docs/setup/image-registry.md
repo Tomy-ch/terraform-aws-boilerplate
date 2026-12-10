@@ -9,7 +9,7 @@ dev・stg・prd・sandbox の workload root が `image-registry` を呼び、CI 
 | 発火側のリポジトリの管理者 | 4つの environment を置き、保護すること |
 | このリポジトリの管理者 | env の root が image-registry を呼ぶ Pull Request の merge と、apply の後に発火側へ値を渡すこと |
 
-environment を置くのは、image-registry を呼ぶ変更を env のデプロイブランチへ昇格させる前である。push の role が先にできると、発火側の workflow が名指した名前の environment が、保護なしで作られうる。
+environment を置くのは、image-registry を呼ぶ変更を含む最初の昇格の Pull Request を作る前である。sandbox はデプロイブランチを持たず、昇格の Pull Request の作成と更新で、merge の前に sandbox の workload root が apply される（`terraform-apply-sandbox.yaml`）。push の role が先にできると、発火側の workflow が名指した名前の environment が、保護なしで作られうる。
 
 ## 2. 設定完了後の状態
 
@@ -20,6 +20,16 @@ environment を置くのは、image-registry を呼ぶ変更を env のデプロ
 - push に使うブランチが、実際に保護されている
 
 ## 3. 手順
+
+### 3.0 発火側の OIDC の `sub` の形を確かめる
+
+push の role の信頼条件は、所有者と repository の ID を含む immutable 形式の `sub` だけを受ける（[image-registry/ADR-0101](../../usecases/image-registry/docs/adr/0101-publisher-trust.md)）。
+
+```bash
+gh api repos/Tomy-ch/go-boilerplate/actions/oidc/customization/sub
+```
+
+`use_immutable_subject` が `true` で、`sub_claim_prefix` が `repo:Tomy-ch@182787471/go-boilerplate@1012007660` であること。違えば先へ進まない。
 
 ### 3.1 environment が在るかを、一覧で確かめる
 
@@ -38,7 +48,9 @@ names=$(gh api --paginate repos/Tomy-ch/go-boilerplate/environments --jq '.envir
 `<名前>` を `dev-publish` などに置き換え、1つずつ打つ。途中で失敗したら止まり、3.1 から読み直す。
 
 ```sh
-gh api -X PUT "repos/Tomy-ch/go-boilerplate/environments/<名前>" --input - <<<'{"reviewers":[{"type":"User","id":182787471}],"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}'
+gh api -X PUT "repos/Tomy-ch/go-boilerplate/environments/<名前>" --input - <<'JSON'
+{"reviewers":[{"type":"User","id":182787471}],"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}
+JSON
 ```
 
 - `protected_branches` と `custom_branch_policies` は逆の値にする。同じ値は 422 で拒まれる（GitHub REST「Create or update an environment」）
