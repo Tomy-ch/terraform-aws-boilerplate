@@ -10,6 +10,7 @@ mock_provider "aws" {
 variables {
   name               = "tabp-sandbox-ops-notification-us-east-1"
   heartbeat_role_arn = "arn:aws:iam::123456789012:role/tabp-sandbox-ops-heartbeat"
+  alarm_name_prefix  = "tabp-"
 }
 
 run "key_policy" {
@@ -94,6 +95,14 @@ run "topic_policy" {
           Condition = { Bool = { "aws:SecureTransport" = "false" } }
         },
         {
+          Sid       = "DenyCloudWatchPublishFromOtherAlarms"
+          Effect    = "Deny"
+          Principal = { Service = "cloudwatch.amazonaws.com" }
+          Action    = "sns:Publish"
+          Resource  = "arn:aws:sns:us-east-1:123456789012:tabp-sandbox-ops-notification-us-east-1"
+          Condition = { ArnNotLike = { "aws:SourceArn" = "arn:aws:cloudwatch:us-east-1:123456789012:alarm:tabp-*" } }
+        },
+        {
           Sid       = "AllowCloudWatchPublish"
           Effect    = "Allow"
           Principal = { Service = "cloudwatch.amazonaws.com" }
@@ -103,6 +112,24 @@ run "topic_policy" {
         },
       ]
     }
-    error_message = "Topic Policy が、TLS でない publish の Deny と、cloudwatch だけの送り手の Allow になっていません（ops-notification/ADR-0101）。"
+    error_message = "Topic Policy が、TLS でない publish の Deny、接頭辞の外の alarm を拒む Deny、cloudwatch だけの送り手の Allow になっていません（ops-notification/ADR-0101）。"
+  }
+}
+
+run "alarm_prefix_follows_input" {
+  command = plan
+
+  variables {
+    alarm_name_prefix = "other-"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_sns_topic_policy.this.policy).Statement : s.Condition if s.Sid == "DenyCloudWatchPublishFromOtherAlarms"] == [{ ArnNotLike = { "aws:SourceArn" = "arn:aws:cloudwatch:us-east-1:123456789012:alarm:other-*" } }]
+    error_message = "alarm を拒む Deny の接頭辞が、入力 alarm_name_prefix になっていません。"
+  }
+
+  assert {
+    condition     = output.topic_policy == aws_sns_topic_policy.this.policy
+    error_message = "topic_policy の出力が Topic Policy の文書を返していません。"
   }
 }
