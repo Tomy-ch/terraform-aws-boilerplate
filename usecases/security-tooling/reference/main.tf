@@ -14,5 +14,6 @@ module "security_tooling" {
   log_retention_days       = 365
   notify_topic_arn         = "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification"
 
-  dlq_reader_permission_set_name = "tabp-terraform-plan"
+  dlq_reader_permission_set_name   = "tabp-terraform-plan"
+  audit_reader_permission_set_name = "tabp-audit-reader"
 }
