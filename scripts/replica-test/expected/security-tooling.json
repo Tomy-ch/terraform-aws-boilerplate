@@ -1,0 +1,50 @@
+{
+  "usecase": "security-tooling",
+  "name_prefix": "itst",
+  "project_max_length": 16,
+  "fixture_vars": [],
+  "kinds": {
+    "events-rule": {
+      "names": [{ "name": "security-sec-guardduty", "output": "rule_name" }],
+      "delete": "none"
+    },
+    "events-target": { "count": 1, "delete": "none" },
+    "sqs-queue": {
+      "names": [{ "name": "security-sec-guardduty-dlq", "output": "queue_name" }],
+      "delete": "none"
+    },
+    "sns-topic": {
+      "names": [{ "name": "security-ops-notification", "output": "topic_name" }],
+      "delete": "none"
+    },
+    "kms-key": {
+      "keys": [
+        { "arn_output": "topic_kms_key_arn", "id_output": "topic_kms_key_id" },
+        { "arn_output": "dlq_kms_key_arn", "id_output": "dlq_kms_key_id" }
+      ],
+      "delete": "none"
+    },
+    "kms-alias": {
+      "names": [
+        { "name": "security-ops-notification", "output": "topic_kms_alias_name" },
+        { "name": "security-sec-guardduty-dlq", "output": "dlq_kms_alias_name" }
+      ],
+      "delete": "none"
+    },
+    "metric-alarm": {
+      "names_output": "alarm_names",
+      "names": [
+        { "name": "security-sec-guardduty-failed" },
+        { "name": "security-sec-guardduty-dlq-sent" },
+        { "name": "security-sec-guardduty-dlq-failed" },
+        { "name": "security-sec-guardduty-success-rate" }
+      ],
+      "delete": "none"
+    }
+  },
+  "residue": [
+    { "kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24 }
+  ],
+  "probes": ["wiring"],
+  "destroy": ["clean"]
+}

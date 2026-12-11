@@ -509,3 +509,33 @@ test_LY205_deny_call_from_shallow_fixture if {
 test_LY205_deny_call_from_non_integration_test_dir if {
 	only_with(with_id(denies(fx("LY205_deny_call_from_non_integration_test_dir")), "LY205"), "usecases/u/tests/unit/x/main.tf")
 }
+
+# 実名の宣言（Macie の型の持ち主の security-tooling と、その fixture_internals の finding-notification）。
+security_tooling_decl := object.union(object.remove(fixture_decl, ["singletons"]), {
+	"not_attachments": {"aws_macie2_account": "アカウントかリージョンの単位で設定する"},
+	"singletons": {"aws_s3_account_public_access_block": ["account-baseline"], "aws_macie2_account": ["security-tooling"]},
+	"fixture_internals": {"security-tooling": ["finding-notification"]},
+})
+
+as_security_tooling(name) := result if {
+	doc := fx(name)
+	result := deny with input as doc
+		with data.layer_decl as security_tooling_decl
+		with data.layer_files as listed_of(doc)
+		with data.hcl_parsed_files as parsed_of(doc)
+		with data.hcl_block_counts as counts_of(doc)
+		with data.layer_schema as object.union(fixture_schema, {"aws_macie2_account": {"arguments": ["status"], "deprecated": [], "blocks": []}})
+}
+
+test_LY203_allow_security_tooling_fixture_to_finding_notification if {
+	msgs := as_security_tooling("LY203_allow_security_tooling_fixture_to_finding_notification")
+	every id in ["LY001", "LY202", "LY203", "LY204", "LY205", "LY207", "LY208", "LY306", "LY401"] {
+		count(with_id(msgs, id)) == 0
+	}
+}
+
+test_LY203_deny_security_tooling_fixture_to_undeclared_internal if {
+	msgs := as_security_tooling("LY203_deny_security_tooling_fixture_to_undeclared_internal")
+	only_with(with_id(msgs, "LY203"), "（fixture）の module.finding_notification が usecases/security-tooling/internal/macie を指します")
+	count(with_id(msgs, "LY001")) == 0
+}

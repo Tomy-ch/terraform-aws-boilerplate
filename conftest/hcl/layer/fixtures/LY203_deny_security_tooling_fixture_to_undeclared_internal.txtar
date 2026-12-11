@@ -1,0 +1,26 @@
+-- env/security/main.tf --
+module "security_tooling" {
+  source = "../../usecases/security-tooling"
+}
+-- modules/kms/main.tf --
+-- usecases/security-tooling/internal/finding-notification/main.tf --
+-- usecases/security-tooling/internal/macie/main.tf --
+resource "aws_macie2_account" "this" {}
+-- usecases/security-tooling/main.tf --
+module "finding_dlq_key" {
+  source = "../../modules/kms"
+}
+module "finding_notification" {
+  source = "./internal/finding-notification"
+}
+module "macie" {
+  source = "./internal/macie"
+}
+-- usecases/security-tooling/tests/integration/replica/main.tf --
+provider "aws" {}
+
+resource "aws_kms_key" "dlq" {}
+
+module "finding_notification" {
+  source = "../../../internal/macie"
+}
