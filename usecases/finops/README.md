@@ -59,7 +59,7 @@ unsupported:
 
 ## 依存するユースケースと判断 Issue
 
-- ユースケース: `ops-notification` の `topic_arn` を `notification_topic_arn` に受ける。Topic Policy と鍵の Key Policy は、`budgets.amazonaws.com` と `costalerts.amazonaws.com` の送信を、同じアカウントの `aws:SourceAccount` で許していなければならない（`ops-notification` の側の宣言）
+- ユースケース: `ops-notification` の `topic_arn` を `notification_topic_arn` に受ける。Topic Policy と鍵の Key Policy は、`budgets.amazonaws.com` と `costalerts.amazonaws.com` の送信を、同じアカウントの `aws:SourceAccount` で許していなければならない（`ops-notification` の側の宣言）。Topic Policy は名前が `<project>-` で始まらない budget からの通知を拒むので、予算の名前（`<project>-<env>-monthly-cost`）はその接頭辞で始まる（`conftest/plan` の `PLAN-SNSNAME-01` が同じ plan で見る）
 - CI の apply の role は、Budgets と Cost Explorer の権限を `deployment-identity` から受けていなければならない
 - 判断 Issue: #97（通知の Topic のアカウント配置）、#98（常駐層の完了条件）、#109（alarm の置き場）。いずれも閉じている
 - Cost Explorer は管理アカウントで有効にする（`docs/setup/bootstrap.md` 2-2）。メンバーアカウントは既定で自分の費用を見られる
