@@ -31,7 +31,7 @@ usecase_names := {
 	"security-tooling": {},
 }
 
-# 決定24 の audit-evidence の項と private-aws-access の項と image-registry の項と ops-notification の項と security-tooling の項、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+# deployment-identity/ADR-0201 決定24・25を参照。
 uncleaned := {"audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification", "security-tooling"}
 
 in_module(a) if {
@@ -324,6 +324,16 @@ resident_denied(kind) if {
 	unconditioned(s)
 	covers(s, "*")
 	has_resources(s, required)
+}
+
+# 検証の role の 01 と同じく、rule と queue の Deny の Resource は常駐の名前とちょうど同じにする。
+deny contains msg if {
+	names_known
+	some kind, required in {"rule": events_resident, "queue": sqs_resident}
+	some s in denials
+	has_resources(s, required)
+	{r | some r in resources(s)} != {r | some r in required}
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny（Sid %v）の Resource が、常駐の %s の名前（%v）とちょうど同じではありません", [cfg.policy, object.get(s, "Sid", null), kind, required])
 }
 
 # EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む

@@ -209,9 +209,20 @@ run "replica_policies_in_sandbox" {
       Version = "2012-10-17"
       Statement = [
         {
+          Sid      = "CreateFindingReplicaRule"
+          Effect   = "Allow"
+          Action   = ["events:PutRule", "events:TagResource"]
+          Resource = "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itst*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+        {
           Sid      = "ManageFindingReplicaRule"
           Effect   = "Allow"
-          Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"]
+          Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:RemoveTargets"]
           Resource = "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"
         },
         {
@@ -225,9 +236,20 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
+          Sid      = "CreateFindingReplicaQueue"
+          Effect   = "Allow"
+          Action   = ["sqs:CreateQueue", "sqs:TagQueue"]
+          Resource = "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itst*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+        {
           Sid      = "ManageFindingReplicaQueue"
           Effect   = "Allow"
-          Action   = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"]
+          Action   = ["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"]
           Resource = "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"
         },
         { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
@@ -278,8 +300,7 @@ run "replica_policies_in_sandbox" {
     error_message = "検証の role の security-tooling の頁（Events・SQS・SNS・KMS の alias・CloudWatch）が、決定23 の項の文とちょうど同じではありません。"
   }
 
-  # 実名の正例（itst<run>-security-…）は Resource の pattern に当たり、常駐の名前（tabp-security-…）は当たらない。IAM の * は
-  # どの文字にも当たるので、正規表現の .* に置き換えて照らす。
+  # IAM の名前パターンの「*」を、照合用の正規表現の「.*」として扱う。
   assert {
     condition = alltrue([
       for a, want in {
@@ -728,7 +749,6 @@ run "replica_policies_in_sandbox" {
     error_message = "security-tooling の器の Allow の Resource に、複製の名前（itst*-security-sec-guardduty…・itst*-security-ops-notification）で始まらないものが在ります（\"*\"・region の鍵を除く）。"
   }
 
-  # GuardDuty・IAM・購読・配信・message の送受信、rule の有効と無効の切り替え、tag の削除は与えない（決定23 の security-tooling の項）。
   assert {
     condition = [
       for a in flatten([for s in jsondecode(aws_iam_policy.replica["integration-security-tooling"].policy).Statement : s.Action]) : a
@@ -806,6 +826,17 @@ run "resident_denies_stay_inline" {
       ]
     ])
     error_message = "検証の role と掃除の role の inline policy に、常駐の Log Group・配送元・配送先・alarm・trail・Topic・schedule・Slack の channel の構成・EventBridge の rule・SQS の queue を守る条件なしの Deny と、usecase の tag の値が private-aws-access でない（tag を持たないものを含む）EC2 の資源への変更を拒む Deny が、リージョンを限らず、同じ Sid を重ねずに在りません。"
+  }
+
+  # 複製の rule の Resource の * は / にも当たるので、custom event bus の rule（rule/<bus>/<rule>）を検証の role でだけ拒む。
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s if s.Sid == "DenyCustomBusRules"] == [
+        { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:aws:events:*:111111111111:rule/*/*" },
+      ] &&
+      length([for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s if s.Sid == "DenyCustomBusRules"]) == 0
+    )
+    error_message = "検証の role の inline policy に、custom event bus のすべての rule（rule/*/*）へのすべての Action を、すべての region で条件なしに拒む1文が無いか、掃除の role に同じ文が在ります。"
   }
 
   assert {
@@ -1252,13 +1283,22 @@ run "replica_policy_length" {
     error_message = "検証の role の managed policy が、器の8枚ではありません（決定21 の上限は 10 枚）。"
   }
 
-  # security-tooling の文は、接頭辞・provider の partition・リージョン・アカウントの入力から組む。
   assert {
     condition = [for s in jsondecode(aws_iam_policy.replica["integration-security-tooling"].policy).Statement : [s.Sid, s.Resource, try(s.Condition, null)]] == [
+      ["CreateFindingReplicaRule", "arn:aws-us-gov:events:us-isof-south-1:123456789012:rule/itstitst*-security-sec-guardduty", {
+        StringLike                  = { "aws:RequestTag/tabp:run" = "itstitst*" }
+        StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+      }],
       ["ManageFindingReplicaRule", "arn:aws-us-gov:events:us-isof-south-1:123456789012:rule/itstitst*-security-sec-guardduty", null],
       ["PutFindingReplicaTarget", "arn:aws-us-gov:events:us-isof-south-1:123456789012:rule/itstitst*-security-sec-guardduty", {
         "ForAllValues:ArnLike" = { "events:TargetArn" = ["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification"] }
         Null                   = { "events:TargetArn" = "false" }
+      }],
+      ["CreateFindingReplicaQueue", "arn:aws-us-gov:sqs:us-isof-south-1:123456789012:itstitst*-security-sec-guardduty-dlq", {
+        StringLike                  = { "aws:RequestTag/tabp:run" = "itstitst*" }
+        StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
       }],
       ["ManageFindingReplicaQueue", "arn:aws-us-gov:sqs:us-isof-south-1:123456789012:itstitst*-security-sec-guardduty-dlq", null],
       ["EventsListRules", "*", { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } }],
@@ -1294,6 +1334,11 @@ run "replica_policy_length" {
       ]
     ])
     error_message = "境界の入力で、常駐の rule と queue を守る Deny が、入力の partition・アカウント・project の、条件の無い、すべての region の文ではありません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s.Resource if s.Sid == "DenyCustomBusRules"] == ["arn:aws-us-gov:events:*:123456789012:rule/*/*"]
+    error_message = "境界の入力で、custom event bus の rule の Deny の Resource が、入力の partition とアカウントの rule/*/* ではありません。"
   }
 
   # us-east-1 は aws の partition の region（repository-wide/ADR-0208 決定5）。ほかの partition の instance は、頁の集合は同じで、

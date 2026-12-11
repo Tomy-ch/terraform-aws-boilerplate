@@ -127,7 +127,9 @@ events_denial := {"Sid": "DenyResidentEventRules", "Effect": "Deny", "Action": "
 
 sqs_denial := {"Sid": "DenyResidentQueues", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"}
 
-valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial, events_denial, sqs_denial]
+custom_bus_denial := {"Sid": "DenyCustomBusRules", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:events:*:111111111111:rule/*/*"}
+
+valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial, events_denial, sqs_denial, custom_bus_denial]
 
 # audit-evidence の複製の頁（usecases/deployment-identity/internal/github-oidc/tests/replica_policies.tftest.hcl と同じ文）。
 vault := "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"
@@ -404,7 +406,6 @@ ops_attachment(i) := change(sprintf("%saws_iam_role_policy_attachment.replica[\"
 # 済むよう、既定で足す。
 ops_changes := array.concat([ops_page(0, ops_page_1), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)], st_changes)
 
-# security-tooling の複製の頁（usecases/deployment-identity/internal/github-oidc/tests/replica_policies.tftest.hcl と同じ文）。
 st_addresses := ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-security-tooling\"]"]
 
 st_rule := "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"
@@ -431,10 +432,16 @@ st_target := {
 
 st_create_alarms := {"Sid": "CreateFindingReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], "Resource": st_alarms, "Condition": object.union(st_request_tags, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": st_topic}})}
 
+st_create_rule := {"Sid": "CreateFindingReplicaRule", "Effect": "Allow", "Action": ["events:PutRule", "events:TagResource"], "Resource": st_rule, "Condition": st_request_tags}
+
+st_create_queue := {"Sid": "CreateFindingReplicaQueue", "Effect": "Allow", "Action": ["sqs:CreateQueue", "sqs:TagQueue"], "Resource": st_queue, "Condition": st_request_tags}
+
 st_page_1 := [
-	{"Sid": "ManageFindingReplicaRule", "Effect": "Allow", "Action": ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"], "Resource": st_rule},
+	st_create_rule,
+	{"Sid": "ManageFindingReplicaRule", "Effect": "Allow", "Action": ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:RemoveTargets"], "Resource": st_rule},
 	st_target,
-	{"Sid": "ManageFindingReplicaQueue", "Effect": "Allow", "Action": ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"], "Resource": st_queue},
+	st_create_queue,
+	{"Sid": "ManageFindingReplicaQueue", "Effect": "Allow", "Action": ["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"], "Resource": st_queue},
 	{"Sid": "EventsListRules", "Effect": "Allow", "Action": "events:ListRules", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "SqsListQueues", "Effect": "Allow", "Action": "sqs:ListQueues", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "CreateFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": st_topic, "Condition": st_request_tags},
@@ -454,8 +461,6 @@ st_attachment := change(sprintf("%saws_iam_role_policy_attachment.replica[\"st-0
 
 st_changes := [st_page(st_page_1), st_attachment]
 
-# 検証の role の排他の付与の集合は、すべての頁を持つ。ケースが渡すのは audit-evidence の頁の分で、ops-notification と
-# security-tooling の頁は足す。
 exclusive_arns(role_name, arns) := array.concat(array.concat(arns, ops_arns), st_arns) if role_name == integration_name
 
 exclusive_arns(role_name, arns) := arns if role_name != integration_name
@@ -2236,10 +2241,8 @@ test_pass_access_pages_follow_nondefault_prefix_and_tag_keys if {
 
 plan_with_attachments(attachments) := fixture.plan(array.concat(base(valid), array.concat(raw_pages, attachments)))
 
-# 8枚の頁を、検証の role にそれぞれ1つずつ付け、排他の集合も8枚にした付与。
 full_attachments := array.concat(raw_attachments, [exclusive(integration_name, page_arns)])
 
-# 8枚それぞれの付与の欠けの診断。0〜4 は page_addresses、5・6 は ops-notification の2枚、7 は security-tooling の1枚。
 any_attach_missing_message(i) := attach_missing_message(i) if i < 5
 
 any_attach_missing_message(i) := sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [ops_addresses[i - 5], ops_arns[i - 5], integration_name]) if {
@@ -2559,7 +2562,6 @@ test_violation_st_page_statement_missing if {
 
 st_target_unconditioned := object.remove(st_target, ["Condition"])
 
-# target の宛先は、複製の Topic の名前の形だけ。条件を外す・緩める・dead-letter queue や常駐の Topic を足すと、一覧の文と違う。
 test_violation_st_put_targets_widened if {
 	every x in [
 		st_target_unconditioned,
@@ -2579,7 +2581,6 @@ test_violation_st_put_targets_widened if {
 
 st_alarms_unconditioned := object.remove(st_create_alarms, ["Condition"])
 
-# alarm の通知先は複製の Topic だけ。作成は要求の tag の対と tag の key の閉じで限る。
 test_violation_st_alarm_actions_widened if {
 	every x in [
 		st_alarms_unconditioned,
@@ -2594,7 +2595,6 @@ test_violation_st_alarm_actions_widened if {
 	}
 }
 
-# 頁の Allow は、常駐の名前（<project>-）の rule・queue・Topic・alarm・alias に届かない。
 test_violation_st_page_reaches_resident if {
 	every c in [
 		["ManageFindingReplicaRule", "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-security-sec-guardduty"],
@@ -2608,11 +2608,10 @@ test_violation_st_page_reaches_resident if {
 	] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]
 		x := object.union(st, {"Resource": c[1]})
-		fixture.has(resource_message(c[1]), messages_for(st_input(replaced(st_page_1, c[0], x))))
+		fixture.has(sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が、常駐の名前（tabp-）に届きます", [policy_address, c[1]]), messages_for(st_input(replaced(st_page_1, c[0], x))))
 	}
 }
 
-# 常駐の rule と queue を守る Deny は、inline policy に、すべての region・すべての Action・条件なしで在る。
 test_violation_st_resident_denial_missing if {
 	every c in [["DenyResidentEventRules", "EventBridge の rule"], ["DenyResidentQueues", "SQS の queue"]] {
 		fixture.has(resident_message(c[1]), messages_for(input_with(without(valid, c[0]))))
@@ -2628,7 +2627,6 @@ test_violation_st_resident_denial_missing if {
 	}
 }
 
-# 外せる頁へ移した Deny は、頁の Allow でない文として落ち、inline policy の欠けとしても落ちる。
 test_violation_st_resident_denial_moved_to_page if {
 	every c in [[events_denial, "EventBridge の rule"], [sqs_denial, "SQS の queue"]] {
 		msgs := messages_for(st_input_with(without(valid, c[0].Sid), array.concat(st_page_1, [c[0]])))
@@ -2637,14 +2635,12 @@ test_violation_st_resident_denial_moved_to_page if {
 	}
 }
 
-# 頁の文を inline policy へ移すと、inline policy の一覧の外で、頁の欠けになる。
 test_violation_st_statement_moved_inline if {
 	msgs := messages_for(st_input_with(array.concat(valid, [st_target]), without(st_page_1, "PutFindingReplicaTarget")))
-	fixture.has("[PLAN-INTEG-07]", msgs)
-	fixture.has(st_page_message("08"), msgs)
+	fixture.has(sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid PutFindingReplicaTarget）が", [policy_address]), msgs)
+	fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [st_page_message("08"), ["events:puttargets"], [st_rule]]), msgs)
 }
 
-# 頁の文は、宣言の接頭辞から組む。
 st_decl(to) := with_usecases(object.union(object.remove(decl.replica_usecases, ["security-tooling"]), {"security-tooling": {"prefix": to, "integration_policies": st_addresses}}))
 
 test_pass_st_prefix_follows_declaration if {
@@ -2657,7 +2653,6 @@ test_violation_st_prefix_differs_from_declaration if {
 	fixture.has(st_page_message("08"), msgs)
 }
 
-# 頁の Resource "*" の Action が、実物の宣言（conftest/plan/decl.json の resource_wildcard_actions）に在ること。
 test_pass_st_wildcard_actions_declared if {
 	msgs := wildcard.deny with input as fixture.plan([st_page(st_page_1)])
 	not fixture.has("[PLAN-IAM-03]", msgs)
@@ -2669,4 +2664,90 @@ test_pass_st_wildcard_actions_declared if {
 
 test_violation_exclusive_without_st_page if {
 	fixture.has(exclusive_message, messages_for(raw_input(array.concat(raw_attachments, [raw_exclusive(array.concat(page_arns, ops_arns))]))))
+}
+
+st_rule_and_queue_creates := {"CreateFindingReplicaRule": st_create_rule, "CreateFindingReplicaQueue": st_create_queue}
+
+# rule と queue の作成と tag 付けも、要求の tag の対と tag の key の閉じで限る。
+test_violation_st_create_rule_or_queue_widened if {
+	every sid, st in st_rule_and_queue_creates {
+		unconditioned := object.remove(st, ["Condition"])
+		every x in [
+			unconditioned,
+			object.union(unconditioned, {"Condition": object.remove(st_request_tags, ["ForAllValues:StringEquals"])}),
+			object.union(unconditioned, {"Condition": object.union(st_request_tags, {"StringEquals": {"aws:RequestTag/tabp:usecase": "ops-notification"}})}),
+			object.union(unconditioned, {"Condition": object.union(st_request_tags, {"StringLike": {"aws:RequestTag/tabp:run": "*"}})}),
+		] {
+			msgs := messages_for(st_input(replaced(st_page_1, sid, x)))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [st_page_message("07"), sid]), msgs)
+			fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [st_page_message("08"), sort([lower(a) | some a in st.Action]), [st.Resource]]), msgs)
+		}
+	}
+}
+
+# 一覧の2文は、provider のリージョンだけに限る。
+test_violation_st_list_region_condition if {
+	every c in [["EventsListRules", "events:listrules"], ["SqsListQueues", "sqs:listqueues"]] {
+		st := [x | some x in st_page_1; x.Sid == c[0]][0]
+		every x in [
+			object.remove(st, ["Condition"]),
+			object.union(st, {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-west-2"}}}),
+			object.union(st, {"Condition": {"StringEquals": {"aws:RequestedRegion": ["ap-northeast-1", "us-east-1"]}}}),
+		] {
+			msgs := messages_for(st_input(replaced(st_page_1, c[0], x)))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [st_page_message("07"), c[0]]), msgs)
+			fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [st_page_message("08"), [c[1]], ["*"]]), msgs)
+		}
+	}
+}
+
+# 宣言の頁が plan に無いとき、頁の文書が空か読めないとき。
+test_violation_st_page_absent_or_unreadable if {
+	absent := fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, ops_page_1), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1), st_attachment])))
+	fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [st_addresses[0]]), messages_for(absent))
+	every doc in ["", "{", json.marshal({"Statement": []})] {
+		broken := change(st_addresses[0], "aws_iam_policy", {"name": st_names[0], "arn": st_arns[0], "policy": doc})
+		msgs := messages_for(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, ops_page_1), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1), broken, st_attachment]))))
+		fixture.has(sprintf("[PLAN-INTEG-09] %s の文書が読めないか、文を持ちません", [st_addresses[0]]), msgs)
+	}
+}
+
+# plan は正しいまま、宣言から usecase の鍵や頁の宣言だけが欠けたとき。
+test_violation_st_declaration_missing if {
+	without_key := with_usecases(object.remove(decl.replica_usecases, ["security-tooling"]))
+	fixture.has(sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません", [policy_address]), messages_with_decl(st_input(st_page_1), without_key))
+	every c in [{"prefix": "itst"}, {"prefix": "itst", "integration_policies": []}] {
+		d := with_usecases(object.union(object.remove(decl.replica_usecases, ["security-tooling"]), {"security-tooling": c}))
+		fixture.has("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の security-tooling の integration_policies が", messages_with_decl(st_input(st_page_1), d))
+	}
+}
+
+custom_bus_message := sprintf("[PLAN-INTEG-01] %s: 検証の role が、custom event bus の rule（arn:aws:events:*:111111111111:rule/*/*）へのすべての Action を", [policy_address])
+
+# 複製の rule の Resource の * は / にも当たるので、custom event bus の rule は inline policy の Deny で拒む。
+test_violation_custom_bus_denial_missing_or_weakened if {
+	fixture.has(custom_bus_message, messages_for(input_with(without(valid, "DenyCustomBusRules"))))
+	every x in [
+		object.union(custom_bus_denial, {"Resource": "arn:aws:events:ap-northeast-1:111111111111:rule/*/*"}),
+		object.union(custom_bus_denial, {"Resource": "arn:aws:events:*:111111111111:rule/default/*"}),
+		object.union(custom_bus_denial, {"Action": ["events:PutRule", "events:DeleteRule"]}),
+		object.union(custom_bus_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
+	] {
+		fixture.has(custom_bus_message, messages_for(input_with(replaced(valid, "DenyCustomBusRules", x))))
+	}
+	msgs := messages_for(st_input_with(without(valid, "DenyCustomBusRules"), array.concat(st_page_1, [custom_bus_denial])))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyCustomBusRules）が在ります", [st_addresses[0]]), msgs)
+	fixture.has(custom_bus_message, msgs)
+}
+
+# rule と queue の Deny に複製の ARN を足すと、検証の role は複製を作れない。Resource は常駐の名前とちょうど同じ。
+test_violation_st_resident_denial_widened_to_replica if {
+	every c in [
+		[events_denial, "EventBridge の rule", st_rule],
+		[sqs_denial, "SQS の queue", st_queue],
+	] {
+		x := object.union(c[0], {"Resource": [c[0].Resource, c[2]]})
+		msgs := messages_for(input_with(replaced(valid, c[0].Sid, x)))
+		fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), msgs)
+	}
 }

@@ -1815,7 +1815,6 @@ locals {
     ),
   ]
 
-  # 複数の usecase が同じ service の常駐を守る。文は1つで、どの塊もこれを参照する。
   resident_alarm_deny_statement = { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:cloudwatch:*:${data.aws_caller_identity.current.account_id}:alarm:${local.project}-*" }
   resident_topic_deny_statement = { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" }
 
@@ -1863,9 +1862,7 @@ locals {
     },
   ]]
 
-  # security-tooling の複製（決定23 の security-tooling の項）。GuardDuty の finding の通知の経路を provider のリージョンに作る。
-  # 名前は usecases/security-tooling の導出（<project>-security-sec-guardduty…）と、通知先の ops-notification の Topic の名前
-  # （<project>-security-ops-notification）に合わせる。env の位置は security で固定なので、replica_name_prefix を使わない。
+  # replica_name_prefix は実行先の env を埋め込むため、ここでは使わない。複製名は deployment-identity/ADR-0201 決定23を参照。
   security_tooling_replica_prefix    = var.replica_prefixes["security-tooling"]
   security_tooling_replica_name      = "${local.security_tooling_replica_prefix}*-security-sec-guardduty"
   security_tooling_replica_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${local.security_tooling_replica_name}"
@@ -1882,13 +1879,13 @@ locals {
   }
   security_tooling_replica_region_condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } }
 
-  # GuardDuty・IAM の role と PassRole・購読・message の送受信は与えない（決定23 の security-tooling の項）。alarm の読みは
-  # CloudwatchDescribeAlarms、Topic の一覧は SnsListTopics（どちらも provider のリージョンに限った、ほかの頁の文）が与える。
+  # alarm と Topic の一覧権限は別の頁に依存する。deployment-identity/ADR-0201 決定23を参照。
   security_tooling_integration_pages = [[
+    { Sid = "CreateFindingReplicaRule", Effect = "Allow", Action = ["events:PutRule", "events:TagResource"], Resource = local.security_tooling_replica_rule_arn, Condition = local.security_tooling_replica_request_condition },
     {
       Sid      = "ManageFindingReplicaRule"
       Effect   = "Allow"
-      Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"]
+      Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:RemoveTargets"]
       Resource = local.security_tooling_replica_rule_arn
     },
     # events:TargetArn は target の ARN の配列で、dead-letter queue の ARN を含まない（Service Authorization Reference）。
@@ -1903,20 +1900,20 @@ locals {
         Null                   = { "events:TargetArn" = "false" }
       }
     },
+    { Sid = "CreateFindingReplicaQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:TagQueue"], Resource = local.security_tooling_replica_queue_arn, Condition = local.security_tooling_replica_request_condition },
     {
       Sid      = "ManageFindingReplicaQueue"
       Effect   = "Allow"
-      Action   = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"]
+      Action   = ["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"]
       Resource = local.security_tooling_replica_queue_arn
     },
-    # 残存の照合が、どの run の複製も残っていないことを数える。
+    # この2つの一覧権限が必要な理由は deployment-identity/ADR-0201 決定23の Events・SQS の項を参照。
     { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = local.security_tooling_replica_region_condition },
     { Sid = "SqsListQueues", Effect = "Allow", Action = "sqs:ListQueues", Resource = "*", Condition = local.security_tooling_replica_region_condition },
-    # 作成と tag 付けは要求の tag の対で、ほかは名前で限る（private-aws-access の複製の Topic と alarm と同じ形）。
     { Sid = "CreateFindingReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.security_tooling_replica_topic_arn, Condition = local.security_tooling_replica_request_condition },
     { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn },
     { Sid = "ManageFindingReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = concat(local.security_tooling_replica_alias_arns, [local.replica_key_arn]) },
-    # alarm の通知先を複製の Topic に限る。PutMetricAlarm は既に在る alarm の設定を上書きでき、そのとき Tags は無視される。
+    # PutMetricAlarm は既存 alarm を上書きでき、その場合は Tags が無視される。
     {
       Sid       = "CreateFindingReplicaAlarms"
       Effect    = "Allow"
@@ -2040,8 +2037,7 @@ locals {
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:chatbot:*:${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.project}-*" },
       ]
     }
-    # 掃除は security-tooling の複製を消さない（決定24）。常駐の rule の target の付け外しも、rule の ARN で評価されるので、
-    # rule の Deny が拒む。常駐の鍵と alias は usecase に依らない文が守る。
+    # target の付け外しも rule の ARN で評価される。常駐 rule の Deny は target 操作も覆うこと。
     security-tooling = {
       integration = flatten(local.security_tooling_integration_pages)
       cleanup     = []
@@ -2067,6 +2063,11 @@ locals {
     },
     { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
     { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
+  ]
+  # 検証の role にだけ置く Deny。複製の rule の Resource（rule/<接頭辞>*-…）の * は / にも当たり、custom event bus の rule
+  # （rule/<bus>/<rule>）に届く。掃除の role は events の Allow を持たないので、置かない。
+  integration_only_deny_statements = [
+    { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:events:*:${data.aws_caller_identity.current.account_id}:rule/*/*" },
   ]
   integration_common_statements = concat(local.resident_deny_statements, [
     { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
@@ -2116,7 +2117,7 @@ locals {
     "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
     "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
+    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues", "DenyCustomBusRules",
   ]
   cleanup_sid_order = [
     "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
@@ -2145,7 +2146,7 @@ locals {
     for k in sort(keys(local.replica_policies)) : "${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-${k}" if local.replica_policies[k].role == role && local.integration
   ] }
   # 同じ Sid の文は1つに畳む（複数の usecase が同じ service の常駐を守る Deny を持つ）。字面が違えば precondition が落とす。
-  integration_statement_json_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => jsonencode(s)... }
+  integration_statement_json_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny]), local.integration_only_deny_statements) : s.Sid => jsonencode(s)... }
   cleanup_statement_json_by_sid     = { for s in concat(local.cleanup_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].cleanup]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => jsonencode(s)... }
   integration_statement_by_sid      = { for sid, js in local.integration_statement_json_by_sid : sid => jsondecode(js[0]) }
   cleanup_statement_by_sid          = { for sid, js in local.cleanup_statement_json_by_sid : sid => jsondecode(js[0]) }

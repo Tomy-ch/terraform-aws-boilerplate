@@ -176,6 +176,7 @@ run "integration_role_in_sandbox" {
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*" },
         { Sid = "DenyResidentEventRules", Effect = "Deny", Action = "*", Resource = "arn:aws:events:*:111111111111:rule/tabp-*" },
         { Sid = "DenyResidentQueues", Effect = "Deny", Action = "*", Resource = "arn:aws:sqs:*:111111111111:tabp-*" },
+        { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:aws:events:*:111111111111:rule/*/*" },
       ]
     }
     error_message = "検証の role の inline policy が、決定23 の文の並びになっていません。"
@@ -238,6 +239,7 @@ run "integration_role_in_sandbox" {
       DenyResidentChatConfigurations = null
       DenyResidentEventRules         = null
       DenyResidentQueues             = null
+      DenyCustomBusRules             = null
     }
     error_message = "検証の role の Deny の条件が、S3・IAM・Logs・alarm・trail・Topic・repository・schedule・Slack の channel の構成・EventBridge の rule・SQS の queue・常駐の alias は条件なし、常駐の鍵は kms:ResourceAliases の ForAnyValue:StringLike、EC2 の変更は usecase の tag の値の StringNotEquals になっていません。"
   }
@@ -637,7 +639,7 @@ run "accepts_two_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "it", audit-evidence = "aeit", account-baseline = "abit", private-aws-access = "pait", image-registry = "irit", ops-notification = "onit", security-tooling = "stit" }
+    replica_prefixes = { state-backend = "it", audit-evidence = "aeit", account-baseline = "abit", private-aws-access = "pait", image-registry = "irit", ops-notification = "onit", security-tooling = "st" }
   }
 
   override_data {
@@ -648,6 +650,15 @@ run "accepts_two_letter_replica_prefix" {
   assert {
     condition     = contains(flatten([for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Resource if st.Sid == "RemoveReplicaRoles"]), "arn:aws:iam::111111111111:role/it*-sandbox-ci-*")
     error_message = "2文字の接頭辞で、掃除の role の複製の role の Resource を組めていません。"
+  }
+
+  assert {
+    condition = { for st in jsondecode(aws_iam_policy.replica["integration-security-tooling"].policy).Statement : st.Sid => [st.Resource, try(st.Condition["ForAllValues:ArnLike"]["events:TargetArn"], null), try(st.Condition["ForAllValues:StringLike"]["cloudwatch:AlarmActions"], null), try(st.Condition.StringLike["aws:RequestTag/tabp:run"], null)] if contains(["CreateFindingReplicaRule", "PutFindingReplicaTarget", "CreateFindingReplicaAlarms"], st.Sid) } == {
+      CreateFindingReplicaRule   = ["arn:aws:events:ap-northeast-1:111111111111:rule/st*-security-sec-guardduty", null, null, "st*"]
+      PutFindingReplicaTarget    = ["arn:aws:events:ap-northeast-1:111111111111:rule/st*-security-sec-guardduty", ["arn:aws:sns:ap-northeast-1:111111111111:st*-security-ops-notification"], null, null]
+      CreateFindingReplicaAlarms = [[for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:st*-security-sec-guardduty-${n}"], null, "arn:aws:sns:ap-northeast-1:111111111111:st*-security-ops-notification", "st*"]
+    }
+    error_message = "2文字の接頭辞（security-tooling の st）で、security-tooling の頁の rule の Resource・target の宛先・alarm の通知先・要求の tag の値が、その接頭辞から組まれていません。"
   }
 }
 

@@ -221,6 +221,34 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
 
+# rule と queue の Deny に複製の ARN を足すと、検証の role は複製を作れず消せない。Resource は常駐の名前とちょうど同じにする。
+exact_resident := {"EventBridge の rule": events_resident, "SQS の queue": sqs_resident}
+
+deny contains msg if {
+	is_string(project)
+	some kind, required in exact_resident
+	some s in denials
+	has_resources(s, required)
+	{r | some r in resources(s)} != {r | some r in required}
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）の Resource が、常駐の %s の名前（%v）とちょうど同じではありません", [cfg.policy, object.get(s, "Sid", null), kind, required])
+}
+
+# 複製の rule の Resource（rule/<接頭辞>*-…）の * は / にも当たり、custom event bus の rule（rule/<bus>/<rule>）に届く。
+custom_bus_rules := sprintf("arn:%s:events:*:%s:rule/*/*", [partition, account])
+
+custom_bus_denied if {
+	some s in denials
+	unconditioned(s)
+	covers(s, "*")
+	resources(s) == [custom_bus_rules]
+}
+
+deny contains msg if {
+	is_string(project)
+	not custom_bus_denied
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、custom event bus の rule（%s）へのすべての Action を、すべての region で条件の無い1つの Deny で拒んでいません", [cfg.policy, custom_bus_rules])
+}
+
 # EC2 の資源は ARN が ID で、常駐を名前の Deny で守れない。tag で限る usecase（tag_scoped_usecases）の値を usecase の tag に
 # 持たない資源（tag の無いものを含む）への、既に在る資源への書き込みを拒む Deny を求める。Action は表とちょうど同じ集合で、
 # 1つの文に在ること。広げた Deny（ec2:*、ほかの作成の Action）は、新しい資源が資源の tag をまだ持たないので、作成まで拒む。
@@ -974,16 +1002,13 @@ page_expected("ops-notification", 1, prefix) := {
 	bounded := {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
 }
 
-# security-tooling の複製の頁（決定23 の security-tooling の項。policies.tf の security_tooling_integration_pages）。名前の env の位置は
-# security で固定する（usecase の導出と、通知先の ops-notification の Topic の名前）。target の宛先は Topic だけに限り、dead-letter queue
-# の行き先は events:TargetArn に含まれない。
+# security-tooling の頁は deployment-identity/ADR-0201 決定23を参照。
 page_expected("security-tooling", 0, prefix) := {
-	statement(
-		["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"],
-		[rule], {},
-	),
+	statement(["events:PutRule", "events:TagResource"], [rule], req),
+	statement(["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:RemoveTargets"], [rule], {}),
 	statement(["events:PutTargets"], [rule], {"ForAllValues:ArnLike": {"events:TargetArn": [topic]}, "Null": {"events:TargetArn": "false"}}),
-	statement(["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"], [sprintf("arn:%s:sqs:%s:%s:%s-dlq", [partition, region, account, name])], {}),
+	statement(["sqs:CreateQueue", "sqs:TagQueue"], [queue], req),
+	statement(["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"], [queue], {}),
 	statement(["sns:CreateTopic", "sns:TagResource"], [topic], req),
 	statement(["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], [topic], {}),
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s", [partition, region, account, n]) | some n in [notification, sprintf("%s-dlq", [name])]], [key_arn]), {}),
@@ -994,6 +1019,7 @@ page_expected("security-tooling", 0, prefix) := {
 	name := sprintf("%s*-security-sec-guardduty", [prefix])
 	notification := sprintf("%s*-security-ops-notification", [prefix])
 	rule := sprintf("arn:%s:events:%s:%s:rule/%s", [partition, region, account, name])
+	queue := sprintf("arn:%s:sqs:%s:%s:%s-dlq", [partition, region, account, name])
 	topic := sprintf("arn:%s:sns:%s:%s:%s", [partition, region, account, notification])
 	alarms := [sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s-%s", [partition, region, account, name, n]) | some n in ["failed", "dlq-sent", "dlq-failed", "success-rate"]]
 }

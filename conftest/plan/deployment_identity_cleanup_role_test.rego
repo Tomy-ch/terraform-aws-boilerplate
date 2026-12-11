@@ -1196,7 +1196,6 @@ test_violation_security_tooling_resident_deny_missing if {
 	}
 }
 
-# region・Action・名前を狭めた Deny と、条件を付けた Deny は、常駐を守らない。
 test_violation_security_tooling_resident_deny_weakened if {
 	every c in [
 		["DenyResidentEventRules", object.union(events_denial, {"Resource": "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-*"}), "rule"],
@@ -1211,7 +1210,6 @@ test_violation_security_tooling_resident_deny_weakened if {
 	}
 }
 
-# security-tooling の複製は掃除が消さない（決定24）。掃除の role は、その名前と tag を名指す Allow を持たない。
 test_violation_allow_on_security_tooling_replica if {
 	named := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase security-tooling の複製の名前（itst*）か tag の値を名指しています", [policy_address])
 	every x in [
@@ -1227,5 +1225,15 @@ test_violation_allow_on_security_tooling_replica if {
 
 		# region が決まらない入力でも黙らない。
 		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
+	}
+}
+
+test_violation_security_tooling_resident_deny_widened_to_replica if {
+	every c in [
+		[events_denial, "rule", "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"],
+		[sqs_denial, "queue", "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"],
+	] {
+		x := object.union(c[0], {"Resource": [c[0].Resource, c[2]]})
+		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), messages_for(input_with(replaced(valid, c[0].Sid, x))))
 	}
 }
