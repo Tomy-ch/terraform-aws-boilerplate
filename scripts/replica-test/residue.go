@@ -44,9 +44,11 @@ type inventory struct {
 	repositories         []string
 	recorders            []string
 	deliveryChannels     []string
+	rules                []string
+	queues               []string
 
-	// subscriptions は、宣言の接頭辞で始まる名前の topic への購読の、1件ごとの topic の名前。
-	subscriptions []string
+	// children は、親の名前で見分ける種類ごとの、宣言の接頭辞で始まる名前の親に属する資源の、1件ごとの親の名前。
+	children map[string][]string
 
 	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
 	// 作るものを除く前）。
@@ -89,6 +91,10 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.recorders
 	case "config-delivery-channel":
 		return &inv.deliveryChannels
+	case ruleKind:
+		return &inv.rules
+	case "sqs-queue":
+		return &inv.queues
 	}
 
 	return nil
@@ -96,8 +102,8 @@ func (inv *inventory) named(kind string) *[]string {
 
 // listed は、名前か親の名前で見分ける種類 kind の、宣言の接頭辞で見つけた資源の数を返します。
 func (inv inventory) listed(kind string) int {
-	if kind == subscriptionKind {
-		return len(inv.subscriptions)
+	if k, _ := replica.LookupKind(kind); k.Identity == replica.ByParent {
+		return len(inv.children[kind])
 	}
 
 	return len(inv.names(kind))
@@ -106,6 +112,8 @@ func (inv inventory) listed(kind string) int {
 const (
 	subscriptionKind = "sns-subscription"
 	topicKind        = "sns-topic"
+	ruleKind         = "events-rule"
+	targetKind       = "events-target"
 )
 
 // listedKinds は、宣言した種類のうち、名前か親の名前で見分けるものを、種類の表の順で返します。
@@ -156,13 +164,22 @@ func enumerate(aws replica.AWSFunc, d declaration, region string, vpcs func(tagg
 		*inv.named(k.Name) = names
 	}
 
-	if _, ok := d.Kinds[subscriptionKind]; ok {
-		topic, _ := replica.LookupKind(topicKind)
+	// 親の名前で見分ける種類は、名前で見分ける親を列挙した後に読む（宣言は親を必ず持つ）。
+	for _, k := range listedKinds(d) {
+		if k.Identity != replica.ByParent {
+			continue
+		}
 
-		var err error
-		if inv.subscriptions, err = listSubscriptions(aws, topic.Lead(d.NamePrefix), region); err != nil {
+		parents, err := childListers[k.Name](aws, d, k, region, inv)
+		if err != nil {
 			return inventory{}, err
 		}
+
+		if inv.children == nil {
+			inv.children = map[string][]string{}
+		}
+
+		inv.children[k.Name] = parents
 	}
 
 	if _, ok := d.Kinds[keyKind]; ok {
@@ -294,6 +311,25 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	"chatbot-slack-channel": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listNames(aws, "SlackChannelConfigurations", "ConfigurationName", k.Lead(d.NamePrefix), true,
 			"chatbot", "describe-slack-channel-configurations", "--region", region, "--output", "json")
+	},
+	ruleKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listRules(aws, k.Lead(d.NamePrefix), region)
+	},
+	"sqs-queue": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listQueues(aws, k.Lead(d.NamePrefix), region)
+	},
+}
+
+// childListers は、親の名前で見分ける種類ごとの、1件ごとの親の名前の列挙。inv は、名前で見分ける親を列挙した後のもの。
+var childListers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv inventory) ([]string, error){
+	subscriptionKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ inventory) ([]string, error) {
+		topic, _ := replica.LookupKind(k.Parent)
+
+		return listSubscriptions(aws, topic.Lead(d.NamePrefix), region)
+	},
+	// rule の列挙は、過去の run の rule も返す。その target も読む（読めなければ、余剰を見ないまま通さない）。
+	targetKind: func(aws replica.AWSFunc, _ declaration, _ replica.Kind, region string, inv inventory) ([]string, error) {
+		return listTargets(aws, inv.names(ruleKind), region)
 	},
 }
 
@@ -601,7 +637,7 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 			per[parent.Lead(run)+"-"+suffix] = 0
 		}
 
-		for _, name := range inv.subscriptions {
+		for _, name := range inv.children[k.Name] {
 			if strings.HasPrefix(name, parent.Lead(run)+"-") {
 				per[name]++
 				got[k.Name]++
@@ -786,7 +822,7 @@ var kindLabels = map[string]string{
 	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", topicKind: "topic",
 	"iam-policy": "policy", "scheduler-schedule-group": "schedule group", "scheduler-schedule": "schedule",
 	"chatbot-slack-channel": "chat の構成", subscriptionKind: "購読", "ecr-repository": "repository",
-	"config-recorder": "recorder", "config-delivery-channel": "delivery channel",
+	"config-recorder": "recorder", "config-delivery-channel": "delivery channel", ruleKind: "rule", targetKind: "rule の target", "sqs-queue": "queue",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
