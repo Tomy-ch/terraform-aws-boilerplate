@@ -3880,8 +3880,8 @@ run "finding_notification_in_us_east_1" {
 
   assert {
     condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
-      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
-      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "ManageMacieMembers", "UpdateMacieConfiguration", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
+      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "ReadMacieMembers", "ReadMacieConfiguration", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
     ]
     error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
   }
@@ -3892,6 +3892,15 @@ run "finding_notification_in_us_east_1" {
       [["Deny", ["guardduty:CreatePublishingDestination", "guardduty:DeletePublishingDestination", "guardduty:DescribePublishingDestination", "guardduty:GetDetector", "guardduty:ListDetectors", "guardduty:UpdatePublishingDestination"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
     ]
     error_message = "provider の region が us-east-1 のとき、plan と apply の role の inline policy に、GuardDuty の書き出し先の Action を us-east-1 の外で拒む Deny が1つずつありません。"
+  }
+
+  # Macie の Allow は使うリージョンの外を、plan と apply の role の inline policy の Deny で拒む（repository-wide/ADR-0209 決定4）。
+  assert {
+    condition = [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Effect, st.Action, st.Resource, st.Condition] if st.Sid == "DenyMacieOutsideUsedRegions"]] == [
+      [["Deny", ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
+      [["Deny", ["macie2:CreateMember", "macie2:DeleteMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
+    ]
+    error_message = "provider の region が us-east-1 のとき、plan と apply の role の inline policy に、Macie の Action を使うリージョンの外で拒む Deny が1つずつありません。"
   }
 
   assert {
@@ -3938,7 +3947,7 @@ run "security_tooling_in_security" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions", "DenyFindingExportOutsideUsedRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions", "DenyFindingExportOutsideUsedRegions", "DenyMacieOutsideUsedRegions"]
     error_message = "security の plan の role の inline policy が、統制の構成物の読み取りを含まない固定の一覧と一致していません。"
   }
 
@@ -4016,6 +4025,8 @@ run "security_tooling_in_security" {
       { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = "arn:aws:guardduty:*:123456789012:detector/*/publishingdestination/*" },
       { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an" },
       { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an/AWSLogs/123456789012/GuardDuty/*" },
+      { Sid = "ManageMacieMembers", Effect = "Allow", Action = ["macie2:CreateMember", "macie2:DeleteMember"], Resource = "arn:aws:macie2:*:123456789012:member/*" },
+      { Sid = "UpdateMacieConfiguration", Effect = "Allow", Action = ["macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], Resource = "*" },
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
       { Sid = "ListConfigDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       {
@@ -4038,10 +4049,12 @@ run "security_tooling_in_security" {
       { Sid = "ReadFindingPublishingDestinations", Effect = "Allow", Action = "guardduty:DescribePublishingDestination", Resource = "arn:aws:guardduty:*:123456789012:detector/*/publishingdestination/*" },
       { Sid = "GetGuardDutyDetectors", Effect = "Allow", Action = "guardduty:GetDetector", Resource = "arn:aws:guardduty:*:123456789012:detector/*" },
       { Sid = "GuarddutyListDetectors", Effect = "Allow", Action = "guardduty:ListDetectors", Resource = "*" },
+      { Sid = "ReadMacieMembers", Effect = "Allow", Action = "macie2:GetMember", Resource = "arn:aws:macie2:*:123456789012:member/*" },
+      { Sid = "ReadMacieConfiguration", Effect = "Allow", Action = ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"], Resource = "*" },
       { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
       { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
     ] && aws_iam_policy.security_tooling_read[0].name == "tabp-security-ci-apply-security-tooling-read"
-    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、使うリージョンの finding の書き出し先と detector の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
+    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、使うリージョンの finding の書き出し先と detector の読み取りと、Macie のメンバーと組織の設定と session の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
   }
 
   # 書き出し先の Allow は ARN の region を `*` にするので、plan と apply の role の inline policy の Deny が使うリージョンに限る。
@@ -4051,6 +4064,15 @@ run "security_tooling_in_security" {
       [["Deny", ["guardduty:CreatePublishingDestination", "guardduty:DeletePublishingDestination", "guardduty:DescribePublishingDestination", "guardduty:GetDetector", "guardduty:ListDetectors", "guardduty:UpdatePublishingDestination"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
     ]
     error_message = "plan と apply の role の inline policy に、GuardDuty の書き出し先の Action を使うリージョンの外で拒む Deny が1つずつありません。"
+  }
+
+  # Macie の Allow は使うリージョンの外を、plan と apply の role の inline policy の Deny で拒む（repository-wide/ADR-0209 決定4）。
+  assert {
+    condition = [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Effect, st.Action, st.Resource, st.Condition] if st.Sid == "DenyMacieOutsideUsedRegions"]] == [
+      [["Deny", ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
+      [["Deny", ["macie2:CreateMember", "macie2:DeleteMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
+    ]
+    error_message = "plan と apply の role の inline policy に、Macie の Action を使うリージョンの外で拒む Deny が1つずつありません。"
   }
 
   # security の2つの boundary の Deny は、apply の role の Deny から宣言の apply_only_denies と env_only_apply_denies の security の分を
