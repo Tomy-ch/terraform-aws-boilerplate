@@ -119,6 +119,8 @@ func Test_entries(t *testing.T) {
 			"sectool-sample-findings":           {"guardduty create-sample-findings"},
 			"sectool-dlq-read":                  {"sqs receive-message"},
 			"sectool-export-check":              nil,
+			"sectool-macie-check":               nil,
+			"sectool-macie-members":             {"macie2 create-member"},
 			"sectool-retired-regions-check":     nil,
 			"sectool-retired-regions-disable":   {"guardduty delete-detector", "securityhub disable-security-hub"},
 		}
@@ -142,7 +144,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 35, checks)
+		assert.Equal(t, 36, checks)
 	})
 
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
@@ -397,7 +399,9 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", receiveDLQ},
-		"sectool-export-check": {[]string{"-usecase", testUsecase}, exportWorld, "", describeDestination},
+		"sectool-export-check":  {[]string{"-usecase", testUsecase}, exportWorld, "", describeDestination},
+		"sectool-macie-check":   {[]string{"-usecase", testUsecase}, macieWorld, "", getAutomatedDiscovery},
+		"sectool-macie-members": {[]string{"-usecase", testUsecase, "-org-profile", icOrgProfile}, macieMembersRunWorld, "tabp\n", macieCreateMember},
 		"sectool-retired-regions-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			f := retiredWorld(t, `{}`, nil)
 			f.responses[listRetiredDetectors] = ok(`{"DetectorIds":[]}`)
@@ -427,6 +431,8 @@ func Test_entries(t *testing.T) {
 		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
 		"sectool-aggregator-check":      aggFiles(),
 		"sectool-export-check":          exportFiles(),
+		"sectool-macie-check":           macieFiles(),
+		"sectool-macie-members":         macieFiles(),
 		"sectool-retired-regions-check": retiredFiles(), "sectool-retired-regions-disable": retiredFiles(),
 	}
 
@@ -440,7 +446,7 @@ func Test_entries(t *testing.T) {
 	readsCaller := map[string]bool{
 		"inspector-preflight-check": true, "inspector-member-status": true, "guardduty-check": true, "guardduty-member-check": true,
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "account-baseline-deny-probe": true,
-		"sectool-aggregator-check": true, "member-accounts-check": true,
+		"sectool-aggregator-check": true, "member-accounts-check": true, "sectool-macie-check": true,
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {

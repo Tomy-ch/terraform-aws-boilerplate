@@ -51,6 +51,10 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
+}
+
 # account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
 override_data {
   target = data.aws_ssm_parameter.security_contact
@@ -123,5 +127,10 @@ run "security_tooling_wiring" {
   assert {
     condition     = local.organization_trail_arn == "arn:aws:cloudtrail:ap-northeast-1:222222222222:trail/tabp-organization"
     error_message = "取り込む組織の trail の ARN が、組織の管理アカウントの ID を持つ tabp-organization の ARN になっていません。"
+  }
+
+  assert {
+    condition     = local.macie_account_import_ids == { "ap-northeast-1" = "123456789012@ap-northeast-1", "us-east-1" = "123456789012@us-east-1" }
+    error_message = "取り込む Macie の session の ID が、使うリージョンごとの <このアカウントの ID>@<リージョン> になっていません。"
   }
 }

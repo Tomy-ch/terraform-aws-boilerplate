@@ -195,6 +195,11 @@ func (c *client) writeIn(region string, args ...string) error {
 // writeSecret は write と同じだが、secret を引数に載せず、所有者だけが読める一時ファイルの JSON として
 // --cli-input-json で渡す（ADR-0702 決定27）。一時ファイルは起動の後に消す。
 func (c *client) writeSecret(secret map[string]any, args ...string) error {
+	return c.writeSecretIn("", secret, args...)
+}
+
+// writeSecretIn は writeSecret と同じだが、region が空でなければ client の region の代わりに使う。
+func (c *client) writeSecretIn(region string, secret map[string]any, args ...string) error {
 	if isRead(c.namedReads, args) {
 		return xerrors.Wrap(errNotAllowed, "aws "+op(args))
 	}
@@ -236,7 +241,7 @@ func (c *client) writeSecret(secret map[string]any, args ...string) error {
 	default:
 	}
 
-	_, err = c.call("", append(append([]string{}, args...), "--cli-input-json", "file://"+f.Name())...)
+	_, err = c.call(region, append(append([]string{}, args...), "--cli-input-json", "file://"+f.Name())...)
 
 	select {
 	case sig := <-sigs:
