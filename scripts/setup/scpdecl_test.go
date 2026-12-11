@@ -373,7 +373,7 @@ func Test_valueProblems(t *testing.T) {
 
 	t.Run("値のそれぞれを要求が確かめ、例外が理由を持てば食い違いは無い", func(t *testing.T) {
 		t.Parallel()
-		assert.Empty(t, valueProblems(statements, []string{"A"}, claims, nil, exceptions, p, testProject))
+		assert.Empty(t, valueProblems(statements, []string{"A"}, nil, claims, nil, exceptions, p, testProject))
 	})
 
 	// U の NotResource は要求の名前に当たるので、誤って照らせば「要求が文に外される」が出る。
@@ -381,14 +381,14 @@ func Test_valueProblems(t *testing.T) {
 		t.Parallel()
 
 		with := map[string]stagingStatement{"A": statements["A"], "U": {values: []valueUnit{{element: elemNotResource, value: "x"}}}}
-		assert.Empty(t, valueProblems(with, []string{"A"}, append(claims, valueClaim{sid: "U", label: "u", resource: "x"}), nil, exceptions, p, testProject))
+		assert.Empty(t, valueProblems(with, []string{"A"}, nil, append(claims, valueClaim{sid: "U", label: "u", resource: "x"}), nil, exceptions, p, testProject))
 	})
 
 	t.Run("理由が覆う値は、要求が確かめなくてよい", func(t *testing.T) {
 		t.Parallel()
 
 		values := []valueReason{{sid: "A", unit: valueUnit{element: elemResource, value: "arn:aws:events:*:*:rule/<project>-x-*"}, reason: "r"}}
-		assert.Empty(t, valueProblems(statements, []string{"A"}, claims[:1], values, exceptions, p, testProject))
+		assert.Empty(t, valueProblems(statements, []string{"A"}, nil, claims[:1], values, exceptions, p, testProject))
 	})
 
 	cases := map[string]struct {
@@ -455,7 +455,7 @@ func Test_valueProblems(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, c.want, valueProblems(statements, []string{"A"}, c.claims, c.values, c.exceptions, p, testProject))
+			assert.Equal(t, c.want, valueProblems(statements, []string{"A"}, nil, c.claims, c.values, c.exceptions, p, testProject))
 		})
 	}
 
@@ -467,7 +467,7 @@ func Test_valueProblems(t *testing.T) {
 		values := []valueReason{{sid: "A", unit: u, reason: "r"}}
 
 		assert.Equal(t, []string{"例外 A の " + u.String() + " の主体が拒まれないことを、試さない理由が無い"},
-			valueProblems(own, []string{"A"}, []valueClaim{{sid: "A", label: "x", resource: "y"}}, values, nil, p, testProject))
+			valueProblems(own, []string{"A"}, nil, []valueClaim{{sid: "A", label: "x", resource: "y"}}, values, nil, p, testProject))
 	})
 
 	t.Run("試しの主体が例外に当たれば、その要求は文に外される", func(t *testing.T) {
@@ -482,7 +482,7 @@ func Test_valueProblems(t *testing.T) {
 		assert.Equal(t, []string{
 			"試す要求 x が、文 A の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:sandbox}:role/break-glass/* に外される",
 			"値 A の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:sandbox}:role/break-glass/* を、試す要求も理由も覆わない",
-		}, valueProblems(own, []string{"A"}, []valueClaim{{sid: "A", label: "x", resource: "y"}}, nil, ex, p, testProject))
+		}, valueProblems(own, []string{"A"}, nil, []valueClaim{{sid: "A", label: "x", resource: "y"}}, nil, ex, p, testProject))
 	})
 }
 
@@ -497,5 +497,253 @@ func Test_localCount(t *testing.T) {
 		assert.Equal(t, 2, localCount(b, "a"))
 		assert.Equal(t, 1, localCount(b, "b"))
 		assert.Equal(t, 0, localCount(b, "c"))
+	})
+}
+
+// attachmentsTF は、attachments の merge の引数だけを持つ policies.tf の fixture。
+func attachmentsTF(args string) string {
+	return "locals {\n\tattachments = merge(\n" + args + "\n\t)\n}\n"
+}
+
+const (
+	rootArg    = `{ "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },`
+	stagedArg  = `{ for k in ["a"] : "${k}/policy-staging" => { policy = k, target_id = "ou" } },`
+	mirrorArg  = `{ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => { policy = p, target_id = "ou" } if contains(ous, "Sandbox") },`
+	finalArg   = `{ for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) : "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },`
+	memberArgF = `{ for k, a in aws_organizations_account.this : "deny-bootstrap-role/${k}" => { policy = "deny-bootstrap-role", target_id = a.id } if !contains(var.bootstrapping, k) },`
+)
+
+func Test_readAttachmentScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Root の付けとメンバーごとの付けを読み、ほかの知っている形を読み飛ばす", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readAttachmentScope(parseBody(t, attachmentsTF(rootArg+stagedArg+mirrorArg+finalArg+memberArgF)))
+		require.NoError(t, err)
+		assert.Equal(t, attachmentScope{root: []string{"deny-leave-and-close"}, member: "deny-bootstrap-role"}, got)
+	})
+
+	t.Run("メンバーごとの付けが無ければ member は空", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readAttachmentScope(parseBody(t, attachmentsTF(rootArg)))
+		require.NoError(t, err)
+		assert.Equal(t, attachmentScope{root: []string{"deny-leave-and-close"}}, got)
+	})
+
+	degenerate := map[string]string{
+		"attachments が無い":           "locals {\n\tother = 1\n}\n",
+		"attachments が merge でない":   "locals {\n\tattachments = {}\n}\n",
+		"知らない形の for 式":              attachmentsTF(`{ for k in ["a"] : "${k}/other" => { policy = k, target_id = "x" } },`),
+		"merge の引数が参照":              attachmentsTF(`local.other,`),
+		"メンバーごとの付けが2つ":              attachmentsTF(memberArgF + memberArgF),
+		"Root でない固定の付け":             attachmentsTF(`{ "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = "ou-1" } },`),
+		"固定の付けの key と policy が合わない": attachmentsTF(`{ "x/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },`),
+	}
+
+	for name, src := range degenerate {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := readAttachmentScope(parseBody(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_rootAttachments(t *testing.T) {
+	t.Parallel()
+
+	obj := func(t *testing.T, src string) *hclsyntax.ObjectConsExpr {
+		t.Helper()
+
+		e, ok := parseExpr(t, src).(*hclsyntax.ObjectConsExpr)
+		require.True(t, ok)
+
+		return e
+	}
+
+	t.Run("各項目の policy を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := rootAttachments(obj(t, `{ "a/root" = { policy = "a", target_id = local.root_id }, "b/root" = { policy = "b", target_id = local.root_id } }`))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a", "b"}, got)
+	})
+
+	for name, src := range map[string]string{
+		"key が literal でない":       `{ (local.k) = { policy = "a", target_id = local.root_id } }`,
+		"policy が literal でない":    `{ "a/root" = { policy = local.p, target_id = local.root_id } }`,
+		"target_id が無い":           `{ "a/root" = { policy = "a" } }`,
+		"target_id が root_id でない": `{ "a/root" = { policy = "a", target_id = local.other } }`,
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := rootAttachments(obj(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_memberAttachment(t *testing.T) {
+	t.Parallel()
+
+	forExpr := func(t *testing.T, src string) *hclsyntax.ForExpr {
+		t.Helper()
+
+		e, ok := parseExpr(t, src).(*hclsyntax.ForExpr)
+		require.True(t, ok)
+
+		return e
+	}
+
+	t.Run("メンバーごとの付けの policy を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := memberAttachment(forExpr(t, strings.TrimSuffix(memberArgF, ",")))
+		require.NoError(t, err)
+		assert.Equal(t, "deny-bootstrap-role", got)
+	})
+
+	for name, src := range map[string]string{
+		"アカウントでないものを回す":         `{ for k, a in local.other : "p/${k}" => { policy = "p", target_id = a.id } if !contains(var.bootstrapping, k) }`,
+		"this でない resource":     `{ for k, a in aws_organizations_account.x : "p/${k}" => { policy = "p", target_id = a.id } if !contains(var.bootstrapping, k) }`,
+		"key を回さない":             `{ for a in aws_organizations_account.this : "p" => { policy = "p", target_id = a.id } }`,
+		"key が policy で始まらない":   `{ for k, a in aws_organizations_account.this : "q/${k}" => { policy = "p", target_id = a.id } if !contains(var.bootstrapping, k) }`,
+		"target_id が id でない":    `{ for k, a in aws_organizations_account.this : "p/${k}" => { policy = "p", target_id = a.arn } if !contains(var.bootstrapping, k) }`,
+		"条件が無い":                 `{ for k, a in aws_organizations_account.this : "p/${k}" => { policy = "p", target_id = a.id } }`,
+		"条件が bootstrapping でない": `{ for k, a in aws_organizations_account.this : "p/${k}" => { policy = "p", target_id = a.id } if !contains(var.other, k) }`,
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := memberAttachment(forExpr(t, src))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_keyEndsWithVar(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		src  string
+		want bool
+	}{
+		"接頭辞と変数":       {`"p/${k}"`, true},
+		"接頭辞が違う":       {`"q/${k}"`, false},
+		"変数が違う":        {`"p/${j}"`, false},
+		"変数の後ろに字がある":   {`"p/${k}x"`, false},
+		"template でない": {`k`, false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, keyEndsWithVar(parseExpr(t, c.src), "p/", "k"))
+		})
+	}
+}
+
+func Test_traversesVarAttr(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		src  string
+		want bool
+	}{
+		"変数の属性": {`a.id`, true},
+		"属性が違う": {`a.arn`, false},
+		"変数が違う": {`b.id`, false},
+		"深い参照":  {`a.id.x`, false},
+		"添字の参照": {`a["id"]`, false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, traversesVarAttr(parseExpr(t, c.src), "a", "id"))
+		})
+	}
+}
+
+func Test_notBootstrapping(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		src  string
+		want bool
+	}{
+		"否定の contains": {`!contains(var.bootstrapping, k)`, true},
+		"否定が無い":        {`contains(var.bootstrapping, k)`, false},
+		"別の関数":         {`!anytrue(var.bootstrapping, k)`, false},
+		"別の変数":         {`!contains(var.other, k)`, false},
+		"別の key":       {`!contains(var.bootstrapping, j)`, false},
+		"local の一覧":    {`!contains(local.bootstrapping, k)`, false},
+		"引数が1つ":        {`!contains(var.bootstrapping)`, false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, notBootstrapping(parseExpr(t, c.src), "k"))
+		})
+	}
+}
+
+func Test_iteratesFinalTargets(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, iteratesFinalTargets(parseExpr(t, `flatten([for p in local.final_targets : p])`)))
+	assert.False(t, iteratesFinalTargets(parseExpr(t, `flatten([for p in local.other : p])`)))
+	assert.False(t, iteratesFinalTargets(parseExpr(t, `var.final_targets`)))
+}
+
+func Test_readBootstrapping(t *testing.T) {
+	t.Parallel()
+
+	read := func(src string) ([]string, error) {
+		return readBootstrapping(readFiles(map[string]string{orgEnvMainFile: src}), testUsecase)
+	}
+
+	t.Run("organization-baseline の module の bootstrapping を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(strings.Replace(orgEnvMainTF, "bootstrapping = []", `bootstrapping = ["sandbox", "dev"]`, 1))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sandbox", "dev"}, got)
+	})
+
+	t.Run("空の並びは0件として読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(orgEnvMainTF + "module \"other\" {\n\tsource = \"../other\"\n}\n")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	degenerate := map[string]string{
+		"organization-baseline の module が無い": "module \"x\" {\n\tsource = \"../x\"\n}\n",
+		"organization-baseline の module が2つ": orgEnvMainTF + strings.Replace(orgEnvMainTF, `"organization_baseline"`, `"again"`, 1),
+		"bootstrapping を渡さない":                "module \"organization_baseline\" {\n\tsource = \"../../../usecases/organization-baseline\"\n}\n",
+		"bootstrapping が literal の並びでない":     strings.Replace(orgEnvMainTF, "bootstrapping = []", "bootstrapping = var.b", 1),
+	}
+
+	for name, src := range degenerate {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(src)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	t.Run("main.tf が無ければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readBootstrapping(readFiles(map[string]string{}), testUsecase)
+		require.ErrorIs(t, err, errHCL)
 	})
 }
