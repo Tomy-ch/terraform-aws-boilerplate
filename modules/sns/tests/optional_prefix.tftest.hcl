@@ -1,4 +1,4 @@
-# alarm_name_prefix を省いた形。ほかのテストのファイルは、ファイル共通の variables に接頭辞を置くので、省略を確かめられない。
+# publisher_name_prefix を省いた形。ほかのテストのファイルは、ファイル共通の variables に接頭辞を置くので、省略を確かめられない。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -16,16 +16,16 @@ variables {
   kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 }
 
-run "omits_prefix_without_cloudwatch" {
+run "omits_prefix_without_named_publishers" {
   command = plan
 
   variables {
-    publishers = ["events", "budgets"]
+    publishers = ["costalerts"]
   }
 
   assert {
     condition     = length([for s in jsondecode(aws_sns_topic_policy.this.policy).Statement : s if s.Effect == "Deny"]) == 1
-    error_message = "cloudwatch を含まないとき、Deny が TLS の1文だけになっていません。"
+    error_message = "budgets・cloudwatch・events を含まないとき、Deny が TLS の1文だけになっていません。"
   }
 }
 
@@ -34,6 +34,26 @@ run "rejects_omitted_prefix_with_cloudwatch" {
 
   variables {
     publishers = ["cloudwatch"]
+  }
+
+  expect_failures = [aws_sns_topic_policy.this]
+}
+
+run "rejects_omitted_prefix_with_events" {
+  command = plan
+
+  variables {
+    publishers = ["events"]
+  }
+
+  expect_failures = [aws_sns_topic_policy.this]
+}
+
+run "rejects_omitted_prefix_with_budgets" {
+  command = plan
+
+  variables {
+    publishers = ["budgets"]
   }
 
   expect_failures = [aws_sns_topic_policy.this]
