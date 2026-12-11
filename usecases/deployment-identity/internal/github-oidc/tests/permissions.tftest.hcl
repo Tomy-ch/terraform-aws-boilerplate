@@ -1391,6 +1391,7 @@ run "policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
+      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty" },
       { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
       {
         Sid       = "DenyDelegatedAdminOutsideRegions"
@@ -1400,7 +1401,28 @@ run "policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
-    error_message = "委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
+    error_message = "委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail と GuardDuty の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
+  }
+
+  # GuardDuty の SLR を名指す文は、plan の role では読み取りの1つ、apply-identity の role では作成と、作成の後の読み取りの2つ
+  # だけである。更新・tag・削除を名指す文は無い（deployment-identity/ADR-0201 決定3）。
+  assert {
+    condition = jsonencode({
+      for role, docs in {
+        plan = [aws_iam_role_policy.this["plan"].policy, aws_iam_policy.governance_read[0].policy, aws_iam_policy.governance_read_3[0].policy]
+        apply_identity = [
+          aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy, aws_iam_policy.governance[0].policy, aws_iam_policy.governance_2[0].policy,
+          aws_iam_policy.governance_read[0].policy, aws_iam_policy.governance_read_3[0].policy, aws_iam_policy.members[0].policy,
+        ]
+        } : role => sort(flatten([for d in docs : [
+          for s in jsondecode(d).Statement : "${try(s.Sid, "")}=${join(",", flatten([try(s.Action, [])]))}"
+          if anytrue([for r in flatten([try(s.Resource, [])]) : strcontains(r, "AWSServiceRoleForAmazonGuardDuty")])
+      ]]))
+      }) == jsonencode({
+      plan           = ["ReadGuardDutyServiceLinkedRole=iam:GetRole"]
+      apply_identity = ["CreateGuardDutyServiceLinkedRole=iam:CreateServiceLinkedRole", "ReadAbsentGuardDutyServiceLinkedRole=iam:GetRole", "ReadGuardDutyServiceLinkedRole=iam:GetRole"]
+    })
+    error_message = "GuardDuty の SLR を名指す文が、plan の role の読み取り1つと、apply-identity の role の作成と読み取りの文だけになっていません。"
   }
 
   assert {
@@ -1474,6 +1496,14 @@ run "policies" {
         Resource  = "arn:aws:iam::123456789012:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
         Condition = { StringEquals = { "iam:AWSServiceName" = "ami.inspector2.amazonaws.com" } }
       },
+      {
+        Sid       = "CreateGuardDutyServiceLinkedRole"
+        Effect    = "Allow"
+        Action    = "iam:CreateServiceLinkedRole"
+        Resource  = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"
+        Condition = { StringEquals = { "iam:AWSServiceName" = "guardduty.amazonaws.com" } }
+      },
+      { Sid = "ReadAbsentGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/AWSServiceRoleForAmazonGuardDuty" },
       { Sid = "GuarddutyDisableOrganizationAdminAccount", Effect = "Allow", Action = "guardduty:DisableOrganizationAdminAccount", Resource = "*" },
       { Sid = "GuarddutyEnableOrganizationAdminAccount", Effect = "Allow", Action = "guardduty:EnableOrganizationAdminAccount", Resource = "*" },
       { Sid = "Inspector2DisableDelegatedAdminAccount", Effect = "Allow", Action = "inspector2:DisableDelegatedAdminAccount", Resource = "*" },
@@ -1489,7 +1519,7 @@ run "policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
-    error_message = "委任管理者の policy が、7つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub・Macie の信頼アクセスの有効化、CloudTrail と Inspector の SLR の作成と、リージョンごとの Action の使うリージョンの外の拒否になっていません。"
+    error_message = "委任管理者の policy が、7つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub・Macie の信頼アクセスの有効化、CloudTrail と Inspector と GuardDuty の SLR の作成と、GuardDuty の SLR の作成の後の読み取りと、リージョンごとの Action の使うリージョンの外の拒否になっていません。"
   }
 
   assert {
@@ -2104,10 +2134,11 @@ run "policy_length" {
     error_message = "統制かメンバーの role か統制の読み取りの3つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 
-  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  # 統制の読み取りの3つの policy と委任管理者の指定の policy（-governance-2）は、入力の境界で上限の 90%（5,529 文字）に収める
+  # （deployment-identity/ADR-0201 決定21）。
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
-    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2)) == 4 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy か委任管理者の指定の policy が無いか、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -2197,10 +2228,11 @@ run "policy_length_governance_read" {
     error_message = "この run の break-glass の組が、user 1・group 1・role 2 になっていません。"
   }
 
-  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  # 統制の読み取りの3つの policy と委任管理者の指定の policy（-governance-2）は、入力の境界で上限の 90%（5,529 文字）に収める
+  # （deployment-identity/ADR-0201 決定21）。
   assert {
-    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3)) == 3 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
-    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2)) == 4 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy か委任管理者の指定の policy が無いか、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -2261,10 +2293,11 @@ run "policy_length_governance_read_aws" {
     error_message = "この run の break-glass の組が、user 1・group 1・role 2 になっていません。"
   }
 
-  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  # 統制の読み取りの3つの policy と委任管理者の指定の policy（-governance-2）は、入力の境界で上限の 90%（5,529 文字）に収める
+  # （deployment-identity/ADR-0201 決定21）。
   assert {
-    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3)) == 3 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
-    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2)) == 4 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy か委任管理者の指定の policy が無いか、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -2567,10 +2600,11 @@ run "policy_length_aws" {
     error_message = "統制かメンバーの role か統制の読み取りの3つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 
-  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  # 統制の読み取りの3つの policy と委任管理者の指定の policy（-governance-2）は、入力の境界で上限の 90%（5,529 文字）に収める
+  # （deployment-identity/ADR-0201 決定21）。
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
-    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2)) == 4 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy か委任管理者の指定の policy が無いか、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_2) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -6093,6 +6127,7 @@ run "identity_center_policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
+      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty" },
       { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
       {
         Sid       = "DenyDelegatedAdminOutsideRegions"
@@ -6102,7 +6137,7 @@ run "identity_center_policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
-    error_message = "Identity Center のインスタンスを受けたとき、委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
+    error_message = "Identity Center のインスタンスを受けたとき、委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail と GuardDuty の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
   }
 
   # 付与の条件は Identity Center の入力によらず同じ ARN の集合を持つ（決定7・21）。

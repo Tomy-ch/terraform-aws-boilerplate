@@ -765,7 +765,7 @@ func Test_checkVerify(t *testing.T) {
 	permissionsNG := 15 + // S3 と IAM
 		12 + // state の鍵
 		18 + 22 + // 統制の構成物（条件つきを含む）
-		7 + // 委任管理者の指定（条件つきは走らない）
+		11 + // 委任管理者の指定（条件つきは走らない）
 		5 + // IAM Identity Center（条件つきは走らない）
 		3 + // Chatbot の service-linked role
 		15 + 15 + // workload（条件つきを含む）
