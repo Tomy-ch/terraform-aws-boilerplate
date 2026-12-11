@@ -250,7 +250,7 @@ func parseIgnored(raw []byte, paths []string) (map[string]bool, error) {
 // reconcile は、git が追跡する lock の集合を、独立に走査した lock の集合と突き合わせます（ADR-0702 決定15）。
 // どちらのパスも filepath.Clean で正規化してから比べます。独立の走査にだけある lock のうち、リポジトリ直下の .gitignore が
 // 無視するもの（tf-gates が root でない module に置く写し）は数えません。root（[tflock.IsRoot]）の lock は、無視されても
-// 数えます。.gitignore の例外が消えて root の lock が追跡から外れたことを、この照合だけでも落とします。
+// 数えます。.gitignore の例外が消えて、作業ツリーに残った root の lock が追跡から外れたことを、この照合だけでも落とします。
 func reconcile(args, listed []string, base string, ignored ignoreChecker) error {
 	inArgs := map[string]bool{}
 	for _, p := range args {
