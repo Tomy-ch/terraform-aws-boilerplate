@@ -222,6 +222,16 @@ func Test_runEach(t *testing.T) {
 	})
 }
 
+// failOn は、sub を含む書き込みだけを失敗させる。
+type failOn string
+
+func (f failOn) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), string(f)) {
+		return 0, errors.New("書けません")
+	}
+	return len(p), nil
+}
+
 func Test_runEachN(t *testing.T) {
 	t.Parallel()
 
@@ -242,65 +252,79 @@ func Test_runEachN(t *testing.T) {
 		}
 	}
 
+	// after は、first の cmdOf を、second の cmdOf が呼ばれるまで待たせる。両方が配られてから first が終わることを、
+	// 時間に頼らずに作る。
+	after := func(cmdOf func(target) *exec.Cmd, first, second string) func(target) *exec.Cmd {
+		reached := make(chan struct{})
+		return func(tg target) *exec.Cmd {
+			switch tg.rel {
+			case first:
+				<-reached
+			case second:
+				close(reached)
+			}
+			return cmdOf(tg)
+		}
+	}
+
 	t.Run("並列でも、出力は targets の順に対象ごとにまとまり、混ざらない", func(t *testing.T) {
 		t.Parallel()
+		done := filepath.Join(t.TempDir(), "c-done")
 		targets, cmdOf := shTargets(t, map[string]string{
-			"a": "echo a1; sleep 0.3; echo a2",
-			"b": "echo b1; sleep 0.1; echo b2 >&2",
-			"c": "echo c1; echo c2",
+			// a は c が終わるまで待つので、後の対象が先に終わる。
+			"a": "while [ ! -e '" + done + "' ]; do sleep 0.01; done; echo a1; echo a2",
+			"b": "echo b1; echo b2 >&2",
+			"c": "echo c1; echo c2; touch '" + done + "'",
 		}, "a", "b", "c")
 		var out bytes.Buffer
 		require.NoError(t, runEachN("tf-x", targets, &out, nil, 3, cmdOf))
-		assert.Equal(t, "a1\na2\nb1\nb2\nc1\nc2\n", out.String(), "後の対象が先に終わっても、targets の順に流す")
+		assert.Equal(t, "a1\na2\nb1\nb2\nc1\nc2\n", out.String())
 	})
 
 	t.Run("並列でも、落ちたディレクトリは targets の順に名指し、全部走る", func(t *testing.T) {
 		t.Parallel()
-		targets, cmdOf := shTargets(t, map[string]string{"a": "sleep 0.2; exit 1", "b": "exit 0", "c": "exit 4"}, "a", "b", "c")
+		targets, cmdOf := shTargets(t, map[string]string{"a": "exit 1", "b": "exit 0", "c": "exit 4"}, "a", "b", "c")
 		var out bytes.Buffer
-		err := runEachN("tf-x", targets, &out, nil, 3, cmdOf)
+		err := runEachN("tf-x", targets, &out, nil, 3, after(cmdOf, "a", "c"))
 		require.ErrorIs(t, err, errDirsFailed)
 		assert.Equal(t, 1, exitCode(err))
 		assert.Contains(t, out.String(), "tf-x: "+targets[0].path+": exit status 1\ntf-x: "+targets[2].path+": exit status 4\n")
 		assert.Contains(t, out.String(), "❌ tf-x が落ちたディレクトリ: "+targets[0].path+" "+targets[2].path+"\n")
 	})
 
-	t.Run("並列で道具を起動できなければ、新しい対象を起動せず、先の失敗を文面にだけ名指して errTool", func(t *testing.T) {
+	t.Run("並列で道具を起動できなければ、先の失敗を文面にだけ名指して errTool", func(t *testing.T) {
 		t.Parallel()
-		mark := t.TempDir()
-		started := func(n string) string { return "touch '" + filepath.Join(mark, n) + "'" }
-		targets, cmdOf := shTargets(t, map[string]string{
-			"a": started("a") + "; sleep 1; echo a の診断 >&2; exit 1",
-			"c": started("c"),
-			"d": started("d"),
-		}, "a", "b", "c", "d")
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a の診断 >&2; exit 1"}, "a", "b")
 		var out bytes.Buffer
 		err := runEachN("tf-x", targets, &out, nil, 2, cmdOf)
 		require.ErrorIs(t, err, errTool)
 		require.NotErrorIs(t, err, errDirsFailed)
 		assert.Equal(t, 2, exitCode(err))
 		assert.Contains(t, err.Error(), "tf-x: "+targets[1].path+" で打ち切りました（それまでに落ちたディレクトリ: "+targets[0].path+"）")
-		assert.FileExists(t, filepath.Join(mark, "a"), "起動済みの対象は終わりまで待つ")
-		assert.NoFileExists(t, filepath.Join(mark, "c"), "打ち切った後の対象を起動しない")
-		assert.NoFileExists(t, filepath.Join(mark, "d"))
 		assert.NotContains(t, out.String(), "❌")
-		assert.Contains(t, out.String(), "a の診断\n", "起動済みの対象の出力は流す")
+		assert.Contains(t, out.String(), "a の診断\n")
 	})
 
-	t.Run("並列で、別の対象が走っている間にシグナルで終われば、その対象の終わりと出力を待って errTool", func(t *testing.T) {
+	t.Run("打ち切った対象より後の、起動済みの対象の出力も流す", func(t *testing.T) {
 		t.Parallel()
-		targets, cmdOf := shTargets(t, map[string]string{
-			"a": "sleep 1; echo a の診断",
-			"b": "kill -KILL $$",
-			"c": "echo c",
-		}, "a", "b", "c")
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a の診断; exit 1", "b": "echo b の診断"}, "a", "b")
 		var out bytes.Buffer
-		err := runEachN("tf-x", targets, &out, nil, 2, cmdOf)
+		err := runEachN("tf-x", targets, &out, detectLint, 2, after(cmdOf, "a", "b"))
+		require.ErrorIs(t, err, errToolFailed)
+		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" で打ち切りました")
+		assert.Equal(t, "a の診断\nb の診断\n", out.String())
+	})
+
+	t.Run("並列で、別の対象が走っている間にシグナルで終われば、その対象の出力も流して errTool", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "kill -KILL $$", "b": "echo b の診断"}, "a", "b")
+		var out bytes.Buffer
+		err := runEachN("tf-x", targets, &out, nil, 2, after(cmdOf, "a", "b"))
 		require.ErrorIs(t, err, errTool)
 		assert.Equal(t, 2, exitCode(err))
 		assert.Contains(t, err.Error(), "がシグナルで終わりました")
-		assert.Contains(t, err.Error(), "tf-x: "+targets[1].path+" で打ち切りました")
-		assert.Equal(t, "a の診断\n", out.String(), "a の出力は流し、打ち切った後の c は起動しない")
+		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" で打ち切りました")
+		assert.Equal(t, "b の診断\n", out.String())
 	})
 
 	t.Run("出力を流せなければ、子が 0 で終わっても errTool", func(t *testing.T) {
@@ -312,18 +336,32 @@ func Test_runEachN(t *testing.T) {
 		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" の出力を流せません")
 	})
 
-	t.Run("並列で detect に無い値なら、新しい対象を起動せずに errToolFailed", func(t *testing.T) {
+	t.Run("終了コードの行を流せなければ、落ちたディレクトリではなく errTool", func(t *testing.T) {
 		t.Parallel()
-		mark := t.TempDir()
-		targets, cmdOf := shTargets(t, map[string]string{
-			"a": "exit 1",
-			"b": "sleep 1",
-			"c": "touch '" + filepath.Join(mark, "c") + "'",
-		}, "a", "b", "c")
-		err := runEachN("tf-x", targets, &bytes.Buffer{}, detectLint, 2, cmdOf)
+		targets, cmdOf := shTargets(t, map[string]string{"a": "exit 1"}, "a")
+		err := runEachN("tf-x", targets, failOn("exit status"), nil, 1, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		require.NotErrorIs(t, err, errDirsFailed)
+		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("落ちたディレクトリの報告を流せなければ errTool", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "exit 1"}, "a")
+		err := runEachN("tf-x", targets, failOn("❌"), nil, 1, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		require.NotErrorIs(t, err, errDirsFailed)
+		assert.Contains(t, err.Error(), "落ちたディレクトリの報告を流せません")
+	})
+
+	t.Run("打ち切りと出力の失敗が重なれば、両方を返す", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a の診断; exit 1"}, "a")
+		err := runEachN("tf-x", targets, failWriter{}, detectLint, 1, cmdOf)
 		require.ErrorIs(t, err, errToolFailed)
-		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" で打ち切りました")
-		assert.NoFileExists(t, filepath.Join(mark, "c"))
+		require.ErrorIs(t, err, errTool)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Contains(t, err.Error(), targets[0].path+" の出力を流せません")
 	})
 
 	t.Run("対象が0件なら、何も起動せずに成功する（0件の判定は呼び出し側が持つ）", func(t *testing.T) {

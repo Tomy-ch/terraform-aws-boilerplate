@@ -111,13 +111,16 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 	}
 	notDetected := func(code int) bool { return code != 0 && len(detect) > 0 && !slices.Contains(detect, code) }
 	// emit は、終わった対象を targets の順に流します。mu を持って呼びます。
+	put := func(b []byte, t target, stop func()) {
+		if _, err := w.Write(b); err != nil && writeErr == nil {
+			writeErr = xerrors.Wrapf(errTool, "%s: %s の出力を流せません: %v", name, t.path, err)
+			stop()
+		}
+	}
 	emit := func(stop func()) {
 		for next < len(results) && results[next].done {
 			r, t := &results[next], targets[next]
-			if _, err := w.Write(r.out.Bytes()); err != nil && writeErr == nil {
-				writeErr = xerrors.Wrapf(errTool, "%s: %s の出力を流せません: %v", name, t.path, err)
-				stop()
-			}
+			put(r.out.Bytes(), t, stop)
 			r.out = bytes.Buffer{}
 			switch {
 			case abortErr != nil:
@@ -126,7 +129,7 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 			case notDetected(r.code):
 				abortErr = abort(xerrors.Wrapf(errToolFailed, "exit status %d", r.code), t)
 			case r.code != 0:
-				fmt.Fprintf(w, "%s: %s: exit status %d\n", name, t.path, r.code)
+				put(fmt.Appendf(nil, "%s: %s: exit status %d\n", name, t.path, r.code), t, stop)
 				failed = append(failed, t.path)
 			}
 			next++
@@ -145,17 +148,16 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 		r.done, r.code, r.err = true, code, err
 		emit(stop)
 	})
-	if abortErr != nil {
-		return abortErr
-	}
-	if writeErr != nil {
-		return writeErr
+	if abortErr != nil || writeErr != nil {
+		return xerrors.Join(abortErr, writeErr)
 	}
 	if dispatched != len(targets) || next != len(targets) {
 		return xerrors.Wrapf(errTool, "%s: %d 件のうち %d 件しか結果を受けていません", name, len(targets), next)
 	}
 	if len(failed) > 0 {
-		fmt.Fprintf(w, "❌ %s が落ちたディレクトリ: %s\n", name, strings.Join(failed, " "))
+		if _, err := fmt.Fprintf(w, "❌ %s が落ちたディレクトリ: %s\n", name, strings.Join(failed, " ")); err != nil {
+			return xerrors.Wrapf(errTool, "%s: 落ちたディレクトリの報告を流せません: %v", name, err)
+		}
 
 		return xerrors.Wrapf(errDirsFailed, "%s: %d 件", name, len(failed))
 	}
