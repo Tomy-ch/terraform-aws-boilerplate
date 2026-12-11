@@ -72,6 +72,20 @@ target_names[id] := env if {
 	is_string(id)
 }
 
+# 管理アカウントへの直の付けは Management と読む（organization-baseline/ADR-0101 決定14）。メンバーのアカウントの ID と重なる
+# 宣言の組み立ての誤りは PLAN-ORG-00 が拒み、名前を2つ持たせない。
+management_id := organization.master_account_id
+
+management_is_member if {
+	some a in accounts
+	after(a.address).id == management_id
+}
+
+target_names[management_id] := "Management" if {
+	is_string(management_id)
+	not management_is_member
+}
+
 policy_ids[id] := key if {
 	some key, address in policy_addresses
 	id := after(address).id
@@ -157,6 +171,11 @@ deny contains msg if {
 	is_object(object.get(data.policy_plan, "organization_baseline", null))
 	not strings_nonempty(default_region_list)
 	msg := "[PLAN-ORG-00] 宣言 default_regions.aws が無いか、空か、文字列の並びではありません"
+}
+
+deny contains msg if {
+	management_is_member
+	msg := "[PLAN-ORG-00] 組織の管理アカウントの ID が、宣言のメンバーアカウントの ID と同じです"
 }
 
 deny contains msg if {

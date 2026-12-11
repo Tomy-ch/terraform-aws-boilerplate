@@ -15,6 +15,10 @@ const (
 
 	chatbotSLR     = "AWSServiceRoleForAWSChatbot"
 	chatbotSLRPath = "/aws-service-role/management.chatbot.amazonaws.com/"
+
+	// guardDutySLR は、organization-baseline が管理アカウントに置く GuardDuty の service-linked role（organization-baseline/ADR-0101 決定14）。
+	guardDutySLR     = "AWSServiceRoleForAmazonGuardDuty"
+	guardDutySLRPath = "/aws-service-role/guardduty.amazonaws.com/"
 )
 
 var (
@@ -214,6 +218,7 @@ func beforeApplySteps(n names) []step {
 	return append(steps,
 		checkStep(expectError("account password policy がまだ無い", "NoSuchEntity", "iam", "get-account-password-policy")),
 		checkStep(expectError("Chatbot の service-linked role がまだ無い", "NoSuchEntity", "iam", "get-role", "--role-name", chatbotSLR)),
+		checkStep(expectError("GuardDuty の service-linked role が無い", "NoSuchEntity", "iam", "get-role", "--role-name", guardDutySLR)),
 	)
 }
 
@@ -576,6 +581,9 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 		checkStep(expectJSON("Chatbot の service-linked role の path が "+chatbotSLRPath, func(v map[string]any) bool {
 			return at(v, "Role", "Path") == chatbotSLRPath
 		}, "iam", "get-role", "--role-name", chatbotSLR)),
+		checkStep(expectJSON("GuardDuty の service-linked role の path が "+guardDutySLRPath, func(v map[string]any) bool {
+			return at(v, "Role", "Path") == guardDutySLRPath
+		}, "iam", "get-role", "--role-name", guardDutySLR)),
 	)
 }
 

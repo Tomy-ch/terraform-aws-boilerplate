@@ -1101,8 +1101,11 @@
           "PolicyStaging"
         ],
         "guardduty-enablement": [
+          "Security",
+          "Workloads",
           "Sandbox",
-          "PolicyStaging"
+          "PolicyStaging",
+          "Management"
         ]
       },
       "guardduty": {
