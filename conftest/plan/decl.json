@@ -80,6 +80,9 @@
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
       "logs:PutResourcePolicy",
+      "macie2:DisableOrganizationAdminAccount",
+      "macie2:EnableOrganizationAdminAccount",
+      "macie2:ListOrganizationAdminAccounts",
       "organizations:CreateAccount",
       "organizations:CreateOrganization",
       "organizations:DescribeCreateAccountStatus",
@@ -162,6 +165,7 @@
         "ecr",
         "guardduty",
         "inspector2",
+        "macie2",
         "securityhub"
       ],
       "roles": [
@@ -182,7 +186,8 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_3[0]"
         ]
       },
       "apply_role": {
@@ -381,6 +386,7 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_3[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
@@ -391,6 +397,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_3[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
@@ -496,6 +503,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_3",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary",
@@ -1189,7 +1197,8 @@
         "stack_instances": "module.organization_baseline.module.bootstrap_access.aws_cloudformation_stack_instances.this",
         "plan_managed_policies": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_3[0]"
         ],
         "management_only_actions": [
           {"action": "cloudformation:DescribeStackInstance", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
@@ -1206,6 +1215,7 @@
           {"action": "iam:ListUserTags", "reason": "管理アカウントの break-glass の user（organization-baseline/ADR-0201）"},
           {"action": "iam:SimulateCustomPolicy", "reason": "管理アカウントの plan の job の bootstrap-check の simulate（deployment-identity/ADR-0201 決定8）。メンバーの refresh には要らない（organization-baseline/ADR-0203 決定4）"},
           {"action": "inspector2:ListDelegatedAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
+          {"action": "macie2:ListOrganizationAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
           {"action": "organizations:DescribeAccount", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
           {"action": "organizations:DescribeCreateAccountStatus", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
           {"action": "organizations:DescribeOrganization", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
