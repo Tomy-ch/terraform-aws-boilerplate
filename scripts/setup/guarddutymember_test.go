@@ -575,6 +575,28 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		assert.NotContains(t, f.ops(), imsAccountInfo)
 	})
 
+	wider := organization{members: append(slices.Clone(gdmOrg.members), memberAccount{env: "prd"})}
+
+	for name, tc := range map[string]struct {
+		ids     awsResult
+		org     organization
+		missing string
+	}{
+		"空": {gdIDs(`{}`), gdmOrg, "security・sandbox・dev"},
+		"宣言のメンバーの一部を欠く": {gdIDs(gdIDsJSON), wider, "prd"},
+	} {
+		t.Run("管理アカウントの env で、対応表が"+name+"なら errPrecondition で、アカウントの情報を読まない", func(t *testing.T) {
+			t.Parallel()
+
+			f := adminWorld(t)
+			f.responses[gdAccountIDs] = tc.ids
+			_, err := requireGuardDutyMember(admin, testClient(f), tc.org)
+			require.ErrorIs(t, err, errPrecondition)
+			assert.Contains(t, err.Error(), "宣言のメンバーの env "+tc.missing+" がありません")
+			assert.NotContains(t, f.ops(), imsAccountInfo)
+		})
+	}
+
 	t.Run("管理アカウントの env で、対応表のメンバーの env が管理アカウントに解ければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
