@@ -34,7 +34,7 @@ override_data {
 
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssm_parameter.principals
-  values = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\"}}" }
+  values = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\",\"auditors\":\"00000000-0000-0000-0000-000000000003\"}}" }
 }
 
 # state の鍵の Key Policy の precondition（同じアカウントの role）を plan で評価させるため、role の ARN を既知の値にする。
@@ -133,18 +133,24 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 24
-    error_message = "管理アカウントの割当は permission set 5つ、メンバー6つへの割当は organization_admin の外の4つずつです。"
+    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 25
+    error_message = "管理アカウントの割当は permission set 5つ、メンバー6つへの割当は organization_admin の外の4つずつと、security への audit_reader の1つです。"
   }
 
   assert {
     condition = (
-      toset([for a in local.identity_center.member_assignments : a.account]) == toset(["security", "log-archive", "dev", "stg", "prd", "sandbox"]) &&
-      toset([for a in local.identity_center.member_assignments : a.permission_set]) == toset(["read_only", "terraform_plan", "billing", "support"]) &&
-      toset([for a in local.identity_center.member_assignments : a.group]) == toset(["operators"])
+      toset([for a in local.identity_center.member_assignments : a.account if a.group == "operators"]) == toset(["security", "log-archive", "dev", "stg", "prd", "sandbox"]) &&
+      toset([for a in local.identity_center.member_assignments : a.permission_set if a.group == "operators"]) == toset(["read_only", "terraform_plan", "billing", "support"]) &&
+      toset([for a in local.identity_center.member_assignments : a.group]) == toset(["operators", "auditors"])
     )
     error_message = "メンバーへの割当が、6つのメンバーアカウントへ organization_admin の外の4つを operators の group で割り当てていません。"
   }
+
+  assert {
+    condition     = [for a in local.identity_center.member_assignments : a if a.group == "auditors"] == [{ account = "security", permission_set = "audit_reader", group = "auditors" }]
+    error_message = "auditors の group の割当が、security への audit_reader の1つだけではありません。"
+  }
+
 
   assert {
     condition     = keys(module.organization_baseline.bootstrapping_account_ids) == []

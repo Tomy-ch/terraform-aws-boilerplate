@@ -1,0 +1,13 @@
+-- usecases/security-tooling/internal/macie/main.tf --
+resource "aws_macie2_organization_configuration" "this" {
+  for_each = var.regions
+
+  region      = each.key
+  auto_enable = true
+}
+
+resource "aws_macie2_account" "this" {
+  for_each = var.regions
+
+  region = each.key
+}
