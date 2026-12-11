@@ -5,9 +5,8 @@ locals {
   account   = data.aws_caller_identity.current.account_id
   topic_arn = "arn:${data.aws_partition.current.partition}:sns:${data.aws_region.current.region}:${local.account}:${var.name}"
 
-  # 名前で限る送り手は、名前が publisher_name_prefix で始まるものに限る。Allow は固定値のままにし、外れる送り手を Deny で拒む
-  # （README「公式推奨からの逸脱」）。aws:SourceArn が無い要求も、否定の演算子で拒まれる側に倒れる。
-  # 接頭辞の無い形は aws_sns_topic_policy の precondition が拒むので、ここで Deny が消えた形は plan を通らない。
+  # ArnNotLike は aws:SourceArn が無い要求にも当たる（README「保証しないもの」）。接頭辞の無い形は precondition が拒むので、
+  # ここで Deny が消えた形は plan を通らない。
   named_publishers = {
     budgets    = { sid = "DenyBudgetsPublishFromOtherBudgets", source_arn_head = "arn:${data.aws_partition.current.partition}:budgets::${local.account}:budget/" }
     cloudwatch = { sid = "DenyCloudWatchPublishFromOtherAlarms", source_arn_head = "arn:${data.aws_partition.current.partition}:cloudwatch:${data.aws_region.current.region}:${local.account}:alarm:" }

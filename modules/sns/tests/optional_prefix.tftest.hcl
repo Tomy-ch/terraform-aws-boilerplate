@@ -1,4 +1,4 @@
-# publisher_name_prefix を省いた形。ほかのテストのファイルは、ファイル共通の variables に接頭辞を置くので、省略を確かめられない。
+# 省略そのものを確かめるため、このファイルの共通の variables には publisher_name_prefix を置かない。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }

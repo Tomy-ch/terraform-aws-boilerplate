@@ -407,7 +407,6 @@ test_prefix_at_reads_only_same_path if {
 	not gate.in_plan_at("q.json", arn) with input as files
 }
 
-# 付け先の arn が決まらない Policy は、同じ plan のファイルの、同じ module・同じ名前の Topic にだけ結ぶ。
 test_prefix_at_unknown_attachment_needs_topic_in_same_path if {
 	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
 	named_topic := json.patch(topic, [{"op": "replace", "path": "/change/after", "value": {"name": "tabp-sandbox-ops-notification", "policy": null}}])

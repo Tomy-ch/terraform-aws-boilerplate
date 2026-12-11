@@ -142,9 +142,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNS-05] %s: %s が、入力に無い Topic %s を指します", [r.document.path, r.document.address, arn])
 }
 
-# 名前で限る送り手（CloudWatch の alarm・EventBridge の rule・Budgets の budget）の Allow を持つ Topic Policy は、名前が Topic の
-# project の接頭辞で始まらない送り手からの publish を拒む Deny を、送り手ごとにちょうど1つ持つ（modules/sns、#956）。Allow は
-# 固定値のまま（SNS.4）、名前の限定は Deny が持つ。ARN の partition・リージョン・アカウントは Topic と同じにする。
+# 名前で限る送り手の Allow を持つ Topic Policy は、Topic の project の接頭辞の外の送り手を拒む Deny を、送り手ごとにちょうど1つ持つ。
 named_senders := {
 	"budgets": {"principal": "budgets.amazonaws.com", "label": "Budgets", "noun": "budget"},
 	"cloudwatch": {"principal": "cloudwatch.amazonaws.com", "label": "CloudWatch", "noun": "alarm"},
@@ -156,7 +154,6 @@ sender_allowed(body, svc) if {
 	named_senders[svc].principal in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
 }
 
-# 送り手の aws:SourceArn の、名前の前までの部分。Budgets の ARN はリージョンを持たない。
 source_arn_head(arn, "budgets") := sprintf("arn:%s:budgets::%s:budget/", [split(arn, ":")[1], account_of(arn)])
 
 source_arn_head(arn, "cloudwatch") := sprintf("arn:%s:cloudwatch:%s:%s:alarm:", [split(arn, ":")[1], split(arn, ":")[3], account_of(arn)])
@@ -180,8 +177,8 @@ name_deny(s, arn, svc) if {
 	substring(v, count(head), -1) == sprintf("%s*", [topic_prefix(arn)])
 }
 
-# 送り手の主体に掛かる Deny（TLS の Deny を除く）。正しい形の1つのほかに別の Deny が在ると、それが正しい通知まで拒みうる。
-# NotPrincipal と NotAction の Deny も、その送り手の publish を除いていなければ掛かるものとして数える。
+# 接頭辞の内の送り手の通知も別の Deny で拒まれうるので、正しい接頭辞の Deny が1文あるだけでは足りない。送り手に掛かる Deny を
+# すべて数える。
 sender_denies(body, svc) := [s |
 	some s in lib.statements(body)
 	s.Effect == "Deny"
@@ -248,9 +245,8 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNS-06] %s: %s が、%s の主体の名前の接頭辞の Deny を2つ以上持ちます", [r.document.path, r.document.address, n.label])
 }
 
-# 送り手が指す Topic の、その送り手の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 と sns_sender_names が読む）。送り手と
-# 同じ plan のファイル（path）の Topic Policy だけを読む。付け先の ARN が決まらない作成の plan では、文書の文の Resource で Topic を
-# 見分ける。その送り手の主体の Deny が名前の接頭辞の1文だけのときに限る。
+# 送り手が指す Topic の、その送り手の Deny の接頭辞（metric_alarm_actions と sns_sender_names が読む）。付け先の ARN が決まらない
+# ときは policy_for で候補を絞り、Deny の Resource が宛先の ARN と一致することも確かめる。
 prefix_at(path, arn, svc) := p if {
 	some r in topic_policies
 	r.document.path == path
@@ -278,8 +274,6 @@ policy_for(r, arn) if {
 
 module_of(address) := regex.replace(address, `\.?aws_sns_topic(_policy)?\.[^.]+$`, "")
 
-# 同じ plan に在る Topic（送り手の側の検査が、宛先の Topic Policy を同じ plan で読めるはずかを見分ける）。作成の plan では
-# Topic の ARN が決まらないので、名前で見分ける。
 plan_topics contains [c.path, arn] if {
 	some c in lib.changes
 	c.rc.type == "aws_sns_topic"

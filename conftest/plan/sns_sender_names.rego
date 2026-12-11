@@ -55,7 +55,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNSNAME-02] %s: %s の arn が plan で決まらないので、宛先の Topic の Deny の接頭辞と rule の名前を照らせません", [c.path, c.rc.address])
 }
 
-# rule と bus は、宛先が同じ plan の Topic の target でだけ求める（SQS などへ送る target は見ない）。
 deny contains msg if {
 	some c in event_targets
 	sns_topic_policy.in_plan_at(c.path, object.get(c.rc.change.after, "arn", ""))
@@ -73,7 +72,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNSNAME-02] %s: %s の rule %v が、%s の Topic Policy の Deny の接頭辞 %s で始まらないので、通知が拒まれます", [c.path, c.rc.address, rule, t, p])
 }
 
-# 同じ plan に宛先の Topic が在るのに、その Topic Policy から EventBridge の Deny の接頭辞を読めないと、上の検査は黙る。
 deny contains msg if {
 	some c in event_targets
 	t := object.get(c.rc.change.after, "arn", "")
@@ -82,8 +80,8 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNSNAME-02] %s: %s の宛先 %s の Topic Policy から、EventBridge の Deny の接頭辞を同じ plan で読めないので、rule の名前が接頭辞で始まるかを確かめられません", [c.path, c.rc.address, t])
 }
 
-# Deny が当たるのは default の event bus の rule の ARN（rule/<name>）だけで、別の bus の rule は rule/<bus>/<name> になる。宛先の
-# Topic が同じ plan に在る target は、default の bus の rule に限る。
+# rule/<prefix>* の * は / をまたぐので、別の bus の rule（rule/<bus>/<name>）は、rule の名前でなく bus の名前の接頭辞で Deny を
+# すり抜けうる。
 deny contains msg if {
 	some c in event_targets
 	t := object.get(c.rc.change.after, "arn", "")

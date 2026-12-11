@@ -96,7 +96,6 @@ test_violation_budget_name_checked_against_later_notification if {
 	msg in p.deny with input as fixture.plan([topic_rc, good_policy, rc])
 }
 
-# 同じ plan に Topic Policy が在っても、文書が読めない（JSON でない・決まらない）と、送り手の Deny の接頭辞を読めない。
 test_violation_unreadable_policy_in_plan if {
 	bad_json := json.patch(good_policy, [{"op": "replace", "path": "/change/after/policy", "value": "{not json"}])
 	unknown := json.patch(good_policy, [{"op": "remove", "path": "/change/after/policy"}, {"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
@@ -121,8 +120,6 @@ test_violation_unknown_target_attributes if {
 	}
 }
 
-# 宛先の Topic が同じ plan に在るのに、送り手の Deny を読めない（Policy が無い・その送り手の Deny が無い・接頭辞が違う）と、名前の
-# 検査が黙る。
 test_violation_topic_in_plan_without_readable_sender_deny if {
 	every policies in [
 		[],
