@@ -265,7 +265,7 @@ integration_only_denials := [
 ]
 
 # 文を、Effect・Action と NotAction の集合（小文字）・Resource と NotResource の集合・Condition（値は集合）に正規化する。Sid と並びは見ない。
-deny_shape(s) := {
+denial_shape(s) := {
 	"effect": object.get(s, "Effect", null),
 	"action": {lower(x) | some x in lib.as_array(object.get(s, "Action", []))},
 	"notaction": {lower(x) | some x in lib.as_array(object.get(s, "NotAction", []))},
@@ -274,7 +274,7 @@ deny_shape(s) := {
 	"condition": {op: {k: {x | some x in lib.as_array(v)} | some k, v in keys} | some op, keys in object.get(s, "Condition", {})},
 }
 
-expected_denial_shapes := {deny_shape(x) | some x in array.concat(resident_denials_in(partition, account, project), integration_only_denials)} if {
+expected_denial_shapes := {denial_shape(x) | some x in array.concat(resident_denials_in(partition, account, project), integration_only_denials)} if {
 	is_string(project)
 	role_arn_shaped
 	is_object(tags)
@@ -282,7 +282,7 @@ expected_denial_shapes := {deny_shape(x) | some x in array.concat(resident_denia
 }
 
 # 逆向き: 一覧の Deny が inline policy に無ければ落とす（鍵の lockout の迂回の Deny は、ほかの存在の検査を持たない）。
-present_denial_shapes := {deny_shape(s) | some s in statements; object.get(s, "Effect", null) != "Allow"}
+present_denial_shapes := {denial_shape(s) | some s in statements; object.get(s, "Effect", null) != "Allow"}
 
 deny contains msg if {
 	is_set(expected_denial_shapes)
@@ -291,7 +291,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy に、決定23 の Deny（Action %v、NotAction %v、Resource %v、Condition %v）がありません", [cfg.policy, sort([a | some a in e.action]), sort([a | some a in e.notaction]), sort([r | some r in e.resource]), e.condition])
 }
 
-deny_label(i, s) := sprintf("Sid %v", [s.Sid]) if "Sid" in object.keys(s)
+denial_label(i, s) := sprintf("Sid %v", [s.Sid]) if "Sid" in object.keys(s)
 
 else := sprintf("Sid の無い %d 番目の文", [i + 1])
 
@@ -299,8 +299,8 @@ deny contains msg if {
 	is_set(expected_denial_shapes)
 	some i, s in statements
 	object.get(s, "Effect", null) != "Allow"
-	not deny_shape(s) in expected_denial_shapes
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（%s）が、決定23 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません。一覧の外の Deny は、複製の作成と破棄を拒みえます", [cfg.policy, deny_label(i, s)])
+	not denial_shape(s) in expected_denial_shapes
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（%s）が、決定23 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません。一覧の外の Deny は、複製の作成と破棄を拒みえます", [cfg.policy, denial_label(i, s)])
 }
 
 deny contains msg if {
