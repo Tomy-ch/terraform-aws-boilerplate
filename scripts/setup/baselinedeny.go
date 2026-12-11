@@ -93,6 +93,11 @@ func (n denyNames) arn(service, resource string) string {
 	return "arn:" + n.partition + ":" + service + ":" + n.region + ":" + n.account + ":" + resource
 }
 
+// probeContext は、確かめの要求を打つ主体（sandbox のアカウントの break-glass の role）。
+func (n denyNames) probeContext() probeContext {
+	return stagingNames{partition: n.partition, account: n.account, decl: n.decl.org}.probeContext()
+}
+
 // probeName は、確かめの要求が名指す、存在しないはずの名前。
 func (n denyNames) probeName() string {
 	return n.project + denyProbeSuffix
@@ -114,6 +119,9 @@ type denyPlan struct {
 	probes   []denyProbe
 	untested []stagingUntested
 	overlaps []stagingUntested
+	// values と exceptions の照合規則は valueProblems を参照。
+	values     []valueReason
+	exceptions []exceptionReason
 }
 
 // U1〜U4 の出典の文（2026-12-10 に開いた頁の文のまま）。
@@ -214,6 +222,26 @@ var baselineDenyPlan = denyPlan{
 		{"DenyOrganizationAccountAccessRole", "主体が OrganizationAccountAccessRole か立ち上げの読み取りの role のときだけ当たる。資格情報が break-glass の role のセッションであることを、打つ前に確かめる"},
 		{"DenyProdResources", "Condition の aws:ResourceOrgPaths が Prod の OU の路のときだけ当たる。要求は、ACTIVE の sandbox のアカウント（打つ前に確かめる）の資源か、resource を持たない Action だけを名指す"},
 	},
+	exceptions: append(applyRoleExceptions("security", "log-archive", "sandbox", "dev", "stg", "prd"), exceptionReason{
+		sids:     []string{"DenyBaselineConfigStop"},
+		operator: "ArnNotLike", value: "arn:aws:iam::${account:sandbox}:role/" + projectMark + "-sandbox-ci-integration-config",
+		reason: "例外の主体（sandbox の Config の検証の role。deployment-identity/ADR-0201 決定25）の資格情報では打たないので、その主体が拒まれないことは試さない",
+	}),
+}
+
+// applyRoleExceptions は、deny-baseline-stop の2つの文が外す、envs のそれぞれの CI の apply の role の理由。
+func applyRoleExceptions(envs ...string) []exceptionReason {
+	out := make([]exceptionReason, 0, len(envs))
+
+	for _, env := range envs {
+		out = append(out, exceptionReason{
+			sids:     []string{"DenyBaselineStop", "DenyBaselineConfigStop"},
+			operator: "ArnNotLike", value: "arn:aws:iam::*:role/" + projectMark + "-" + env + "-ci-apply",
+			reason: "例外の主体（" + env + " の CI の apply の role。account-baseline/ADR-0201）の資格情報では打たないので、その主体が拒まれないことは試さない",
+		})
+	}
+
+	return out
 }
 
 // configRecorderProbe は、存在しない recorder への要求。その名前の recorder が在れば試さない。
@@ -692,7 +720,8 @@ func nestedOnly(b *hclsyntax.Block, where string, allowed []string, blocks ...st
 }
 
 // checkBaselineDenyCoverage は、一覧が宣言と合うかを確かめる。deny-baseline-stop の Action のそれぞれが試す要求と試さない理由の
-// ちょうど一方を持つこと、文のそれぞれが試す要求を1つ以上持つこと、試す要求の Sid・Action・名前が文に当たること、Sandbox に付く
+// ちょうど一方を持つこと、文のそれぞれが試す要求を1つ以上持つこと、試す要求の Sid・Action・名前が文に当たること、文の値が
+// 試しの要求か理由で覆われること（valueProblems）、Sandbox に付く
 // ほかの SCP の文で試す要求に当たるものが、overlaps の理由を持つこと。合わなければ errDeclShape。
 func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) error {
 	var problems []string
@@ -716,7 +745,7 @@ func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) e
 			problems = append(problems, "試す文 "+p.sid+" が "+baselineStopPolicy+" に無い")
 		case len(s.actions) == 0 || !slices.Contains(s.actions, p.action):
 			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が無い")
-		case !slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }):
+		case !s.appliesTo(p.resource(n), n.probeContext()):
 			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
 		}
 
@@ -758,6 +787,13 @@ func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) e
 		}
 	}
 
+	claims := make([]valueClaim, 0, len(plan.probes))
+	for _, p := range plan.probes {
+		claims = append(claims, valueClaim{sid: p.sid, label: p.action + "（" + p.resource(n) + "）", resource: p.resource(n)})
+	}
+
+	problems = append(problems, valueProblems(d.org.statements, sids, claims, plan.values, plan.exceptions, n.probeContext(), d.org.project)...)
+
 	for _, u := range plan.overlaps {
 		if s, ok := d.org.statements[u.name]; !ok || s.policy == baselineStopPolicy {
 			problems = append(problems, "重なりの文 "+u.name+" が、deny-baseline-stop のほかの SCP に無い")
@@ -788,7 +824,7 @@ func overlapProblems(d baselineDenyDecl, plan denyPlan, p denyProbe, n denyNames
 
 		for _, sid := range d.org.sids[policy] {
 			s := d.org.statements[sid]
-			if !s.covers(p.action) || !slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }) {
+			if !s.covers(p.action) || !s.appliesTo(p.resource(n), n.probeContext()) {
 				continue
 			}
 
