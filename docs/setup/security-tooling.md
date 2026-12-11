@@ -12,6 +12,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 | security のアカウントを読める人と、log-archive のアカウントを読める人 | finding の書き出し先の状態と、保管庫の object の確かめ（3.6） |
 | security の break-glass を使える人と、管理アカウントを読める人 | 既に在るメンバーアカウントを Macie のメンバーに足す（3.7） |
 | security のアカウントを読める人 | Macie の session・組織の設定・メンバーの状態と、自動の機微データ検出の状態の確かめ（3.8） |
+| break-glass を使える人 | 使用の alarm が Slack まで届くことの確かめ（3.9） |
 
 この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
 
@@ -183,6 +184,21 @@ make setup-security-tooling-macie-check PROFILE=<security の profile>
 - 使うリージョンごとに、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` で、期待するメンバーのそれぞれの関係の状態が `Enabled` であることを読む。外れた項目と、読めなかった項目は `❌` で、ほかの項目とリージョンへ進む。メンバーの行の `❌` には、3.7 の入口を添える
 - 自動の機微データ検出の状態（`ENABLED`・`DISABLED`）と、新しいメンバーへの自動の有効化の値は、合否に数えずに `判定しない:` の行で出す。自動の機微データ検出は、公式推奨からの逸脱として記録した状態である（security-tooling/ADR-0403）。状態が読めなければ `❌` になる
 
+### 3.9 使用の alarm が Slack まで届くことを確かめる
+
+security の workload root を置いた後に1回、security のアカウントの break-glass の role の資格情報で行う（security-tooling/ADR-0102、ADR-0001 決定6 の昇格の条件）。security のアカウントで alarm の状態を書き換えられる人の主体は、break-glass の role だけである（`organization_admin` は管理アカウントの外へ割り当てられない）。使った日と目的を記録する。
+
+```sh
+make setup-security-tooling-alarm-notify PROFILE=<security の break-glass の role の profile>
+```
+
+- profile は 3.2 と同じ形である
+- alarm の名前は、`usecases/security-tooling` の Log Group の名前と、`internal/trail-log-group` の metric filter の種類（`locals` の `patterns` の key）から組む。既定は宣言の先頭の種類（`root-usage`）で、`KIND=<種類>` で別の種類を選べる。5つの alarm は同じ Topic へ送るので、1つで経路を確かめられる
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、書かずに止まる。その alarm が無いか、`OK` でないか、action が無効か ALARM と OK の宛先が無ければ、書かずに止まる。`ALARM` なら、実際の事象かもしれないので、先に CloudTrail で読む
+- 主体の名前とアカウント ID の末尾を出し、project の名前の入力を求めてから、その alarm の状態を `ALARM` にする（`set-alarm-state`）。security の Slack の channel に ALARM の通知が1通届くことを見る
+- 状態の書き換えは、次の評価で `OK` に戻る。入口は、alarm の1回の評価の長さ（宣言の `period` × `evaluation_periods`）の5倍まで、15秒ごとに状態を読み直し、`OK` に戻ったら `✅` を出す。そのとき OK の通知も1通届く。期限を過ぎても戻らなければ、状態を出して NG で終わる
+- 入口が確かめるのは、書き換えの要求が成功したことと、`OK` に戻ったことまでである。届いたことは、人が Slack で見る。事象に filter が当たることは、毎月の break-glass の試験（[`organization-baseline.md`](organization-baseline.md) の 3.6）で確かめる
+
 ## 4. 確かめていないこと
 
 - aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
@@ -190,6 +206,8 @@ make setup-security-tooling-macie-check PROFILE=<security の profile>
 - aggregator を置いてから、データが集まるまでの時間
 
 - break-glass の role でない主体が sample finding を作ろうとしたときに、AWS が拒むこと（security に割り当てる permission set は、GuardDuty の書き込みを持たない見込みである）
+- break-glass の role でない主体が alarm の状態を書き換えようとしたときに、AWS が拒むこと（security に割り当てる permission set は、`cloudwatch:SetAlarmState` を持たない見込みである）
+- 3.9 の期限（1回の評価の長さの5倍）の中で、書き換えた状態が `OK` に戻ること。3.9 を実際に1回行うまで分からない
 
 - EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
