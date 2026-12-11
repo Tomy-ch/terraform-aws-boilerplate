@@ -395,6 +395,31 @@ func Test_writeNew(t *testing.T) {
 	})
 }
 
+func Test_splitNew(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ path, dir, file string }{
+		"親の指定が無ければ、作業ディレクトリと名前（CI が渡す -detail detail.txt）": {"detail.txt", ".", "detail.txt"},
+		"親の指定が在れば、その親と名前":                                  {"a/b/detail.txt", "a/b/", "detail.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir, file, err := splitNew(tc.path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.dir, dir)
+			assert.Equal(t, tc.file, file)
+		})
+	}
+
+	t.Run("区切りで終われば失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := splitNew("detail.txt" + string(filepath.Separator))
+		require.Error(t, err)
+	})
+}
+
 // executeSetup は、実 plan の引数と、期待値を差し込んだ依存を返す。
 func executeSetup(t *testing.T, expected, plan string) ([]string, deps) {
 	t.Helper()

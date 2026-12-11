@@ -1919,16 +1919,25 @@ func Test_checkPlanPermissions(t *testing.T) {
 		f, d := setup(t, identityPlanChanges(), nil)
 		f.responses[stsAccountKey] = failed("An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:iam::" +
 			testAccount + ":user/x is not authorized\n")
-		d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+		d.writeFile = func(string, []byte, os.FileMode) error {
+			return xerrors.Wrap(os.ErrPermission, "open /secret/ops@example.test/detail.txt: disk quota note")
+		}
 		o := opts
 		o.detail = "detail.txt"
 
-		err := checkPlanPermissions(o, &bytes.Buffer{}, d)
+		var out bytes.Buffer
+
+		err := finish(&out, false, checkPlanPermissions(o, &out, d))
 
 		require.ErrorIs(t, err, errNoAccount)
 		require.ErrorIs(t, err, errPlanPermDetail)
 		assert.NotErrorIs(t, err, errMismatch)
 		assert.Equal(t, 2, exitCode(err))
+
+		for _, v := range []string{"/secret", "@", "quota", "arn:", testAccount} {
+			assert.NotContains(t, out.String(), v)
+			assert.NotContains(t, err.Error(), v)
+		}
 	})
 
 	t.Run("aws の失敗の stderr が空白だけなら、-detail が在ってもファイルを書かず、判定は残す", func(t *testing.T) {

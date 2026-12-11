@@ -84,13 +84,9 @@ func main() {
 
 // writeNew は、path を新しく作って data を書く。既に在るファイルと symlink には書かない（中身と権限を引き継がない）。
 func writeNew(path string, data []byte, perm os.FileMode) error {
-	dir, name := filepath.Split(path)
-	if name == "" {
-		return xerrors.Newf("%q はファイルの名前で終わりません", path)
-	}
-
-	if dir == "" {
-		dir = "."
+	dir, name, err := splitNew(path)
+	if err != nil {
+		return err
 	}
 
 	root, err := os.OpenRoot(dir)
@@ -106,6 +102,20 @@ func writeNew(path string, data []byte, perm os.FileMode) error {
 	_, werr := f.Write(data)
 
 	return errors.Join(werr, f.Close(), root.Close())
+}
+
+// splitNew は、path を、開くディレクトリ（親の指定が無ければ "."）とファイルの名前に分ける。名前で終わらなければ失敗する。
+func splitNew(path string) (string, string, error) {
+	dir, name := filepath.Split(path)
+	if name == "" {
+		return "", "", xerrors.Newf("%q はファイルの名前で終わりません", path)
+	}
+
+	if dir == "" {
+		dir = "."
+	}
+
+	return dir, name, nil
 }
 
 // execute は、判定の出力を伏せてから stdout へ書き、終了コードを返す。出力を書けなかったときは、
