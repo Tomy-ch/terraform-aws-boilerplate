@@ -76,6 +76,17 @@ func Test_wiring(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 
+	t.Run("DLQ の鍵の応答で KeyId が重なれば、後の要求を打たずに判定できない", func(t *testing.T) {
+		t.Parallel()
+
+		dup := `{"KeyMetadata":{"KeyId":"` + topicKeyID + `","KeyId":"` + dlqKeyID + `"}}`
+		h := newHarness(t, wiringResponses(map[string]replicatest.Result{dlqKeyCall: {Out: dup}})).withRecord(t, testRecord())
+
+		_, err, _ := runCheck(t, h, wiring)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Equal(t, []string{ruleCall, targetsCall, queueCall, dlqKeyCall}, h.aws.Calls)
+	})
+
 	t.Run("途中の応答を読めなければ、後の要求を打たずに判定できない", func(t *testing.T) {
 		t.Parallel()
 
@@ -211,6 +222,7 @@ func Test_checkTarget(t *testing.T) {
 	for name, r := range map[string]replicatest.Result{
 		"Topic を向く1つの target":              targets(targetJSON(topicARN)),
 		"続きの頁の欄が null の target":            {Out: `{"Targets":[` + targetJSON(topicARN) + `],"NextToken":null}`},
+		"Id が64文字の target":                 targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":"`+strings.Repeat("a", 64)+`"`, 1)),
 		"InputTransformer が null の target": targets(strings.Replace(targetJSON(topicARN), `"Id"`, `"InputTransformer":null,"Id"`, 1)),
 	} {
 		t.Run(name+"なら OK にする", func(t *testing.T) {
@@ -260,6 +272,7 @@ func Test_checkTarget(t *testing.T) {
 		"Targets が無い":          {Out: `{}`},
 		"Targets が null":       {Out: `{"Targets":null}`},
 		"続きの頁が在る":              {Out: `{"Targets":[` + targetJSON(topicARN) + `],"NextToken":"t"}`},
+		"Id が65文字の target":     targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":"`+strings.Repeat("a", 65)+`"`, 1)),
 		"Id が空の target":        targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":""`, 1)),
 		"Id が Id の形でない target": targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":"a b"`, 1)),
 		"Id の欠けた target":       targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification",`, ``, 1)),
@@ -401,8 +414,9 @@ func Test_checkDLQKey(t *testing.T) {
 	})
 
 	for name, r := range map[string]replicatest.Result{
-		"Topic の鍵を指す": {Out: keyJSON(topicKeyID)},
-		"無い":          cliError("NotFoundException", "DescribeKey"),
+		"Topic の鍵を指す":        {Out: keyJSON(topicKeyID)},
+		"multi-Region の鍵を指す": {Out: keyJSON("mrk-1234567890abcdef1234567890abcdef")},
+		"無い":                 cliError("NotFoundException", "DescribeKey"),
 	} {
 		t.Run("alias が"+name+"なら NG にする", func(t *testing.T) {
 			t.Parallel()
@@ -422,7 +436,8 @@ func Test_checkDLQKey(t *testing.T) {
 		"KeyMetadata が無い":    {Out: `{}`},
 		"KeyId が無い":          {Out: `{"KeyMetadata":{}}`},
 		"KeyId が鍵の ID の形でない": {Out: keyJSON("x")},
-		"ほかの理由で拒まれた":         cliError("AccessDeniedException", "DescribeKey"),
+		"KeyId が mrk- の形に当たらない": {Out: keyJSON("mrk-x")},
+		"ほかの理由で拒まれた":            cliError("AccessDeniedException", "DescribeKey"),
 	} {
 		t.Run("応答が"+name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()

@@ -183,3 +183,24 @@ run "rejects_a_project_outside_the_prefix" {
 
   expect_failures = [var.project]
 }
+
+# 通知の経路の kms_key_arn が DLQ の鍵であること。Topic の鍵だけを別の region に置くと、Topic の鍵を渡したときは、通知の経路の
+# queue の precondition（同じ region の鍵）で落ちる。
+run "passes_the_dlq_key_to_the_notification_path" {
+  command   = apply
+  state_key = "dlq_key_input"
+
+  override_resource {
+    target = aws_kms_key.topic
+    values = {
+      arn    = "arn:aws:kms:us-west-2:123456789012:key/11111111-1111-4111-8111-111111111111"
+      key_id = "11111111-1111-4111-8111-111111111111"
+      id     = "11111111-1111-4111-8111-111111111111"
+    }
+  }
+
+  assert {
+    condition     = startswith(output.topic_kms_key_arn, "arn:aws:kms:us-west-2:")
+    error_message = "Topic の鍵が、DLQ の鍵と別の region に置かれていません（この run は取り違えを検出しません）。"
+  }
+}

@@ -24,6 +24,9 @@ var findingPattern = map[string]any{"source": []any{"aws.guardduty"}, "detail-ty
 // targetIDPattern は、target の Id の形（scripts/replica-test の eventsNamePattern と同じ）。
 var targetIDPattern = regexp.MustCompile(`^[._A-Za-z0-9-]{1,64}$`)
 
+// multiRegionKeyIDPattern は、multi-Region の鍵の ID の形。alias がそれを指すのは、この run の DLQ の鍵でないという不一致である。
+var multiRegionKeyIDPattern = regexp.MustCompile(`^mrk-[0-9a-f]{32}$`)
+
 // wiring は、この run の rule・target・dead-letter queue・Topic・alarm が、通知の経路の決めた形で互いを指すことを確かめます。
 // どれも読み取り。読めない応答で止め、後の要求を打たない。
 func wiring(s *replica.Stage) error {
@@ -255,7 +258,8 @@ func checkDLQKey(s *replica.Stage, r replicaSet) error {
 		return err
 	}
 
-	if body.KeyMetadata == nil || body.KeyMetadata.KeyID == nil || !replica.KeyIDPattern.MatchString(*body.KeyMetadata.KeyID) {
+	if body.KeyMetadata == nil || body.KeyMetadata.KeyID == nil ||
+		!replica.KeyIDPattern.MatchString(*body.KeyMetadata.KeyID) && !multiRegionKeyIDPattern.MatchString(*body.KeyMetadata.KeyID) {
 		return xerrors.Wrap(replica.ErrResponse, "kms describe-key: KeyId が鍵の ID の形でない")
 	}
 
