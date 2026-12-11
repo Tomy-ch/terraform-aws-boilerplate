@@ -755,3 +755,100 @@ test_violation_organization_analyzer_decl_malformed if {
 		fixture.has("[PLAN-REGION-10]", messages_for(valid_world, object.union(object.remove(di, ["organization_analyzer"]), {"organization_analyzer": bad}), regions))
 	}
 }
+
+# --- PLAN-REGION-08（診断の完全一致）---
+
+msg08(role, address, res, region) := sprintf("[PLAN-REGION-08] p.json: %s の role の %s の Allow の Resource %s が、使うリージョン %v の外のリージョン %s を名指しています（CI の role の Allow が名指すリージョンは使うリージョンに限る。repository-wide/ADR-0208 決定4、ADR-0209 決定4）", [role, address, res, regions, region])
+
+only08(msgs) := {m | some m in msgs; startswith(m, "[PLAN-REGION-08]")}
+
+messages_env(rcs, d, env) := msgs if {
+	msgs := p.deny with input as fixture.plan(rcs) with data.policy_plan.deployment_identity as d with data.policy_plan.default_regions as {"aws": all_regions} with data.policy_plan.organization_baseline as {"unused_regions": {"used_regions": regions}} with data.plan.lib.instance_env as env
+}
+
+# 同じ Resource の配列の外の2つを、それぞれ報告する。
+test_violation_named_region_each_resource_reported if {
+	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": [org_analyzer("ap-northeast-1"), org_analyzer("ap-northeast-2"), org_analyzer("eu-west-1")]}
+	only08(messages_for(named_world(allow), di_security, regions)) == {
+		msg08("apply", "module.x.aws_iam_policy.security_tooling[0]", org_analyzer("ap-northeast-2"), "ap-northeast-2"),
+		msg08("apply", "module.x.aws_iam_policy.security_tooling[0]", org_analyzer("eu-west-1"), "eu-west-1"),
+	}
+}
+
+# apply-identity の inline policy と、その role に付く customer managed policy も見る。
+test_violation_named_region_apply_identity if {
+	bad := "arn:aws:ssm:eu-west-1:123456789012:parameter/x"
+	rcs := [r |
+		some r in valid_world
+		not r.address in {apply_identity_address, governance_address}
+	]
+	world := array.concat(rcs, [
+		fixture.doc("aws_iam_role_policy", apply_identity_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": bad}]}),
+		fixture.doc("aws_iam_policy", governance_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": bad}]}),
+	])
+	only08(messages_for(world, di, regions)) == {
+		msg08("apply_identity", apply_identity_address, bad, "eu-west-1"),
+		msg08("apply_identity", governance_address, bad, "eu-west-1"),
+	}
+}
+
+# security に限った policy は、security の instance では見て、dev の instance では除く。dev でも、env を限らない policy は見る。
+di_env := object.union(di_security, {"env_only_policies": {"security": ["module.x.aws_iam_policy.security_tooling[0]"]}})
+
+env_world := array.concat(
+	[r | some r in valid_world; r.address != manage_address],
+	[
+		fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow, {"Effect": "Allow", "Action": "sns:Publish", "Resource": "arn:aws:sns:eu-west-1:123456789012:t"}]}),
+		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.security_tooling[0]", "policy", {"Statement": [{"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": org_analyzer("eu-west-1")}]}),
+	],
+)
+
+test_named_region_env_limited_policy if {
+	own := msg08("apply", manage_address, "arn:aws:sns:eu-west-1:123456789012:t", "eu-west-1")
+	only08(messages_env(env_world, di_env, "dev")) == {own}
+	only08(messages_env(env_world, di_env, "security")) == {own, msg08("apply", "module.x.aws_iam_policy.security_tooling[0]", org_analyzer("eu-west-1"), "eu-west-1")}
+}
+
+# NotResource の ARN は 08 の対象の外で、NotResource の Allow そのものは PLAN-IAM-05 が落とす。
+test_named_region_not_resource_left_to_iam_05 if {
+	allow := {"Effect": "Allow", "Action": "sns:Publish", "NotResource": "arn:aws:sns:eu-west-1:123456789012:t"}
+	only08(messages_for(named_world(allow), di_security, regions)) == set()
+	msgs := data.plan.iam_action_wildcard.deny with input as fixture.plan(named_world(allow))
+	fixture.has("[PLAN-IAM-05] p.json: module.x.aws_iam_policy.security_tooling[0] の policy が NotResource で許可しています", msgs)
+}
+
+# --- PLAN-REGION-09（診断の完全一致）---
+
+oa_shape_msg(address, sid, action) := sprintf("[PLAN-REGION-09] p.json: %s に、Sid %s の Allow がちょうど1つ在り、Action が %s だけで、Resource が使うリージョン %v の analyzer tabp-organization-external の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [address, sid, action, regions])
+
+oa_extra_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の Allow %v が、組織の analyzer tabp-organization-external の作成か読み取りを、使うリージョン %v の、この名前の ARN の外まで許しています（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [role, address, sid, regions])
+
+create_shape := oa_shape_msg(st_address, "CreateOrganizationAnalyzers", "access-analyzer:CreateAnalyzer")
+
+read_shape := oa_shape_msg(st_read_address, "ReadOrganizationAnalyzers", "access-analyzer:GetAnalyzer")
+
+# 読み取りの文が無いか、Deny だけなら落ちる。
+test_violation_organization_analyzer_read_missing if {
+	every read in [[], [object.union(read_st(oa_arns(regions)), {"Effect": "Deny"})]] {
+		oa_only(oa_msgs([create_st(oa_arns(regions))], read)) == {read_shape}
+	}
+}
+
+# 個数が合っても、同じリージョンの ARN が2つならリージョンの集合が違う。
+test_violation_organization_analyzer_duplicate_region if {
+	dup := [org_analyzer("ap-northeast-1"), org_analyzer("ap-northeast-1")]
+	oa_only(oa_msgs([create_st(dup)], [read_st(oa_arns(regions))])) == {create_shape}
+	oa_only(oa_msgs([create_st(oa_arns(regions))], [read_st(dup)])) == {read_shape}
+}
+
+# 個数とリージョンが合っても、アカウントか partition が混ざれば、文の形とこの名前の Allow の両方で落ちる。読み取りの policy は
+# plan と apply の role に付くので、両方の role で報告する。
+test_violation_organization_analyzer_mixed_account_or_partition if {
+	every mixed in [
+		[org_analyzer("ap-northeast-1"), "arn:aws:access-analyzer:us-east-1:210987654321:analyzer/tabp-organization-external"],
+		[org_analyzer("ap-northeast-1"), "arn:aws-us-gov:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"],
+	] {
+		oa_only(oa_msgs([create_st(mixed)], [read_st(oa_arns(regions))])) == {create_shape, oa_extra_msg("apply", st_address, "CreateOrganizationAnalyzers")}
+		oa_only(oa_msgs([create_st(oa_arns(regions))], [read_st(mixed)])) == {read_shape, oa_extra_msg("plan", st_read_address, "ReadOrganizationAnalyzers"), oa_extra_msg("apply", st_read_address, "ReadOrganizationAnalyzers")}
+	}
+}

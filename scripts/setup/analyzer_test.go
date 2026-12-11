@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -254,6 +255,7 @@ func Test_readOrgAnalyzers(t *testing.T) {
 		"name の欄名の先頭が大文字":      `{"analyzers":[{"Name":"a","type":"ORGANIZATION","status":"ACTIVE"}]}`,
 		"type が無い":             `{"analyzers":[{"name":"a","status":"ACTIVE"}]}`,
 		"status が無い":           `{"analyzers":[{"name":"a","type":"ORGANIZATION"}]}`,
+		"type の欄名の先頭が大文字":      `{"analyzers":[{"name":"a","Type":"ORGANIZATION","status":"ACTIVE"}]}`,
 		"status の欄名の先頭が大文字":    `{"analyzers":[{"name":"a","type":"ORGANIZATION","Status":"ACTIVE"}]}`,
 		"status が文字列でない":       `{"analyzers":[{"name":"a","type":"ORGANIZATION","status":1}]}`,
 		"type が空":              `{"analyzers":[{"name":"a","type":"","status":"ACTIVE"}]}`,
@@ -325,6 +327,9 @@ func Test_judgeOrgAnalyzers(t *testing.T) {
 
 func Test_checkOrgAnalyzers(t *testing.T) {
 	t.Parallel()
+
+	checkOrgAnalyzersLaterRegionCases(t)
+	checkOrgAnalyzersExecuteCases(t)
 
 	t.Run("使うリージョンのすべてで宣言の名前の ACTIVE な組織の analyzer が1つなら通し、使うリージョンの外を読まず、書き込まない", func(t *testing.T) {
 		t.Parallel()
@@ -445,4 +450,122 @@ func Test_checkOrgAnalyzers(t *testing.T) {
 		require.ErrorIs(t, checkOrgAnalyzers(o, testClient(f), &out), errDeclShape)
 		assert.Empty(t, calledRegionsOf(f, listOrgAnalyzers))
 	})
+}
+
+// regionCalls は、f の呼び出しを「操作 @ --region の値」の形で、呼ばれた順に返す。
+func regionCalls(f *fakeAWS) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, len(f.calls))
+	for i, c := range f.calls {
+		out[i] = strings.Join(stripCommon(c), " ") + " @" + c[len(c)-1]
+	}
+
+	return out
+}
+
+// analyzerRegional は、list-analyzers だけを region ごとの応答に差し替えた aws。
+func analyzerRegional(f *fakeAWS, by map[string]awsResult) awsFunc {
+	base := f.fn()
+
+	return func(args ...string) awsResult {
+		r := base(args...)
+		if got, ok := by[args[len(args)-1]]; ok && strings.Join(stripCommon(args), " ") == listOrgAnalyzers {
+			return got
+		}
+
+		return r
+	}
+}
+
+// checkOrgAnalyzersLaterRegionCases は、後のリージョンだけが崩れたときの判定と、出力の全行と、呼び出しの順を見る。
+func checkOrgAnalyzersLaterRegionCases(t *testing.T) {
+	t.Helper()
+
+	const (
+		title  = "# IAM Access Analyzer の組織の外部アクセスの analyzer（security のアカウント、ap-northeast-1・us-east-1）\n"
+		okLine = "✅ ap-northeast-1: 組織の外部アクセスの analyzer tabp-organization-external の type が ORGANIZATION で、状態が ACTIVE\n"
+	)
+
+	for name, tc := range map[string]struct {
+		body string
+		want string
+	}{
+		"後のリージョンが0件":      {`{"analyzers":[]}`, "❌ us-east-1: 組織の外部アクセスの analyzer が 0 件（宣言は tabp-organization-external の1つ）\n"},
+		"後のリージョンの一覧を読めない": {"", "❌ us-east-1: 組織の analyzer の一覧を読めない（aws 読み取り: AccessDeniedException（ListAnalyzers）: aws の呼び出しが失敗しました）\n"},
+		// 欄の名前は大文字小文字まで一致させる。読めない応答の文は、errAWSResponse と理由の2行になる。
+		"後のリージョンの type の欄名の先頭が大文字": {
+			`{"analyzers":[{"name":"tabp-organization-external","Type":"ORGANIZATION","status":"ACTIVE"}]}`,
+			"❌ us-east-1: 組織の analyzer の一覧を読めない（aws の応答を読めません\naccessanalyzer list-analyzers（us-east-1）: type がありません）\n",
+		},
+	} {
+		t.Run(name+"なら errNG で、その行だけが ❌ になり、使うリージョンを順に1回ずつ読む", func(t *testing.T) {
+			t.Parallel()
+
+			got := ok(tc.body)
+			if tc.body == "" {
+				got = fail(t, "An error occurred (AccessDeniedException) when calling the ListAnalyzers operation: x")
+			}
+
+			f := analyzerWorld(t)
+			c := &client{aws: analyzerRegional(f, map[string]awsResult{"us-east-1": got}), region: testRegion}
+
+			var out bytes.Buffer
+
+			require.ErrorIs(t, checkOrgAnalyzers(analyzerOptions(), c, &out), errNG)
+			assert.Equal(t, title+okLine+tc.want, out.String())
+			assert.Equal(t, []string{
+				getAccountInfo + " @" + testRegion,
+				listOrgAnalyzers + " @ap-northeast-1",
+				listOrgAnalyzers + " @us-east-1",
+			}, regionCalls(f))
+		})
+	}
+}
+
+// checkOrgAnalyzersExecuteCases は、入口 sectool-access-analyzer-check の終了コードを見る。
+func checkOrgAnalyzersExecuteCases(t *testing.T) {
+	t.Helper()
+
+	for name, tc := range map[string]struct {
+		files map[string]string
+		by    map[string]awsResult
+		code  int
+	}{
+		"どのリージョンでも ACTIVE": {analyzerFiles(), nil, 0},
+		"後のリージョンが0件":       {analyzerFiles(), map[string]awsResult{"us-east-1": ok(`{"analyzers":[]}`)}, 1},
+		"先のリージョンの一覧を読めない":  {analyzerFiles(), map[string]awsResult{"ap-northeast-1": {}}, 1},
+		"宣言の type が ACCOUNT": {func() map[string]string {
+			files := analyzerFiles()
+			files[path.Join(testUsecase, "internal/access-analyzer", analyzerModuleMain)] = strings.Replace(analyzerMainTF, "\"ORGANIZATION\"", "\"ACCOUNT\"", 1)
+
+			return files
+		}(), nil, 2},
+	} {
+		t.Run(name+"なら、入口の終了コードが "+strconv.Itoa(tc.code), func(t *testing.T) {
+			t.Parallel()
+
+			f := analyzerWorld(t)
+			by := map[string]awsResult{}
+
+			for region, r := range tc.by {
+				if r.stdout == nil && r.err == nil {
+					r = fail(t, "An error occurred (AccessDeniedException) when calling the ListAnalyzers operation: x")
+				}
+
+				by[region] = r
+			}
+
+			d := testDeps(f, "", nil)
+			d.readFile = readFiles(tc.files)
+			d.aws = analyzerRegional(f, by)
+
+			var out bytes.Buffer
+
+			code := execute([]string{"sectool-access-analyzer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
+			assert.Equal(t, tc.code, code, out.String())
+			assert.Empty(t, f.writes())
+		})
+	}
 }

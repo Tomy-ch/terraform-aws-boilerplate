@@ -243,3 +243,19 @@ fixture_has(prefix, msgs) if {
 	some m in msgs
 	startswith(m, prefix)
 }
+
+# type が ACCOUNT でない analyzer（欄が無いもの、内部アクセスの analyzer）は目印にしない。目印が0件になり、両リージョンの設定に
+# 対応する instance が無いことを報告する。
+test_violation_non_account_types_not_markers if {
+	every typed in [
+		json.patch(analyzer("module.account_baseline", "security"), [{"op": "remove", "path": "/change/after/type"}]),
+		json.patch(analyzer("module.account_baseline", "security"), [{"op": "replace", "path": "/change/after/type", "value": "ACCOUNT_INTERNAL_ACCESS"}]),
+	] {
+		msgs := denies(security_workload([typed, good("module.account_baseline", "ap-northeast-1"), good("module.account_baseline", "us-east-1")]))
+		msgs == {
+			"[PLAN-RSC-04] 入力に account-baseline の instance（aws_accessanalyzer_analyzer の変更）がありません。registry のスキャンの設定を確かめる相手がいません",
+			"[PLAN-RSC-04] tmp/tf-policy/security-workload.json: module.account_baseline.module.registry_scanning[0].aws_ecr_registry_scanning_configuration.this[\"ap-northeast-1\"] に対応する account-baseline の instance（aws_accessanalyzer_analyzer の変更）がありません",
+			"[PLAN-RSC-04] tmp/tf-policy/security-workload.json: module.account_baseline.module.registry_scanning[0].aws_ecr_registry_scanning_configuration.this[\"us-east-1\"] に対応する account-baseline の instance（aws_accessanalyzer_analyzer の変更）がありません",
+		}
+	}
+}
