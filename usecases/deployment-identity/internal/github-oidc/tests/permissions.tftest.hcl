@@ -176,6 +176,21 @@ run "policies" {
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
+  }
+
   assert {
     condition = jsondecode(aws_iam_role_policy.this["plan"].policy).Statement == [
       {
@@ -3041,6 +3056,10 @@ run "policy_length_security" {
     condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : !strcontains(d, "macie2:") && !strcontains(d, "DenyMacieOutsideUsedRegions")])
     error_message = "aws-us-gov の境界の入力で、使うリージョンを持たない partition の security の role に、Macie の Allow か Deny があります。"
   }
+  assert {
+    condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy] : !strcontains(d, "access-analyzer:") && !strcontains(d, "organization-external")])
+    error_message = "aws-us-gov の境界の入力で、使うリージョンを持たない partition の security-tooling の policy に、組織の analyzer の文があります。"
+  }
 }
 
 run "policy_length_security_aws" {
@@ -3071,6 +3090,15 @@ run "policy_length_security_aws" {
       ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"],
     ]
     error_message = "境界の入力で、文字数を測る security-tooling の2つの policy と boundary が aggregator の文を含まないか、文の Effect・Action・Resource・条件が、入力の partition・region・name_prefix に従う形ではありません。"
+  }
+
+  # 文字数を測る文書が、使うリージョンの数だけ ARN を持つ組織の analyzer の文を含むこと。
+  assert {
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Effect, st.Action, st.Resource] if contains(["CreateOrganizationAnalyzers", "ReadOrganizationAnalyzers"], st.Sid)]] == [
+      [["CreateOrganizationAnalyzers", "Allow", "access-analyzer:CreateAnalyzer", [for r in ["ap-southeast-2", "us-east-1"] : "arn:aws:access-analyzer:${r}:123456789012:analyzer/abcdefghijklmnopqrstuvwxyz0123456789-organization-external"]]],
+      [["ReadOrganizationAnalyzers", "Allow", "access-analyzer:GetAnalyzer", [for r in ["ap-southeast-2", "us-east-1"] : "arn:aws:access-analyzer:${r}:123456789012:analyzer/abcdefghijklmnopqrstuvwxyz0123456789-organization-external"]]],
+    ]
+    error_message = "aws の境界の入力で、文字数を測る security-tooling の2つの policy が、使うリージョンの2つの ARN を持つ組織の analyzer の文を含んでいません。"
   }
 
   variables {
@@ -3897,6 +3925,21 @@ run "no_governance_in_dev" {
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
+  }
+
   assert {
     condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"]
     error_message = "dev の plan の role に、統制の構成物の読み取りが入っています。"
@@ -4112,8 +4155,8 @@ run "finding_notification_in_us_east_1" {
 
   assert {
     condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
-      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "Macie2UpdateOrganizationConfiguration", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
-      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "Macie2DescribeOrganizationConfiguration", "Macie2GetMacieSession", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "Macie2UpdateOrganizationConfiguration", "CreateOrganizationAnalyzers", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
+      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "Macie2DescribeOrganizationConfiguration", "Macie2GetMacieSession", "ReadOrganizationAnalyzers", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
     ]
     error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
   }
@@ -4188,6 +4231,14 @@ run "finding_notification_in_us_east_1" {
     )
     error_message = "provider の region が us-east-1 のとき、plan か apply の inline policy に Deny のほかの Macie の文があるか、読み取りの policy に Macie の読み取りのほかの Action があります。"
   }
+  # 使うリージョンが us-east-1 だけなら、組織の analyzer の Resource も us-east-1 の ARN だけになる。
+  assert {
+    condition = [for pol in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(pol.policy).Statement : [st.Sid, st.Effect, flatten([st.Action]), st.Resource, try(st.Condition, null)] if length([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "access-analyzer:")]) > 0]] == [
+      [["CreateOrganizationAnalyzers", "Allow", ["access-analyzer:CreateAnalyzer"], ["arn:aws:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"], null]],
+      [["ReadOrganizationAnalyzers", "Allow", ["access-analyzer:GetAnalyzer"], ["arn:aws:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"], null]],
+    ]
+    error_message = "provider の region が us-east-1 のとき、組織の analyzer の作成と読み取りの Resource が、us-east-1 の analyzer の ARN だけになっていません。"
+  }
 }
 # aws-cn の security の instance。使うリージョンの集合を持たない partition では、Macie の Allow と Deny を置かない。
 run "security_tooling_in_aws_cn" {
@@ -4224,6 +4275,11 @@ run "security_tooling_in_aws_cn" {
   assert {
     condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : !strcontains(d, "macie2:") && !strcontains(d, "DenyMacieOutsideUsedRegions")])
     error_message = "aws-cn で、使うリージョンを持たない partition の security の role に、Macie の Allow か Deny があります。"
+  }
+  # 使うリージョンを持たない partition では、組織の analyzer の文を置かない。
+  assert {
+    condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy] : !strcontains(d, "access-analyzer:") && !strcontains(d, "organization-external")])
+    error_message = "aws-cn で、使うリージョンを持たない partition の security-tooling の policy に、組織の analyzer の文があります。"
   }
 }
 
@@ -4319,6 +4375,7 @@ run "security_tooling_in_security" {
       { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an" },
       { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an/AWSLogs/123456789012/GuardDuty/*" },
       { Sid = "Macie2UpdateOrganizationConfiguration", Effect = "Allow", Action = "macie2:UpdateOrganizationConfiguration", Resource = "*" },
+      { Sid = "CreateOrganizationAnalyzers", Effect = "Allow", Action = "access-analyzer:CreateAnalyzer", Resource = ["arn:aws:access-analyzer:ap-northeast-1:123456789012:analyzer/tabp-organization-external", "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"] },
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
       { Sid = "ListConfigDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       {
@@ -4329,7 +4386,7 @@ run "security_tooling_in_security" {
         Condition = { StringEquals = { "iam:PassedToService" = ["config.amazonaws.com"] } }
       },
     ] && aws_iam_policy.security_tooling[0].name == "tabp-security-ci-apply-security-tooling"
-    error_message = "security-tooling の管理の policy が、組織の trail の作成・logging の開始・更新と、組織の trail を作る主体の組織と CloudTrail の SLR の読みと、security-tooling の接頭辞と boundary に限った role の書き込みと CloudTrail への PassRole と、finding の通知の rule・target・dead-letter queue の管理と、使うリージョンの finding の書き出し先の作成・更新・削除と、aggregator の Put と、Config が引き受ける role 1つの Config への PassRole になっていません。"
+    error_message = "security-tooling の管理の policy が、組織の trail の作成・logging の開始・更新と、組織の trail を作る主体の組織と CloudTrail の SLR の読みと、security-tooling の接頭辞と boundary に限った role の書き込みと CloudTrail への PassRole と、finding の通知の rule・target・dead-letter queue の管理と、使うリージョンの finding の書き出し先の作成・更新・削除と、Macie の組織の設定の更新と、使うリージョンの組織の analyzer の作成と、aggregator の Put と、Config が引き受ける role 1つの Config への PassRole になっていません。"
   }
 
   assert {
@@ -4343,10 +4400,11 @@ run "security_tooling_in_security" {
       { Sid = "GuarddutyListDetectors", Effect = "Allow", Action = "guardduty:ListDetectors", Resource = "*" },
       { Sid = "Macie2DescribeOrganizationConfiguration", Effect = "Allow", Action = "macie2:DescribeOrganizationConfiguration", Resource = "*" },
       { Sid = "Macie2GetMacieSession", Effect = "Allow", Action = "macie2:GetMacieSession", Resource = "*" },
+      { Sid = "ReadOrganizationAnalyzers", Effect = "Allow", Action = "access-analyzer:GetAnalyzer", Resource = ["arn:aws:access-analyzer:ap-northeast-1:123456789012:analyzer/tabp-organization-external", "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"] },
       { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
       { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
     ] && aws_iam_policy.security_tooling_read[0].name == "tabp-security-ci-apply-security-tooling-read"
-    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、使うリージョンの finding の書き出し先と detector の読み取りと、Macie の組織の設定と session の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
+    error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、使うリージョンの finding の書き出し先と detector の読み取りと、Macie の組織の設定と session の読み取りと、使うリージョンの組織の analyzer の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
   }
 
   # 書き出し先の Allow は ARN の region を `*` にするので、plan と apply の role の inline policy の Deny が使うリージョンに限る。
@@ -4409,6 +4467,23 @@ run "security_tooling_in_security" {
       "config:DescribeConfigurationAggregators", "config:ListTagsForResource", "config:PutConfigurationAggregator",
     ])
     error_message = "security-tooling の2つの policy の config の Action が、aggregator の Put・一覧・tag の読み取りの3つのちょうどではありません（削除と tag の書き込みを与えない）。"
+  }
+
+  # 組織の analyzer の削除と tag の書き込みは与えない（決定18）。Action を拒む Deny を置かないので、組織の analyzer の ARN を
+  # security-tooling の2つの policy のほかに置かない。
+  assert {
+    condition = (
+      sort(distinct(flatten([for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [for a in flatten([st.Action]) : a if startswith(lower(a), "access-analyzer:")]]]))) == tolist(["access-analyzer:CreateAnalyzer", "access-analyzer:GetAnalyzer"]) &&
+      alltrue([
+        for d in concat(
+          [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+          aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+          [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+          [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+        ) : !strcontains(d, "organization-external")
+      ])
+    )
+    error_message = "security-tooling の2つの policy の access-analyzer の Action が、組織の analyzer の作成と読み取りの2つのちょうどではないか、組織の analyzer の ARN がほかの policy に在ります。"
   }
 
   # Config へ渡せる role は、名前を名指した1つだけである。接頭辞の PassRole の渡し先に Config を足さない。
@@ -4610,6 +4685,21 @@ run "no_governance_in_log_archive" {
       ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")]) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+  }
+
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
   }
 
   # メンバーは管理アカウントが共有する account-ids の parameter を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
@@ -5036,6 +5126,21 @@ run "image_registry_in_stg" {
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
+  }
+
   assert {
     condition = [
       aws_iam_policy.image_registry[*].name,
@@ -5108,6 +5213,21 @@ run "image_registry_in_prd" {
       ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")]) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+  }
+
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
   }
 
   assert {
@@ -5432,6 +5552,21 @@ run "storage_permissions_in_sandbox" {
       ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")]) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action（検証の role の security-tooling の複製の頁を除く）か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+  }
+
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
   }
 
   assert {
@@ -7192,6 +7327,21 @@ run "ec2_report_with_identity_center" {
       ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")]) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+  }
+
+  # 組織の analyzer の権限は security にだけ置く。
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : !strcontains(d, "organization-external")
+    ])
+    error_message = "security でない env の policy に、組織の analyzer の ARN があります（組織の analyzer の権限は security にだけ置く）。"
   }
 
   assert {

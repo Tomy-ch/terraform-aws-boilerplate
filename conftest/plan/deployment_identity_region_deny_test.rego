@@ -598,3 +598,53 @@ test_violation_image_registry_policy_absent_in_its_env if {
 		fixture.has(sprintf("[PLAN-REGION-03] apply の role の policy %q が入力に無いか", [image_registry_read_address]), msgs)
 	}
 }
+
+# --- PLAN-REGION-08 ---
+
+org_analyzer(region) := sprintf("arn:aws:access-analyzer:%s:123456789012:analyzer/tabp-organization-external", [region])
+
+named_world(statement) := array.concat(valid_world, [fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.security_tooling[0]", "policy", {"Statement": [statement]})])
+
+di_security := object.union(di, {"workload": object.union(di.workload, {"security_tooling": "module.x.aws_iam_policy.security_tooling[0]"})})
+
+test_pass_named_regions_within_used_regions if {
+	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": [org_analyzer("ap-northeast-1"), org_analyzer("us-east-1")]}
+	count(messages_for(named_world(allow), di_security, regions)) == 0
+}
+
+test_violation_named_region_outside_used_regions if {
+	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": [org_analyzer("ap-northeast-1"), org_analyzer("ap-northeast-2")]}
+	msgs := messages_for(named_world(allow), di_security, regions)
+	fixture.has(sprintf("[PLAN-REGION-08] p.json: apply の role の module.x.aws_iam_policy.security_tooling[0] の Allow の Resource %s が、使うリージョン %v の外のリージョン ap-northeast-2 を名指しています", [org_analyzer("ap-northeast-2"), regions]), msgs)
+	count({m | some m in msgs; startswith(m, "[PLAN-REGION-08]")}) == 1
+}
+
+# 既定で有効な集合の中でも、使うリージョンの外は拒む。Resource が文字列1つでも見る。
+test_violation_named_region_string_resource if {
+	allow := {"Effect": "Allow", "Action": "sns:GetTopicAttributes", "Resource": "arn:aws:sns:ap-northeast-2:123456789012:t"}
+	fixture.has("[PLAN-REGION-08] p.json: apply の role の module.x.aws_iam_policy.security_tooling[0] の Allow の Resource arn:aws:sns:ap-northeast-2:123456789012:t", messages_for(named_world(allow), di_security, regions))
+}
+
+# plan の role に付く policy と、inline policy も見る。
+test_violation_named_region_in_plan_inline if {
+	rcs := world([{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:kms:eu-west-1:123456789012:key/*"}, region_deny(["config:DescribeConfigurationRecorders"], regions)], [region_deny(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder"], regions)])
+	fixture.has(sprintf("[PLAN-REGION-08] p.json: plan の role の %s の Allow の Resource arn:aws:kms:eu-west-1:123456789012:key/*", [plan_address]), messages_for(rcs, di, regions))
+}
+
+# region を持たない ARN、region が * か ? を含む ARN、"*"、Deny の文は見ない。
+test_pass_named_region_ignores_unnamed if {
+	every res in ["arn:aws:iam::123456789012:role/r", "arn:aws:access-analyzer:*:123456789012:analyzer/a", "arn:aws:sns:ap-northeast-?:123456789012:t", "*"] {
+		allow := {"Effect": "Allow", "Action": "iam:GetRole", "Resource": res}
+		count({m | some m in messages_for(named_world(allow), di_security, regions); startswith(m, "[PLAN-REGION-08]")}) == 0
+	}
+	deny := {"Effect": "Deny", "Action": "sns:Publish", "Resource": "arn:aws:sns:eu-west-1:123456789012:t"}
+	count({m | some m in messages_for(named_world(deny), di_security, regions); startswith(m, "[PLAN-REGION-08]")}) == 0
+}
+
+# 使うリージョンの宣言が壊れていれば、PLAN-REGION-05 が落とし、08 は照らさない。
+test_named_region_skipped_without_used_regions if {
+	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": org_analyzer("ap-northeast-2")}
+	msgs := messages_for(named_world(allow), di_security, ["eu-west-1"])
+	count({m | some m in msgs; startswith(m, "[PLAN-REGION-08]")}) == 0
+	fixture.has("[PLAN-REGION-05]", msgs)
+}
