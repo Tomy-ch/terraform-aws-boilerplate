@@ -154,3 +154,31 @@ run "source_arn_heads_follow_input_partition_and_region" {
     error_message = "budget と rule を拒む Deny の ARN が、Topic のリージョン（Budgets はリージョンを持たない）と入力の接頭辞から組まれていません。"
   }
 }
+
+run "source_arn_heads_follow_input_partition" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-gov-west-1" }
+  }
+
+  variables {
+    kms_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    publishers  = ["events", "budgets", "cloudwatch"]
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_sns_topic_policy.this.policy).Statement : s.Sid => s.Condition.ArnNotLike["aws:SourceArn"] if s.Effect == "Deny" && s.Sid != "DenyInsecureTransport" } == {
+      DenyBudgetsPublishFromOtherBudgets   = "arn:aws-us-gov:budgets::123456789012:budget/tabp-*"
+      DenyCloudWatchPublishFromOtherAlarms = "arn:aws-us-gov:cloudwatch:us-gov-west-1:123456789012:alarm:tabp-*"
+      DenyEventsPublishFromOtherRules      = "arn:aws-us-gov:events:us-gov-west-1:123456789012:rule/tabp-*"
+    }
+    error_message = "送り手を拒む Deny の ARN が、Topic の partition から組まれていません。"
+  }
+}
+

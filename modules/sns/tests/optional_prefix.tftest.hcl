@@ -24,8 +24,11 @@ run "omits_prefix_without_named_publishers" {
   }
 
   assert {
-    condition     = length([for s in jsondecode(aws_sns_topic_policy.this.policy).Statement : s if s.Effect == "Deny"]) == 1
-    error_message = "budgets・cloudwatch・events を含まないとき、Deny が TLS の1文だけになっていません。"
+    condition = jsondecode(aws_sns_topic_policy.this.policy).Statement == [
+      { Sid = "DenyInsecureTransport", Effect = "Deny", Principal = "*", Action = "sns:Publish", Resource = "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-ops-notification", Condition = { Bool = { "aws:SecureTransport" = "false" } } },
+      { Sid = "AllowCostAlertsPublish", Effect = "Allow", Principal = { Service = "costalerts.amazonaws.com" }, Action = "sns:Publish", Resource = "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-ops-notification", Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } } },
+    ]
+    error_message = "budgets・cloudwatch・events を含まないとき、Topic Policy が TLS の Deny と Cost Anomaly Detection の Allow の2文になっていません（名前で限る Deny が無い）。"
   }
 }
 

@@ -76,8 +76,34 @@ test_violation_rule_name_outside_topic_prefix if {
 
 test_violation_name_prefix_is_not_substring if {
 	every name in ["xtabp-sandbox", "tabp", ""] {
-		fixture.has(budget01, p.deny) with input as fixture.plan([topic_rc, good_policy, budget(name, [topic])])
-		fixture.has(rule02, p.deny) with input as fixture.plan([topic_rc, good_policy, target(name, topic)])
+		budget_msg := sprintf("%s の名前 %v が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、通知が拒まれます", [budget01, name, topic])
+		budget_msg in p.deny with input as fixture.plan([topic_rc, good_policy, budget(name, [topic])])
+		rule_msg := sprintf("%s の rule %v が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、通知が拒まれます", [rule02, name, topic])
+		rule_msg in p.deny with input as fixture.plan([topic_rc, good_policy, target(name, topic)])
+	}
+}
+
+test_violation_unknown_nested_budget_subscriber if {
+	rc := json.patch(budget("tabp-x", []), [{"op": "replace", "path": "/change/after_unknown", "value": {"notification": [{"subscriber_sns_topic_arns": [true]}]}}])
+	msg := sprintf("%s の notification が plan で決まらないので、通知先の Topic の Deny の接頭辞と名前を照らせません", [budget01])
+	msg in p.deny with input as fixture.plan([topic_rc, good_policy, rc])
+}
+
+test_violation_budget_name_checked_against_later_notification if {
+	other := "arn:aws:sns:ap-northeast-1:123456789012:other-topic"
+	rc := json.patch(budget("itae1-x", [other]), [{"op": "replace", "path": "/change/after/notification/1/subscriber_sns_topic_arns", "value": [topic]}])
+	msg := sprintf("%s の名前 itae1-x が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、通知が拒まれます", [budget01, topic])
+	msg in p.deny with input as fixture.plan([topic_rc, good_policy, rc])
+}
+
+# 同じ plan に Topic Policy が在っても、文書が読めない（JSON でない・決まらない）と、送り手の Deny の接頭辞を読めない。
+test_violation_unreadable_policy_in_plan if {
+	bad_json := json.patch(good_policy, [{"op": "replace", "path": "/change/after/policy", "value": "{not json"}])
+	unknown := json.patch(good_policy, [{"op": "remove", "path": "/change/after/policy"}, {"op": "replace", "path": "/change/after_unknown", "value": {"policy": true}}])
+	every doc in [bad_json, unknown] {
+		msgs := p.deny with input as fixture.plan([topic_rc, doc, budget("tabp-x", [topic]), target("tabp-x", topic)])
+		sprintf("%s の宛先 %s の Topic Policy から、Budgets の Deny の接頭辞を同じ plan で読めないので、名前が接頭辞で始まるかを確かめられません", [budget01, topic]) in msgs
+		sprintf("%s の宛先 %s の Topic Policy から、EventBridge の Deny の接頭辞を同じ plan で読めないので、rule の名前が接頭辞で始まるかを確かめられません", [rule02, topic]) in msgs
 	}
 }
 
@@ -115,8 +141,10 @@ test_violation_topic_in_plan_without_readable_sender_deny if {
 test_violation_only_cloudwatch_deny_does_not_cover_other_senders if {
 	only_alarm := policy_doc([statement("DenyCloudWatchPublishFromOtherAlarms", "Deny", "cloudwatch.amazonaws.com", {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}})])
 	msgs := p.deny with input as fixture.plan([topic_rc, only_alarm, budget("tabp-x", [topic]), target("tabp-x", topic)])
-	fixture.has(budget01, msgs)
-	fixture.has(rule02, msgs)
+	msgs == {
+		sprintf("%s の宛先 %s の Topic Policy から、Budgets の Deny の接頭辞を同じ plan で読めないので、名前が接頭辞で始まるかを確かめられません", [budget01, topic]),
+		sprintf("%s の宛先 %s の Topic Policy から、EventBridge の Deny の接頭辞を同じ plan で読めないので、rule の名前が接頭辞で始まるかを確かめられません", [rule02, topic]),
+	}
 }
 
 test_pass_sender_in_other_file_than_topic if {

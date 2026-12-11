@@ -406,3 +406,53 @@ test_prefix_at_reads_only_same_path if {
 	gate.in_plan_at("p.json", arn) with input as files
 	not gate.in_plan_at("q.json", arn) with input as files
 }
+
+# 付け先の arn が決まらない Policy は、同じ plan のファイルの、同じ module・同じ名前の Topic にだけ結ぶ。
+test_prefix_at_unknown_attachment_needs_topic_in_same_path if {
+	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
+	named_topic := json.patch(topic, [{"op": "replace", "path": "/change/after", "value": {"name": "tabp-sandbox-ops-notification", "policy": null}}])
+	split_files := [
+		{"path": "p.json", "contents": {"plan_format_version": "1.2", "resource_changes": [unknown]}},
+		{"path": "q.json", "contents": {"plan_format_version": "1.2", "resource_changes": [named_topic]}},
+	]
+	not gate.prefix_at("p.json", arn, "events") with input as split_files
+	not gate.in_plan_at("p.json", arn) with input as split_files
+	gate.in_plan_at("q.json", arn) with input as split_files
+	same_file := [{"path": "p.json", "contents": {"plan_format_version": "1.2", "resource_changes": [unknown, named_topic]}}]
+	gate.prefix_at("p.json", arn, "events") == "tabp-" with input as same_file
+	gate.in_plan_at("p.json", arn) with input as same_file
+}
+
+test_prefix_at_undefined_with_more_than_one_sender_deny if {
+	twice := array.concat(good, [object.union(rule_deny, {"Sid": "Twice"})])
+	not gate.prefix_at("p.json", arn, "events") with input as fixture.plan([topic, policy(policy_address, twice)])
+	extra := array.concat(good, [{"Sid": "NotSub", "Effect": "Deny", "Principal": {"Service": "events.amazonaws.com"}, "NotAction": "sns:Subscribe", "Resource": arn}])
+	not gate.prefix_at("p.json", arn, "events") with input as fixture.plan([topic, policy(policy_address, extra)])
+	gate.prefix_at("p.json", arn, "budgets") == "tabp-" with input as fixture.plan([topic, policy(policy_address, extra)])
+}
+
+gov_arn := "arn:aws-us-gov:sns:us-gov-west-1:123456789012:tabp-sandbox-ops-notification"
+
+gov_policy(statements) := {
+	"address": policy_address,
+	"type": "aws_sns_topic_policy",
+	"change": {"actions": ["create"], "after": {"arn": gov_arn, "policy": json.marshal({"Version": "2012-10-17", "Statement": statements})}, "after_unknown": {}},
+}
+
+gov_deny(service, source) := {"Sid": "D", "Effect": "Deny", "Principal": {"Service": service}, "Action": "sns:Publish", "Resource": gov_arn, "Condition": {"ArnNotLike": {"aws:SourceArn": source}}}
+
+test_prefix_at_follows_topic_partition if {
+	gov_topic := json.patch(topic, [{"op": "replace", "path": "/change/after/arn", "value": gov_arn}])
+	ok := [
+		gov_deny("events.amazonaws.com", "arn:aws-us-gov:events:us-gov-west-1:123456789012:rule/tabp-*"),
+		gov_deny("budgets.amazonaws.com", "arn:aws-us-gov:budgets::123456789012:budget/tabp-*"),
+	]
+	gate.prefix_at("p.json", gov_arn, "events") == "tabp-" with input as fixture.plan([gov_topic, gov_policy(ok)])
+	gate.prefix_at("p.json", gov_arn, "budgets") == "tabp-" with input as fixture.plan([gov_topic, gov_policy(ok)])
+	wrong := [
+		gov_deny("events.amazonaws.com", "arn:aws:events:us-gov-west-1:123456789012:rule/tabp-*"),
+		gov_deny("budgets.amazonaws.com", "arn:aws:budgets::123456789012:budget/tabp-*"),
+	]
+	not gate.prefix_at("p.json", gov_arn, "events") with input as fixture.plan([gov_topic, gov_policy(wrong)])
+	not gate.prefix_at("p.json", gov_arn, "budgets") with input as fixture.plan([gov_topic, gov_policy(wrong)])
+}
