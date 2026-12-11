@@ -38,8 +38,8 @@ SCP `deny-detection-stop` は、Macie を止める操作と設定を変える操
 repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 - 外れる公式推奨: AWS SRA の "If S3 objects are encrypted with an AWS KMS key that you manage, you MUST add the Macie service-linked role as a key user to that KMS key"
-- 外れる範囲: state と plan・apply の出力の鍵（すべてのアカウント）、証跡の保管庫と GuardDuty の受けの object
-- 外れる理由: state と出力は秘密を含みうる。鍵は CI の role ごとに object を名指して復号を限っている（state-backend の README、`PLAN-SBW-06`）。保管庫は長期の証跡で、読み手を限っている（audit-evidence/ADR-0102）。service-linked role には SCP が効かない。資源の設定に混じった機微の情報を見つける用途は、Config の受けだけで満たせる
+- 外れる範囲: state と plan・apply の出力の鍵（すべてのアカウント）、ec2-report の鍵（管理アカウント）、証跡の保管庫と Config の受けと GuardDuty の受けの object
+- 外れる理由: state と出力は秘密を含みうる。鍵は CI の role ごとに object を名指して復号を限っている（state-backend の README、`PLAN-SBW-06`）。保管庫は長期の証跡で、読み手を限っている（audit-evidence/ADR-0102）。service-linked role には SCP が効かない。資源の設定に混じった機微の情報を見つける用途は Config の受けで満たす想定だが、受けは保管庫と同じ鍵で暗号化し、その鍵は Macie に復号を許していない（見直し条件の2つ目がその扱いを持つ）
 - 影響
   - security: その object について Macie はメタデータだけを見る（"If Macie isn't allowed to use the applicable KMS key, Macie can only store and report metadata for the object."）
   - availability: 変わらない
@@ -48,7 +48,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 見直し条件: 対象の外のデータに分類の要件が立ち、所見の閲覧と保存の経路まで含めて範囲を限れると確かめたとき。Config の受けで、条件つきの復号による本文の検査が成り立たないとき（そのときは復号を置かず、メタデータの監視だけと書く）
 
 - 外れる公式推奨: AWS SRA の "Macie is enabled in all accounts through AWS Organizations"、Security Hub の管理アカウントの Macie.1
-- 外れる理由: 管理アカウントの Bucket は state と出力の3つで、1つ目の逸脱により本文を検査しない。入れるには、管理アカウントで Macie を先に有効にする権限と運用が要る（"you can't add the AWS Organizations management account as a member account unless Macie is already enabled for the account."）。そして SCP が効かない
+- 外れる理由: 管理アカウントの Bucket は state と出力の3つと ec2-report の1つの4つで、1つ目の逸脱により本文を検査しない。入れるには、管理アカウントで Macie を先に有効にする権限と運用が要る（"you can't add the AWS Organizations management account as a member account unless Macie is already enabled for the account."）。そして SCP が効かない
 - 影響
   - security: 管理アカウントの Bucket の公開・暗号化・共有の状態を、Macie では見ない
   - availability: 変わらない
