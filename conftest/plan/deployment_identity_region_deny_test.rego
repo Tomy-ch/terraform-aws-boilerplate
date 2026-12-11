@@ -501,7 +501,7 @@ security_world(apply_actions) := array.concat(
 
 test_pass_env_limited_policies if {
 	# security_tooling の policy の名前と workload の ARN を持たない入力なので、PLAN-REGION-09 は読めないことを報告する。
-	{m | some m in messages_for(security_world(["cloudtrail:UpdateTrail"]), security_di, regions); not startswith(m, "[PLAN-REGION-09]")} == set() with data.plan.lib.instance_env as "security"
+	messages_for(security_world(["cloudtrail:UpdateTrail"]), security_di, regions) == {oa_unreadable_msg} with data.plan.lib.instance_env as "security"
 	count(messages_for(valid_world, security_di, regions)) == 0
 }
 
@@ -622,7 +622,7 @@ test_pass_named_regions_within_used_regions if {
 	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": [org_analyzer("ap-northeast-1"), org_analyzer("us-east-1")]}
 
 	# security_tooling の policy の名前と workload の ARN を持たない入力なので、PLAN-REGION-09 は読めないことを報告する。
-	{m | some m in messages_for(named_world(allow), di_security, regions); not startswith(m, "[PLAN-REGION-09]")} == set()
+	messages_for(named_world(allow), di_security, regions) == {oa_unreadable_msg}
 }
 
 test_violation_named_region_outside_used_regions if {
@@ -834,7 +834,7 @@ test_named_region_not_resource_left_to_iam_05 if {
 
 # --- PLAN-REGION-09（診断の完全一致）---
 
-oa_shape_msg(address, sid, action) := sprintf("[PLAN-REGION-09] p.json: %s に、Sid %s の Allow がちょうど1つ在り、Action が %s だけで、Resource が使うリージョン %v の analyzer tabp-organization-external の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [address, sid, action, regions])
+oa_shape_msg(address, sid, action) := sprintf("[PLAN-REGION-09] p.json: %s に、Sid %s の Allow がちょうど1つ在り、Condition を持たず、Action が %s だけで、Resource が使うリージョン %v の analyzer tabp-organization-external の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [address, sid, action, regions])
 
 oa_extra_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の Allow %v が、組織の analyzer tabp-organization-external の作成か読み取りを、使うリージョン %v の、この名前の ARN の外まで許しています（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [role, address, sid, regions])
 
@@ -900,7 +900,7 @@ test_violation_organization_analyzer_condition if {
 	oa_only(oa_msgs([cond], [read_st(oa_arns(regions))])) == {create_shape}
 }
 
-oa_unsupported_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition aws-cn で、組織の analyzer tabp-organization-external の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
+oa_unsupported_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の文 %v が、使うリージョンの集合を持たない partition aws-cn で、組織の analyzer tabp-organization-external の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
 
 cn_workload := "arn:aws-cn:iam::123456789012:policy/tabp-security-ci-apply-workload"
 
@@ -916,4 +916,19 @@ test_violation_organization_analyzer_present_without_region_set if {
 		oa_unsupported_msg("plan", st_read_address, "ReadOrganizationAnalyzers"),
 		oa_unsupported_msg("apply", st_read_address, "ReadOrganizationAnalyzers"),
 	}
+}
+
+# 別のアカウントの同名 analyzer を名指す Allow も、この名前の analyzer の作成か読み取りに当たる。
+test_violation_organization_analyzer_other_accounts_extra_grant if {
+	extra := {"Sid": "Other", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": [
+		"arn:aws:access-analyzer:us-east-1:210987654321:analyzer/tabp-organization-external",
+		"arn:aws:access-analyzer:us-east-1:109876543210:analyzer/tabp-organization-external",
+	]}
+	oa_only(oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])) == {oa_extra_msg("apply", st_address, "Other")}
+}
+
+# 集合の無い partition では、宣言の Sid の文は Effect を問わず残さない。
+test_violation_organization_analyzer_deny_sid_without_region_set if {
+	deny_st := object.union(create_st(["arn:aws-cn:access-analyzer:cn-north-1:123456789012:analyzer/tabp-organization-external"]), {"Effect": "Deny"})
+	oa_only(messages_for(oa_world_named([deny_st], [], "tabp-security-ci-apply-security-tooling", cn_workload), di_oa, regions)) == {oa_unsupported_msg("apply", st_address, "CreateOrganizationAnalyzers")}
 }
