@@ -1009,7 +1009,7 @@
         },
         "sandbox": {
           "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
-          "ou": "PolicyStaging"
+          "ou": "Sandbox"
         }
       },
       "policies": {
