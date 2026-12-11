@@ -75,7 +75,7 @@ locals {
       }]
     }
     protect-governance-roles = {
-      description = "メンバーの break-glass の role と立ち上げの読み取りの role の変更を拒む。"
+      description = "メンバーの break-glass の role、立ち上げの読み取りの role、IAM Identity Center の role と SAML provider の変更を拒む。"
       statements = [{
         Sid      = "DenyBreakGlassRoleChange"
         Effect   = "Deny"
@@ -96,13 +96,8 @@ locals {
         Action    = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
         Resource  = local.bootstrap_read_role_arn_pattern
         Condition = { ArnNotLike = { "aws:PrincipalArn" = local.stacksets_exec_role_arn_pattern } }
-      }]
-    }
-    # 広げる変更で、文を protect-governance-roles へ移してこの policy を消す（organization-baseline/ADR-0101 決定5）。
-    protect-identity-center-roles = {
-      description = "メンバーの IAM Identity Center の role と SAML provider への書き込みを拒む。"
-      # Identity Center がメンバーでこれらを置くのは、SCP を受けない service-linked role である。
-      statements = [{
+        }, {
+        # Identity Center がメンバーで role と SAML provider を置くのは、SCP を受けない service-linked role である。
         Sid      = "DenyIdentityCenterRoleChange"
         Effect   = "Deny"
         Action   = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
@@ -776,7 +771,6 @@ locals {
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
       "deny-detection-stop",
-      "protect-identity-center-roles",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
