@@ -40,23 +40,24 @@ const (
 // finding の書き出し先の module が、それを共有する。
 const sectoolRegionsFile = "regions.tf"
 
-// parseWithRegions は、-usecase の file と sectoolRegionsFile を読み、1つの body にまとめる。module の regions が引く
-// module.<name> を、file だけでなく sectoolRegionsFile からも見つけるため。どちらかを読めなければ errHCL。
-func parseWithRegions(o options, file string) (*hclsyntax.Body, error) {
-	body, err := parseFile(o.readFile, path.Join(o.usecase, file))
+// parseWithRegions は、-usecase の file の body（own）と、それに sectoolRegionsFile の block を足した body（merged）を
+// 返す。検査する module は own から選び、その regions が引く module.<name> は merged から引く。どちらかを読めなければ
+// errHCL。
+func parseWithRegions(o options, file string) (own, merged *hclsyntax.Body, err error) {
+	own, err = parseFile(o.readFile, path.Join(o.usecase, file))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	regions, err := parseFile(o.readFile, path.Join(o.usecase, sectoolRegionsFile))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	merged := *body
-	merged.Blocks = append(slices.Clone(body.Blocks), regions.Blocks...)
+	m := *own
+	m.Blocks = append(slices.Clone(own.Blocks), regions.Blocks...)
 
-	return &merged, nil
+	return own, &m, nil
 }
 
 // queueNotFoundCodes は、queue が無いときの SQS の error code。protocol（query と JSON）で名前が違う。

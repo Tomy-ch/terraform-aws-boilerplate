@@ -148,6 +148,19 @@ func Test_readExportRegions(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
+	t.Run("module finding_export が export.tf に無く regions.tf に在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, exportFile)] = "locals {}\n"
+		files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF + "\n" + exportTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
 	t.Run("regions.tf が無ければ errHCL", func(t *testing.T) {
 		t.Parallel()
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,21 +64,26 @@ func Test_parseWithRegions(t *testing.T) {
 		path.Join(testUsecase, sectoolRegionsFile): sectoolRegionsTF,
 	}
 
-	t.Run("file と regions.tf の block を1つの body にまとめる", func(t *testing.T) {
+	t.Run("file の body と、regions.tf の block を足した body を返す", func(t *testing.T) {
 		t.Parallel()
 
 		o := sectoolOptions()
 		o.readFile = readFiles(files)
 
-		body, err := parseWithRegions(o, "a.tf")
+		own, merged, err := parseWithRegions(o, "a.tf")
 		require.NoError(t, err)
 
-		var labels []string
-		for _, b := range body.Blocks {
-			labels = append(labels, b.Type+"."+strings.Join(b.Labels, "."))
+		labels := func(blocks []*hclsyntax.Block) []string {
+			var out []string
+			for _, b := range blocks {
+				out = append(out, b.Type+"."+strings.Join(b.Labels, "."))
+			}
+
+			return out
 		}
 
-		assert.Equal(t, []string{"module.a", "module.default_regions"}, labels)
+		assert.Equal(t, []string{"module.a"}, labels(own.Blocks))
+		assert.Equal(t, []string{"module.a", "module.default_regions"}, labels(merged.Blocks))
 	})
 
 	for name, missing := range map[string]string{
@@ -97,7 +103,7 @@ func Test_parseWithRegions(t *testing.T) {
 			o := sectoolOptions()
 			o.readFile = readFiles(fs)
 
-			_, err := parseWithRegions(o, "a.tf")
+			_, _, err := parseWithRegions(o, "a.tf")
 			require.ErrorIs(t, err, errHCL)
 		})
 	}

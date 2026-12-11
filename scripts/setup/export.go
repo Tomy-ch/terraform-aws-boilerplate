@@ -28,7 +28,7 @@ const (
 // 書き出し先の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ集合と
 // 違う宣言を、読めたものとして進めない）。
 func readExportRegions(o options) ([]string, error) {
-	body, err := parseWithRegions(o, exportFile)
+	body, merged, err := parseWithRegions(o, exportFile)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func readExportRegions(o options) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, exportResource+" の for_each が var."+exportRegionsVariable+" でないか、region が each.key ではありません")
 	}
 
-	regions, err := moduleRegions(o, body, module, exportRegionsVariable)
+	regions, err := moduleRegions(o, merged, module, exportRegionsVariable)
 	if err != nil {
 		return nil, err
 	}

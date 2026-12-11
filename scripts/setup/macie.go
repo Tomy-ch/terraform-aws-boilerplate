@@ -37,7 +37,7 @@ const (
 // 読む。組織の設定の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ
 // 集合と違う宣言を、読めたものとして進めない）。
 func readMacieRegions(o options) ([]string, error) {
-	body, err := parseWithRegions(o, macieFile)
+	body, merged, err := parseWithRegions(o, macieFile)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func readMacieRegions(o options) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, macieResource+" の for_each が var."+macieRegionsVariable+" でないか、region が each.key ではありません")
 	}
 
-	regions, err := moduleRegions(o, body, module, macieRegionsVariable)
+	regions, err := moduleRegions(o, merged, module, macieRegionsVariable)
 	if err != nil {
 		return nil, err
 	}

@@ -156,6 +156,19 @@ func Test_readMacieRegions(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
+	t.Run("module macie が macie.tf に無く regions.tf に在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := macieFiles()
+		files[path.Join(testUsecase, macieFile)] = "locals {}\n"
+		files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF + "\n" + macieTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readMacieRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
 	t.Run("regions.tf が無ければ errHCL", func(t *testing.T) {
 		t.Parallel()
 
