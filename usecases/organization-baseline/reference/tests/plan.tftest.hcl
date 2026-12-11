@@ -47,7 +47,7 @@ override_data {
 
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssm_parameter.principals
-  values = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\"}}" }
+  values = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\",\"auditors\":\"00000000-0000-0000-0000-000000000003\"}}" }
 }
 
 run "reference" {
@@ -64,7 +64,7 @@ run "reference" {
   }
 
   assert {
-    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 8
-    error_message = "reference の割当は、管理アカウントへ permission set 5つ、メンバー2つへ organization_admin の外の4つずつです。"
+    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 9
+    error_message = "reference の割当は、管理アカウントへ permission set 5つ、メンバー2つへ organization_admin の外の4つずつと、security への audit_reader の1つです。"
   }
 }
