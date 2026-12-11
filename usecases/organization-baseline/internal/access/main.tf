@@ -207,5 +207,11 @@ resource "aws_ssoadmin_account_assignment" "member" {
       condition     = contains(keys(var.member_account_ids), each.value.account)
       error_message = "member_assignments の account は、メンバーアカウントの対応表の env にしてください。"
     }
+
+    # 引き受ける role は security のアカウントにだけ在る（organization-baseline/ADR-0204 決定12）。
+    precondition {
+      condition     = each.value.permission_set != "audit_reader" || each.value.account == "security"
+      error_message = "audit_reader は security のアカウントへだけ割り当ててください。"
+    }
   }
 }

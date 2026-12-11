@@ -142,6 +142,41 @@ run "rejects_audit_reader_without_security_account" {
   expect_failures = [aws_ssoadmin_permission_set_inline_policy.audit_reader]
 }
 
+run "rejects_audit_reader_with_11_digit_security_account" {
+  command = plan
+
+  variables {
+    member_account_ids = { security = substr("222222222222", 0, 11) }
+    member_assignments = []
+  }
+
+  expect_failures = [aws_ssoadmin_permission_set_inline_policy.audit_reader]
+}
+
+run "rejects_audit_reader_assigned_outside_security" {
+  command = plan
+
+  variables {
+    member_account_ids = { security = "222222222222", "log-archive" = "111111111111" }
+    member_assignments = [{ account = "log-archive", permission_set = "audit_reader", group = "operators" }]
+  }
+
+  expect_failures = [aws_ssoadmin_account_assignment.member["log-archive/audit_reader/operators"]]
+}
+
+run "accepts_audit_reader_assigned_to_security" {
+  command = plan
+
+  variables {
+    member_assignments = [{ account = "security", permission_set = "audit_reader", group = "operators" }]
+  }
+
+  assert {
+    condition     = aws_ssoadmin_account_assignment.member["security/audit_reader/operators"].target_id == "222222222222"
+    error_message = "security への audit_reader の割当が、security のアカウントへ向いていません。"
+  }
+}
+
 run "organization_admin_denies" {
   command = apply
 
