@@ -1,6 +1,7 @@
 package plan.kms_key_policy_test
 
 import data.plan.fixture
+import data.plan.image_registry_fixture as real
 import data.plan.kms_key_policy as p
 import data.plan.lib
 
@@ -1222,22 +1223,21 @@ test_violation_workload_root_create_plan_document_unknown if {
 	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
 }
 
-# 宣言した ops-notification だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
 # 宣言の鍵の名前や組の address が CI の plan のファイルとずれると、ここが落ちる。
-ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd"]}
+ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd", "sandbox"]}
 
 declared_key_policies(r) := [x.policy | some x in data.policy_plan.workload_roots[r].resource_policies; endswith(x.policy, ".aws_kms_key_policy.this")]
 
 test_pass_every_ops_notification_root_create_plan if {
 	every r in ops_notification_roots {
-		count(declared_key_policies(r)) == 2
+		count(declared_key_policies(r)) == 3
 		count(p.deny) == 0 with input as [file(sprintf("%s.json", [r]), [created_key_policy(a, [own_root]) | some a in declared_key_policies(r)])]
 	}
 }
 
 test_violation_every_ops_notification_root_key_policy_absent if {
 	every r in ops_notification_roots {
-		count(declared_key_policies(r)) == 2
+		count(declared_key_policies(r)) == 3
 		every a in declared_key_policies(r) {
 			rcs := [created_key_policy(x, [own_root]) | some x in declared_key_policies(r); x != a]
 			found := p.deny with input as [file(sprintf("%s.json", [r]), rcs)]
@@ -1868,6 +1868,14 @@ test_violation_dlq_reader_with_invalid_declared_name if {
 test_pass_dlq_reader_differs_from_output_reader if {
 	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
 	count(dlq_messages_declaring(dlq_declared, [root, sqs_sender, r], object.union(dlq_declaration, {"dlq_reader_permission_set": "tabp-read-only"}))) == 0
+}
+
+test_pass_image_registry_key_policy_in_workload_root if {
+	every shape in real.shapes {
+		registry := [rc | some rc in real.resource_changes(shape); rc.type in {"aws_kms_key", "aws_kms_key_policy"}]
+		others := [created_key_policy(a, [own_root]) | some a in declared_key_policies("dev-workload"); not startswith(a, "module.image_registry.")]
+		count(p.deny) == 0 with input as real.plan_of(array.concat(others, registry))
+	}
 }
 
 # 別のアカウントの role の S3 を経た読み取り（repository-wide/ADR-0301 決定12 の但し書き）。鍵のアカウントは root の文から取る。

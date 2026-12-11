@@ -7,6 +7,10 @@ data "aws_partition" "current" {}
 locals {
   env                           = "sandbox"
   ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-ops-notification"
+  image_registry_boundary_arn   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-image-registry"
+  # apply の role と OIDC provider の ARN は、送り側の公開の名前の規則と一致させる（ADR-0102 決定16）。
+  registry_manager_role_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/tabp-${local.env}-ci-apply"
+  github_oidc_provider_arn  = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }
 
 module "ops_notification" {
@@ -44,4 +48,26 @@ module "account_baseline" {
   config_delivery               = null
   config_history_retention_days = null
   security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
+}
+
+module "image_registry" {
+  source = "../../usecases/image-registry"
+
+  project                   = "tabp"
+  env                       = local.env
+  github_oidc_provider_arn  = local.github_oidc_provider_arn
+  registry_manager_role_arn = local.registry_manager_role_arn
+  permissions_boundary_arn  = local.image_registry_boundary_arn
+  repositories = {
+    app = {
+      retained_images = 30
+      publisher = {
+        owner         = "Tomy-ch"
+        owner_id      = "182787471"
+        repository    = "go-boilerplate"
+        repository_id = "1012007660"
+        environment   = "${local.env}-publish"
+      }
+    }
+  }
 }

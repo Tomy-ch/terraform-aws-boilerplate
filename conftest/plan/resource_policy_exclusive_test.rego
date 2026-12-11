@@ -486,12 +486,11 @@ workload_messages(rcs) := found if {
 	found := gate.deny with input as [wfile("log-archive-workload.json", rcs)]
 }
 
-# 宣言した ops-notification だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
 test_pass_every_ops_notification_root_create_plan if {
-	every e in ["dev", "stg", "prd"] {
+	every e in ["dev", "stg", "prd", "sandbox"] {
 		r := sprintf("%s-workload", [e])
 		pairs := data.policy_plan.workload_roots[r].resource_policies
-		count(pairs) == 2
+		count(pairs) == 3
 		rcs := [x | some pr in pairs; some x in [wcreated("aws_kms_key", pr.target, {}, ["id", "key_id", "arn"]), wcreated("aws_kms_key_policy", pr.policy, {}, ["id", "key_id"])]]
 		count(gate.deny) == 0 with input as [wfile(sprintf("%s.json", [r]), rcs)]
 		every pr in pairs {

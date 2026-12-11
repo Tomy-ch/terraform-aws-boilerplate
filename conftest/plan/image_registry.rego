@@ -10,7 +10,7 @@ cfg := data.policy_plan.image_registry
 
 write_actions := {"ecr:completelayerupload", "ecr:initiatelayerupload", "ecr:putimage", "ecr:uploadlayerpart"}
 
-declared_keys := ["repository", "lifecycle_policy", "repository_policy"]
+declared_keys := ["repository", "lifecycle_policy", "repository_policy", "key_policy"]
 
 declared := [a | some k in declared_keys; a := cfg[k]]
 
@@ -54,6 +54,16 @@ deny contains msg if {
 	some address in declared
 	count({c | some c in lib.changes; lib.strip_index(c.rc.address) == address}) == 0
 	msg := sprintf("[PLAN-ECR-00] %s が入力にありません。address が変わったなら data.policy_plan.image_registry を直してください", [address])
+}
+
+deny contains msg if {
+	not is_string(object.get(object.get(object.get(data.policy_plan, "image_registry", {}), "publisher", {}), "role", null))
+	msg := "[PLAN-ECR-00] 宣言 data.policy_plan.image_registry.publisher.role が無いか、文字列ではありません"
+}
+
+deny contains msg if {
+	count({c | some c in lib.changes; lib.strip_index(c.rc.address) == cfg.publisher.role}) == 0
+	msg := sprintf("[PLAN-ECR-00] %s が入力にありません。address が変わったなら data.policy_plan.image_registry を直してください", [cfg.publisher.role])
 }
 
 deny contains msg if {
@@ -181,4 +191,165 @@ denies_image_deletion(p) if {
 	"ecr:batchdeleteimage" in lib.lower_all(s.Action)
 	not s.NotAction
 	not s.Condition
+}
+
+# 照らす元のアカウントと partition は、同じ usecase の instance の鍵の AccountKeyAdministration から取り、env が渡した主体の
+# ARN からは取らない（ADR-0102 決定16）。
+deny contains msg if {
+	some i in registry_instances
+	not source(i.path, i.instance)
+	msg := sprintf("[PLAN-ECR-12] %s: %s の主体の ARN と照らすアカウントと partition を、鍵の Key Policy（%s）の AccountKeyAdministration の文から読めません。文がちょうど1つで、Principal の AWS が arn:<partition>:iam::<account>:root の1つであることを求めます", [i.path, i.instance, cfg.key_policy])
+}
+
+deny contains msg if {
+	some c in principal_changes(cfg.key_policy)
+	not names_only_manager(c)
+	msg := sprintf("[PLAN-ECR-13] %s: %s の RolesViaEcrGrant と RolesViaEcr の文がちょうど1つずつ在り、kms:ViaService が ECR の文のどれもが Principal の AWS に arn:<partition>:iam::<account>:role/<name_prefix>-ci-apply だけを名指す形になっていません（<partition> と <account> は AccountKeyAdministration の値、<name_prefix> は同じ instance の repository の名前の / の前で、<env>-workload の root ではその env で終わる）", [c.path, c.rc.address])
+}
+
+deny contains msg if {
+	some c in principal_changes(cfg.publisher.role)
+	not trusts_own_provider(c)
+	msg := sprintf("[PLAN-ECR-14] %s: %s の信頼条件の文が、Principal の Federated に arn:<partition>:iam::<account>:oidc-provider/token.actions.githubusercontent.com だけを名指していません（<partition> と <account> は鍵の AccountKeyAdministration の値）", [c.path, c.rc.address])
+}
+
+# repository policy と push の inline policy は、作成の plan でも読めるよう computed な ARN に依存させない（internal/repository）。
+deny contains msg if {
+	some address in [cfg.repository_policy, cfg.publisher.policy]
+	some c in lib.changes
+	lib.strip_index(c.rc.address) == address
+	not c.rc.change.actions in [["forget"], ["delete"]]
+	not readable(c)
+	msg := sprintf("[PLAN-ECR-15] %s: %s の policy が plan で決まらないか、JSON の文書として読めません", [c.path, c.rc.address])
+}
+
+registry_instances contains {"path": c.path, "instance": usecase_instance(c.rc.address)} if {
+	some c in lib.changes
+	c.rc.change.actions != ["forget"]
+	lib.strip_index(c.rc.address) in ({a | some a in declared} | {cfg.publisher.role})
+}
+
+key_policy_addresses(path, instance) := {c.rc.address |
+	some c in principal_changes(cfg.key_policy)
+	c.path == path
+	usecase_instance(c.rc.address) == instance
+}
+
+sources(path, instance) := {[m[1], m[2]] |
+	count(key_policy_addresses(path, instance)) == 1
+	some r in lib.readable
+	r.document.path == path
+	r.document.address in key_policy_addresses(path, instance)
+	admins := [x | some x in lib.statements(r.body); is_object(x); object.get(x, "Sid", null) == "AccountKeyAdministration"]
+	count(admins) == 1
+	is_object(admins[0].Principal)
+	object.keys(admins[0].Principal) == {"AWS"}
+	aws := lib.as_array(admins[0].Principal.AWS)
+	count(aws) == 1
+	is_string(aws[0])
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):root$`, aws[0], 1)[0]
+}
+
+source(path, instance) := {"partition": s[0], "account": s[1]} if {
+	ss := sources(path, instance)
+	count(ss) == 1
+	some s in ss
+}
+
+principal_changes(address) := {c |
+	some c in lib.changes
+	lib.strip_index(c.rc.address) == address
+	c.rc.change.actions != ["forget"]
+}
+
+# 鍵は usecase の instance に1つで、repository はその下の module の instance ごとに在る。
+usecase_instance(address) := regex.replace(address, `\.module\.[a-z0-9_]+(\[[^\]]*\])?\.[a-z0-9_]+\.[a-z0-9_]+$`, "")
+
+name_prefix(c) := prefix if {
+	prefixes := {split(r.name, "/")[0] |
+		some r in declared_repositories
+		r.path == c.path
+		usecase_instance(r.address) == usecase_instance(c.rc.address)
+	}
+	count(prefixes) == 1
+	some prefix in prefixes
+	prefix != ""
+}
+
+# CI が渡す plan のファイルの名前 <env>-workload.json に依る。名前を変えるときは workload_env も合わせる。
+workload_env(path) := m[1] if {
+	m := regex.find_all_string_submatch_n(`^(dev|stg|prd|sandbox)-workload$`, lib.root_name(path), 1)[0]
+}
+
+env_consistent(path, _) if not workload_env(path)
+
+env_consistent(path, prefix) if endswith(prefix, sprintf("-%s", [workload_env(path)]))
+
+readable(c) if {
+	some r in lib.readable
+	r.document.path == c.path
+	r.document.address == c.rc.address
+}
+
+document_of(c) := r.body if {
+	some r in lib.readable
+	r.document.path == c.path
+	r.document.address == c.rc.address
+}
+
+# kms:ViaService に * か ? があれば、pattern を展開せず ECR 経由として扱う。
+via_ecr(x) if {
+	is_object(x)
+	some kv in object.get(x, "Condition", {})
+	is_object(kv)
+	some k, v in kv
+	lower(k) == "kms:viaservice"
+	some service in lib.as_array(v)
+	is_string(service)
+	ecr_service(service)
+}
+
+ecr_service(service) if startswith(service, "ecr.")
+
+ecr_service(service) if contains(service, "*")
+
+ecr_service(service) if contains(service, "?")
+
+only_principal(x, role) if {
+	is_object(x.Principal)
+	object.keys(x.Principal) == {"AWS"}
+	lib.as_array(x.Principal.AWS) == [role]
+}
+
+manager_or_other_service(x, _) if not via_ecr(x)
+
+manager_or_other_service(x, role) if only_principal(x, role)
+
+names_only_manager(c) if {
+	s := source(c.path, usecase_instance(c.rc.address))
+	prefix := name_prefix(c)
+	env_consistent(c.path, prefix)
+	role := sprintf("arn:%s:iam::%s:role/%s-ci-apply", [s.partition, s.account, prefix])
+	body := document_of(c)
+	every sid in ["RolesViaEcrGrant", "RolesViaEcr"] {
+		named := [x | some x in lib.statements(body); is_object(x); object.get(x, "Sid", null) == sid]
+		count(named) == 1
+		only_principal(named[0], role)
+	}
+	every x in lib.statements(body) {
+		manager_or_other_service(x, role)
+	}
+}
+
+trusts_own_provider(c) if {
+	s := source(c.path, usecase_instance(c.rc.address))
+	provider := sprintf("arn:%s:iam::%s:oidc-provider/token.actions.githubusercontent.com", [s.partition, s.account])
+	statements := lib.statements(document_of(c))
+	count(statements) > 0
+	every x in statements {
+		is_object(x)
+		is_object(x.Principal)
+		object.keys(x.Principal) == {"Federated"}
+		x.Principal.Federated == provider
+	}
 }

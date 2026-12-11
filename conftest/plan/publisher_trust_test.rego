@@ -1,6 +1,7 @@
 package plan.publisher_trust_test
 
 import data.plan.fixture
+import data.plan.image_registry_fixture as real
 import data.plan.publisher_trust as p
 
 provider_arn := "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
@@ -89,4 +90,18 @@ test_violation_string_like_alongside_string_equals if {
 test_violation_owner_id_disagrees if {
 	e := object.union(eq, {"token.actions.githubusercontent.com:repository_owner_id": "1000002"})
 	fixture.has("[PLAN-PUBTRUST-08]", p.deny) with input as trust([statement({"StringEquals": e})])
+}
+
+test_pass_real_plan_shapes if {
+	every shape in real.shapes {
+		count(p.deny) == 0 with input as real.plan(shape)
+	}
+}
+
+test_violation_real_plan_declared_role_absent if {
+	every shape in real.shapes {
+		every role in data.policy_plan.publisher_trust.roles {
+			fixture.has(sprintf("[PLAN-PUBTRUST-00] 信頼条件の対象 %s が入力にありません", [role]), p.deny) with input as real.without(shape, role)
+		}
+	}
 }

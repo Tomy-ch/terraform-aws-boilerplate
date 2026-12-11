@@ -78,7 +78,7 @@
 16. ユースケースの間で共有するのは、module のコードと resource の実体の2つであり、扱いを分ける。
 
     - module のコード: 一般 module として `modules/` に置き、各ユースケースが呼ぶ。共有のための別の置き場を設けない
-    - resource の実体: 持ち主のユースケースが1つだけ作り、他のユースケースへは ARN、ID、Endpoint、DNS 名などの識別子で渡す。受け側のユースケースは識別子を `variable` で受け、自分が呼ぶ module へ渡す。env が送り側の output をそこへ渡す。root をまたぐ受け渡しは remote state または SSM Parameter で行う。remote state は送り側の state 全体の読み取りを要するので、どちらを使うかと、受け側に許す権限は ADR-0301 に従う。ただし、送り側の公開契約が名前の規則を固定し、受け側がその識別子で得る権限が IAM の条件で同じ値に限られている識別子は、env が名前の規則とアカウント・partition から組んで渡してよい。受け渡しの経路を持たない代わりに、env の Unit Test が送り側の module を同じテストで走らせ、組んだ値と送り側の output が一致することを確かめる。一致しなければ、IAM の条件が受け側の apply を拒む
+    - resource の実体: 持ち主のユースケースが1つだけ作り、他のユースケースへは ARN、ID、Endpoint、DNS 名などの識別子で渡す。受け側のユースケースは識別子を `variable` で受け、自分が呼ぶ module へ渡す。env が送り側の output をそこへ渡す。root をまたぐ受け渡しは remote state または SSM Parameter で行う。remote state は送り側の state 全体の読み取りを要するので、どちらを使うかと、受け側に許す権限は ADR-0301 に従う。ただし、送り側の公開契約が名前の規則を固定し、受け側がその識別子で得る権限が IAM の条件で同じ値に限られている識別子は、env が名前の規則とアカウント・partition から組んで渡してよい。受け渡しの経路を持たない代わりに、env の Unit Test が送り側の module を同じテストで走らせ、組んだ値と送り側の output が一致することを確かめる。一致しなければ、IAM の条件が受け側の apply を拒む。送り側の公開契約が名前の規則（AWS が名前を決める構成物では、その名前を決める入力。OIDC provider の issuer の URL など）を固定し、受け側がその識別子を resource-based policy か信頼条件の主体としてだけ使う識別子も、env が名前の規則とアカウント・partition から組んで渡してよい。この識別子は IAM の条件では同じ値に限られないので、受け側の root の実 plan に掛かる Policy Test が、その主体の ARN の全体を、plan が独立に読むアカウントと partition と固定の名前から組んだ値と照らし、違うか読めなければ apply の前に落とす。env の Unit Test での送り側の output との照合は、同じく要る
 
       ただし、AWS が名前を決めるアカウントに1つの構成物（ADR-0602 決定1 のアカウントの前提の構成物）は、受け側がその名前で data source から読んでよい。受け渡しの経路も、env が組む値も持たない。存在と実体は受け側の plan が確かめ、無ければ plan で失敗する（ADR-0604 決定3）
     - 他のユースケースの内部 resource の address へ依存しない
