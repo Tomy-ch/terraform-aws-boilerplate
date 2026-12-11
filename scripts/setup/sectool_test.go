@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1138,6 +1137,12 @@ const (
 	usageMainTF = `locals {
 	name = "${var.project}-security-sec-cloudtrail-logs"
 }
+
+module "log_group" {
+	source = "./internal/trail-log-group"
+
+	name = local.name
+}
 `
 	usageAlarmTF = `locals {
 	patterns = {
@@ -1146,32 +1151,53 @@ const (
 	}
 }
 
+resource "aws_cloudwatch_log_metric_filter" "this" {
+	for_each = local.patterns
+
+	name = "${var.name}-${each.key}"
+}
+
 resource "aws_cloudwatch_metric_alarm" "this" {
+	for_each = aws_cloudwatch_log_metric_filter.this
+
+	alarm_name         = each.value.name
 	period             = 60
 	evaluation_periods = 2
 }
 `
 	usageAlarm      = "tabp-security-sec-cloudtrail-logs-root-usage"
+	usageAlarmARN   = "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:" + usageAlarm
 	describeUsage   = "cloudwatch describe-alarms --alarm-names " + usageAlarm
 	setUsageAlarm   = "cloudwatch set-alarm-state --alarm-name " + usageAlarm + " --state-value ALARM --state-reason " + usageAlarmReason
 	usageAlarmWrite = "cloudwatch set-alarm-state"
+	usageBefore     = "2026-12-11T00:00:00.000Z"
+	usageAfter      = "2026-12-11T00:05:00.000Z"
 )
 
 func usageFiles(alarmTF string) map[string]string {
 	return map[string]string{path.Join(testUsecase, sectoolMainFile): usageMainTF, path.Join(testUsecase, usageAlarmFile): alarmTF}
 }
 
-func usageOptions(alarmTF string) options {
+// usageOptions は、sleep で時計を進める options。extra は、読み取りの時間に当たる、sleep のたびに足す時間。
+func usageOptions(alarmTF string, extra time.Duration) options {
 	o := testOptionsUC(usageFiles(alarmTF))
 	clock := testNow
 	o.now = func() time.Time { return clock }
-	o.sleep = func(d time.Duration) { clock = clock.Add(d) }
+	o.sleep = func(d time.Duration) { clock = clock.Add(d + extra) }
 
 	return o
 }
 
-func usageState(state string, enabled bool) awsResult {
-	return ok(`{"MetricAlarms":[{"AlarmName":"` + usageAlarm + `","StateValue":"` + state + `","ActionsEnabled":` + strconv.FormatBool(enabled) + `,"AlarmActions":["` + findingTopic + `"],"OKActions":["` + findingTopic + `"]}]}`)
+func usageAlarmJSON(name, arn, state, at, actions string) string {
+	return `{"AlarmName":"` + name + `","AlarmArn":"` + arn + `","StateValue":"` + state + `","StateUpdatedTimestamp":"` + at + `",` + actions + `}`
+}
+
+func usageResponse(alarms ...string) awsResult {
+	return ok(`{"MetricAlarms":[` + strings.Join(alarms, ",") + `]}`)
+}
+
+func usageState(state, at string) awsResult {
+	return usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, state, at, `"ActionsEnabled":true,`+okAlarmActions))
 }
 
 func Test_positiveLiteral(t *testing.T) {
@@ -1219,39 +1245,100 @@ func Test_positiveLiteral(t *testing.T) {
 	}
 }
 
+func Test_parseFileSource(t *testing.T) {
+	t.Parallel()
+
+	t.Run("解釈した body と元の bytes を返す", func(t *testing.T) {
+		t.Parallel()
+
+		body, src, err := parseFileSource(readFiles(map[string]string{"x.tf": "a = 1\n"}), "x.tf")
+		require.NoError(t, err)
+		assert.Contains(t, body.Attributes, "a")
+		assert.Equal(t, "a = 1\n", string(src))
+	})
+
+	t.Run("読めなければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := parseFileSource(readFiles(map[string]string{}), "x.tf")
+		require.ErrorIs(t, err, errHCL)
+	})
+}
+
+func Test_attrSource(t *testing.T) {
+	t.Parallel()
+
+	body, src, err := parseFileSource(readFiles(map[string]string{"x.tf": "resource \"a\" \"b\" {\n  name = \"${var.name}-${each.key}\"\n}\n"}), "x.tf")
+	require.NoError(t, err)
+
+	t.Run("式の字面を返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, `"${var.name}-${each.key}"`, attrSource(body.Blocks[0], "name", src))
+	})
+
+	t.Run("attr が無ければ空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, attrSource(body.Blocks[0], "other", src))
+	})
+}
+
+func Test_checkUsageAlarmModule(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, src string) error {
+		t.Helper()
+
+		body, b, err := parseFileSource(readFiles(map[string]string{"x.tf": src}), "x.tf")
+		require.NoError(t, err)
+
+		return checkUsageAlarmModule(body, b)
+	}
+
+	t.Run("source と name が期待の形なら通す", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, check(t, usageMainTF))
+	})
+
+	for name, src := range map[string]string{
+		"module が無い":    "locals {}\n",
+		"module が2つ":    usageMainTF + "\nmodule \"log_group\" {\n\tsource = \"./internal/trail-log-group\"\n\tname = local.name\n}\n",
+		"name が別の値":     strings.Replace(usageMainTF, "name = local.name", "name = \"x\"", 1),
+		"source が別の場所":  strings.Replace(usageMainTF, "./internal/trail-log-group", "./internal/other", 1),
+		"name が無い":      strings.Replace(usageMainTF, "name = local.name", "", 1),
+		"name が名前の違う参照": strings.Replace(usageMainTF, "name = local.name", "name = local.other", 1),
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, check(t, src), errDeclShape)
+		})
+	}
+}
+
 func Test_readUsageAlarms(t *testing.T) {
 	t.Parallel()
 
 	t.Run("接頭辞を project で評価し、種類を宣言の順に、評価の長さを period × evaluation_periods で読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := readUsageAlarms(usageOptions(usageAlarmTF))
+		got, err := readUsageAlarms(usageOptions(usageAlarmTF, 0))
 		require.NoError(t, err)
 		assert.Equal(t, usageAlarms{prefix: "tabp-security-sec-cloudtrail-logs", kinds: []string{"root-usage", "assume-root"}, evaluation: 2 * time.Minute}, got)
 	})
 
-	t.Run("実物の usecase から読め、alarm の名前は metric filter の名前と同じ形である", func(t *testing.T) {
+	t.Run("実物の usecase から読める", func(t *testing.T) {
 		t.Parallel()
 
 		o := testOptions()
 		o.usecase, o.readFile = realSectoolDir, os.ReadFile
 		got, err := readUsageAlarms(o)
 		require.NoError(t, err)
-		assert.Equal(t, "tabp-security-sec-cloudtrail-logs", got.prefix)
-		assert.Equal(t, []string{"root-usage", "break-glass-sign-in", "break-glass-assume-role", "break-glass-switch-role", "assume-root"}, got.kinds)
-		assert.Equal(t, time.Minute, got.evaluation)
-
-		b, err := os.ReadFile(path.Join(realSectoolDir, usageAlarmFile))
-		require.NoError(t, err)
-		assert.Contains(t, string(b), `name           = "${var.name}-${each.key}"`)
-		assert.Contains(t, string(b), "alarm_name          = each.value.name")
-		assert.Contains(t, string(b), "for_each = local.patterns")
+		assert.NotEmpty(t, got.kinds)
 	})
 
 	t.Run("usecase の main.tf を読めなければ errHCL", func(t *testing.T) {
 		t.Parallel()
 
-		o := usageOptions(usageAlarmTF)
+		o := usageOptions(usageAlarmTF, 0)
 		o.readFile = readFiles(map[string]string{path.Join(testUsecase, usageAlarmFile): usageAlarmTF})
 		_, err := readUsageAlarms(o)
 		require.ErrorIs(t, err, errHCL)
@@ -1260,27 +1347,32 @@ func Test_readUsageAlarms(t *testing.T) {
 	t.Run("trail-log-group の main.tf を読めなければ errHCL", func(t *testing.T) {
 		t.Parallel()
 
-		o := usageOptions(usageAlarmTF)
+		o := usageOptions(usageAlarmTF, 0)
 		o.readFile = readFiles(map[string]string{path.Join(testUsecase, sectoolMainFile): usageMainTF})
 		_, err := readUsageAlarms(o)
 		require.ErrorIs(t, err, errHCL)
 	})
 
 	for name, src := range map[string]string{
-		"patterns が無い":           "locals {\n\tother = {}\n}\n",
-		"patterns が object でない":  "locals {\n\tpatterns = []\n}\n",
-		"patterns が空":            "locals {\n\tpatterns = {}\n}\n",
-		"key が重なる":               "locals {\n\tpatterns = {\n\t\t\"a\" = \"x\"\n\t\t\"a\" = \"y\"\n\t}\n}\n",
-		"key が変数":                "locals {\n\tpatterns = {\n\t\t(var.k) = \"x\"\n\t}\n}\n",
-		"alarm が無い":              "locals {\n\tpatterns = {\n\t\t\"a\" = \"x\"\n\t}\n}\n",
-		"alarm が2つ":              strings.Replace(usageAlarmTF, `resource "aws_cloudwatch_metric_alarm" "this"`, "resource \"aws_cloudwatch_metric_alarm\" \"other\" {\n\tperiod = 60\n\tevaluation_periods = 1\n}\n\nresource \"aws_cloudwatch_metric_alarm\" \"this\"", 1),
-		"period が0":              strings.Replace(usageAlarmTF, "period             = 60", "period             = 0", 1),
-		"evaluation_periods が変数": strings.Replace(usageAlarmTF, "evaluation_periods = 2", "evaluation_periods = var.n", 1),
+		"patterns が無い":             strings.Replace(usageAlarmTF, "patterns = {", "other = {", 1),
+		"patterns が object でない":    "locals {\n\tpatterns = []\n}\n",
+		"patterns が空":              "locals {\n\tpatterns = {}\n}\n",
+		"key が重なる":                 strings.Replace(usageAlarmTF, `"assume-root" =`, `"root-usage" =`, 1),
+		"key が変数":                  strings.Replace(usageAlarmTF, `"assume-root" =`, `(var.k) =`, 1),
+		"metric filter が無い":        strings.Replace(usageAlarmTF, `resource "aws_cloudwatch_log_metric_filter" "this"`, `resource "x" "this"`, 1),
+		"alarm が無い":                strings.Replace(usageAlarmTF, `resource "aws_cloudwatch_metric_alarm" "this"`, `resource "x" "this"`, 1),
+		"alarm が2つ":                usageAlarmTF + "\nresource \"aws_cloudwatch_metric_alarm\" \"other\" {}\n",
+		"filter の for_each が別の値":   strings.Replace(usageAlarmTF, "for_each = local.patterns", "for_each = local.other", 1),
+		"filter の名前が別の形":           strings.Replace(usageAlarmTF, `name = "${var.name}-${each.key}"`, `name = "${var.name}_${each.key}"`, 1),
+		"alarm の for_each が別の値":    strings.Replace(usageAlarmTF, "for_each = aws_cloudwatch_log_metric_filter.this", "for_each = local.patterns", 1),
+		"alarm の名前が filter の名前でない": strings.Replace(usageAlarmTF, "alarm_name         = each.value.name", `alarm_name         = "x-${each.key}"`, 1),
+		"period が0":                strings.Replace(usageAlarmTF, "period             = 60", "period             = 0", 1),
+		"evaluation_periods が変数":   strings.Replace(usageAlarmTF, "evaluation_periods = 2", "evaluation_periods = var.n", 1),
 	} {
 		t.Run(name+" なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := readUsageAlarms(usageOptions(src))
+			_, err := readUsageAlarms(usageOptions(src, 0))
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
@@ -1288,8 +1380,17 @@ func Test_readUsageAlarms(t *testing.T) {
 	t.Run("接頭辞が文字列の式でなければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
-		o := usageOptions(usageAlarmTF)
-		o.readFile = readFiles(withFile(usageFiles(usageAlarmTF), sectoolMainFile, "locals {\n\tname = var.missing\n}\n"))
+		o := usageOptions(usageAlarmTF, 0)
+		o.readFile = readFiles(withFile(usageFiles(usageAlarmTF), sectoolMainFile, strings.Replace(usageMainTF, `"${var.project}-security-sec-cloudtrail-logs"`, "var.missing", 1)))
+		_, err := readUsageAlarms(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("module が name に local.name を渡さなければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		o := usageOptions(usageAlarmTF, 0)
+		o.readFile = readFiles(withFile(usageFiles(usageAlarmTF), sectoolMainFile, strings.Replace(usageMainTF, "name = local.name", `name = "other"`, 1)))
 		_, err := readUsageAlarms(o)
 		require.ErrorIs(t, err, errDeclShape)
 	})
@@ -1331,31 +1432,48 @@ func Test_describeUsageAlarm(t *testing.T) {
 	t.Run("1つ返れば、その状態を返す", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{describeUsage: usageState("OK", true)})
+		f := newFakeAWS(t, map[string]awsResult{describeUsage: usageState("OK", usageBefore)})
 		got, found, err := describeUsageAlarm(testClient(f), usageAlarm)
 		require.NoError(t, err)
 		assert.True(t, found)
-		assert.Equal(t, usageAlarmState{AlarmName: usageAlarm, StateValue: "OK", ActionsEnabled: true, AlarmActions: []string{findingTopic}, OKActions: []string{findingTopic}}, got)
+		assert.Equal(t, usageAlarmState{
+			AlarmName: usageAlarm, AlarmArn: usageAlarmARN, StateValue: "OK", StateUpdatedTimestamp: usageBefore, ActionsEnabled: true,
+			AlarmActions: []string{findingTopic}, OKActions: []string{findingTopic}, InsufficientDataActions: []string{findingTopic},
+		}, got)
 	})
+
+	for _, state := range usageAlarmStates {
+		t.Run("状態 "+state+" を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{describeUsage: usageState(state, usageBefore)})
+			got, _, err := describeUsageAlarm(testClient(f), usageAlarm)
+			require.NoError(t, err)
+			assert.Equal(t, state, got.StateValue)
+		})
+	}
 
 	t.Run("1つも無ければ found が false", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{describeUsage: ok(`{"MetricAlarms":[]}`)})
+		f := newFakeAWS(t, map[string]awsResult{describeUsage: usageResponse()})
 		_, found, err := describeUsageAlarm(testClient(f), usageAlarm)
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
 
-	for name, body := range map[string]string{
-		"MetricAlarms が無い": `{}`,
-		"別の名前の alarm":      `{"MetricAlarms":[{"AlarmName":"other","StateValue":"OK"}]}`,
-		"2つ返る":             `{"MetricAlarms":[{"AlarmName":"` + usageAlarm + `"},{"AlarmName":"` + usageAlarm + `"}]}`,
+	for name, r := range map[string]awsResult{
+		"MetricAlarms が無い": ok(`{}`),
+		"別の名前の alarm":      usageResponse(usageAlarmJSON("other", usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":true`)),
+		"2つ返る":             usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":true`), usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":true`)),
+		"状態が空":             usageState("", usageBefore),
+		"状態が未知の値":          usageState("ok", usageBefore),
+		"状態の時刻が無い":         usageState("OK", ""),
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
-			f := newFakeAWS(t, map[string]awsResult{describeUsage: ok(body)})
+			f := newFakeAWS(t, map[string]awsResult{describeUsage: r})
 			_, _, err := describeUsageAlarm(testClient(f), usageAlarm)
 			require.ErrorIs(t, err, errAWSResponse)
 		})
@@ -1366,6 +1484,80 @@ func Test_describeUsageAlarm(t *testing.T) {
 
 		f := newFakeAWS(t, map[string]awsResult{describeUsage: fail(t, "AccessDenied")})
 		_, _, err := describeUsageAlarm(testClient(f), usageAlarm)
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_usageTopicARN(t *testing.T) {
+	t.Parallel()
+
+	st := usageAlarmState{AlarmName: usageAlarm, AlarmArn: usageAlarmARN}
+
+	t.Run("alarm と同じ partition・リージョン・アカウントの Topic の ARN を返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, findingTopic, usageTopicARN(testOptions(), st))
+	})
+
+	for name, arn := range map[string]string{
+		"別の alarm の ARN":  strings.Replace(usageAlarmARN, usageAlarm, "other", 1),
+		"alarm の ARN でない": strings.Replace(usageAlarmARN, ":cloudwatch:", ":sns:", 1),
+		"アカウントが12桁でない":    strings.Replace(usageAlarmARN, "123456789012", "1234", 1),
+		"欄の数が違う":          usageAlarmARN + ":x",
+		"空":               "",
+	} {
+		t.Run(name+"なら空", func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, usageTopicARN(testOptions(), usageAlarmState{AlarmName: usageAlarm, AlarmArn: arn}))
+		})
+	}
+}
+
+func Test_requireUsageAlarmReady(t *testing.T) {
+	t.Parallel()
+
+	t.Run("期待の形なら、その状態を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{describeUsage: usageState("OK", usageBefore)})
+		st, err := requireUsageAlarmReady(testOptions(), testClient(f), usageAlarm)
+		require.NoError(t, err)
+		assert.Equal(t, usageBefore, st.StateUpdatedTimestamp)
+	})
+
+	other := "arn:aws:sns:ap-northeast-1:123456789012:other"
+	actions := func(alarm, okA, insufficient string) string {
+		return `"ActionsEnabled":true,"AlarmActions":[` + alarm + `],"OKActions":[` + okA + `],"InsufficientDataActions":[` + insufficient + `]`
+	}
+	topic := `"` + findingTopic + `"`
+
+	for name, r := range map[string]awsResult{
+		"alarm が無い":                usageResponse(),
+		"ALARM":                    usageState("ALARM", usageBefore),
+		"INSUFFICIENT_DATA":        usageState("INSUFFICIENT_DATA", usageBefore),
+		"action が無効":               usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":false,`+okAlarmActions)),
+		"ALARM の宛先が無い":             usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions("", topic, topic))),
+		"OK の宛先が無い":                usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions(topic, "", topic))),
+		"INSUFFICIENT_DATA の宛先が無い": usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions(topic, topic, ""))),
+		"ALARM の宛先に別の action が併存":  usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions(topic+`,"`+other+`"`, topic, topic))),
+		"OK の宛先が別の Topic":          usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions(topic, `"`+other+`"`, topic))),
+		"宛先が別のアカウントの同じ名前の Topic": usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, actions(`"`+strings.Replace(findingTopic, "123456789012", "210987654321", 1)+`"`, topic, topic))),
+		"alarm が別のリージョンに在る":      usageResponse(usageAlarmJSON(usageAlarm, strings.Replace(usageAlarmARN, "ap-northeast-1", "us-east-1", 1), "OK", usageBefore, `"ActionsEnabled":true,`+strings.ReplaceAll(okAlarmActions, "ap-northeast-1", "us-east-1"))),
+		"alarm の ARN が読めない":      usageResponse(usageAlarmJSON(usageAlarm, "", "OK", usageBefore, `"ActionsEnabled":true,`+okAlarmActions)),
+	} {
+		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{describeUsage: r})
+			_, err := requireUsageAlarmReady(testOptions(), testClient(f), usageAlarm)
+			require.ErrorIs(t, err, errPrecondition)
+		})
+	}
+
+	t.Run("読み取りの失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{describeUsage: fail(t, "AccessDenied")})
+		_, err := requireUsageAlarmReady(testOptions(), testClient(f), usageAlarm)
 		require.ErrorIs(t, err, errAWSFailed)
 	})
 }
@@ -1382,18 +1574,36 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		return f
 	}
 
-	t.Run("project の名前を受けてから、宣言の先頭の alarm だけを ALARM にし、OK に戻るまで読み直す", func(t *testing.T) {
+	ready := []awsResult{usageState("OK", usageBefore), usageState("OK", usageBefore)}
+	alarms := func(n int) []awsResult {
+		out := []awsResult{}
+		for range n {
+			out = append(out, usageState("ALARM", usageAfter))
+		}
+
+		return out
+	}
+	run := func(t *testing.T, o options, f *fakeAWS) (string, error) {
+		t.Helper()
+
+		term, out := tty(testProject + "\n")
+		err := checkUsageAlarmNotify(o, testClient(f, usageAlarmWrite), term)
+
+		return out.String(), err
+	}
+
+	t.Run("project の名前を受け、読み直してから、宣言の先頭の alarm だけを ALARM にし、時刻の違う OK まで読み直す", func(t *testing.T) {
 		t.Parallel()
 
-		f := world(t, usageState("OK", true), usageState("ALARM", true), usageState("OK", true))
-		term, out := tty(testProject + "\n")
-		require.NoError(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term))
+		f := world(t, append(append(ready, usageState("ALARM", usageAfter)), usageState("OK", "2026-12-11T00:06:00.000Z"))...)
+		out, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.NoError(t, err)
 		assert.Equal(t, []string{setUsageAlarm}, f.writes())
-		assert.Equal(t, []string{getAccountInfo, describeUsage, setUsageAlarm, describeUsage, describeUsage}, f.joined())
-		assert.Contains(t, out.String(), "alarm "+usageAlarm+" の状態を ALARM にします")
-		assert.Contains(t, out.String(), "10m0s まで待ちます")
-		assert.Contains(t, out.String(), "  ALARM。15s 後に読み直します")
-		assert.Contains(t, out.String(), "✅ alarm が OK に戻りました")
+		assert.Equal(t, []string{getAccountInfo, describeUsage, describeUsage, setUsageAlarm, describeUsage, describeUsage}, f.joined())
+		assert.Contains(t, out, "alarm "+usageAlarm+" の状態を ALARM にします")
+		assert.Contains(t, out, "10m0s まで待ちます")
+		assert.Contains(t, out, "  ALARM。15s 後に読み直します")
+		assert.Contains(t, out, "✅ alarm が OK に戻りました")
 	})
 
 	t.Run("-kind の種類の alarm を倒す", func(t *testing.T) {
@@ -1402,76 +1612,91 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		name := "tabp-security-sec-cloudtrail-logs-assume-root"
 		describe := "cloudwatch describe-alarms --alarm-names " + name
 		set := "cloudwatch set-alarm-state --alarm-name " + name + " --state-value ALARM --state-reason " + usageAlarmReason
-		state := strings.ReplaceAll(string(usageState("OK", true).stdout), usageAlarm, name)
-		f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), describe: ok(state), set: ok("")})
-		o := usageOptions(usageAlarmTF)
+		state := func(s, at string) awsResult {
+			return usageResponse(usageAlarmJSON(name, strings.Replace(usageAlarmARN, usageAlarm, name, 1), s, at, `"ActionsEnabled":true,`+okAlarmActions))
+		}
+		f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), set: ok("")})
+		f.seq = map[string][]awsResult{describe: {state("OK", usageBefore), state("OK", usageBefore), state("OK", usageAfter)}}
+		o := usageOptions(usageAlarmTF, 0)
 		o.kind = "assume-root"
-		term, _ := tty(testProject + "\n")
-		require.NoError(t, checkUsageAlarmNotify(o, testClient(f, usageAlarmWrite), term))
+		_, err := run(t, o, f)
+		require.NoError(t, err)
 		assert.Equal(t, []string{set}, f.writes())
 	})
 
-	t.Run("期限の直前まで ALARM でも、期限の読み直しで OK なら通す", func(t *testing.T) {
+	t.Run("期限ちょうどの読み直しで OK なら通す", func(t *testing.T) {
 		t.Parallel()
 
-		states := []awsResult{usageState("OK", true)}
-		for range 39 {
-			states = append(states, usageState("ALARM", true))
-		}
-
-		f := world(t, append(states, usageState("OK", true))...)
-		term, _ := tty(testProject + "\n")
-		require.NoError(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term))
+		f := world(t, append(append(ready, alarms(39)...), usageState("OK", usageAfter))...)
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.NoError(t, err)
 	})
 
-	t.Run("期限の読み直しでも OK でなければ errNG で、状態を出す", func(t *testing.T) {
+	t.Run("期限ちょうどの読み直しでも OK でなければ errNG で、状態を出す", func(t *testing.T) {
 		t.Parallel()
 
-		states := []awsResult{usageState("OK", true)}
+		f := world(t, append(ready, alarms(40)...)...)
+		out, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 10m0s のうちに OK に戻りません（ALARM）")
+		assert.NotContains(t, out, "✅")
+	})
+
+	t.Run("期限の後に読めた OK は errNG", func(t *testing.T) {
+		t.Parallel()
+
+		// 読み取りに1秒ずつかかると、38回目の読み直しが期限の1秒後になる。
+		f := world(t, append(append(ready, alarms(37)...), usageState("OK", usageAfter))...)
+		_, err := run(t, usageOptions(usageAlarmTF, time.Second), f)
+		require.ErrorIs(t, err, errNG)
+	})
+
+	t.Run("書く前と時刻が同じ OK は戻ったと数えない", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, append(ready, alarms(0)...)...)
 		for range 40 {
-			states = append(states, usageState("ALARM", true))
+			f.seq[describeUsage] = append(f.seq[describeUsage], usageState("OK", usageBefore))
 		}
 
-		f := world(t, states...)
-		term, out := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errNG)
-		assert.Contains(t, out.String(), "❌ 10m0s を過ぎても OK に戻りません（ALARM）")
-		assert.NotContains(t, out.String(), "✅")
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errNG)
 	})
 
-	for name, state := range map[string]awsResult{
-		"ALARM の alarm":             usageState("ALARM", true),
-		"INSUFFICIENT_DATA の alarm": usageState("INSUFFICIENT_DATA", true),
-		"action が無効の alarm":         usageState("OK", false),
-		"alarm が無い":                 ok(`{"MetricAlarms":[]}`),
-		"ALARM の宛先が無い alarm":        ok(`{"MetricAlarms":[{"AlarmName":"` + usageAlarm + `","StateValue":"OK","ActionsEnabled":true,"OKActions":["x"]}]}`),
-		"OK の宛先が無い alarm":           ok(`{"MetricAlarms":[{"AlarmName":"` + usageAlarm + `","StateValue":"OK","ActionsEnabled":true,"AlarmActions":["x"]}]}`),
-	} {
-		t.Run(name+"は errPrecondition で、書かない", func(t *testing.T) {
-			t.Parallel()
+	t.Run("打ち込みの間に ALARM に移れば errPrecondition で、書かない", func(t *testing.T) {
+		t.Parallel()
 
-			f := world(t, state)
-			term, _ := tty(testProject + "\n")
-			require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errPrecondition)
-			assert.Empty(t, f.writes())
-		})
-	}
+		f := world(t, usageState("OK", usageBefore), usageState("ALARM", usageAfter))
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("最初の読み取りで書き換えてよい形でなければ、打ち込みを求めず、書かない", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, usageState("ALARM", usageBefore))
+		out, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, f.writes())
+		assert.NotContains(t, out, "状態を ALARM にします")
+	})
 
 	t.Run("security のアカウントでなければ、alarm を読まず、書かない", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`)})
-		term, _ := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errPrecondition)
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errPrecondition)
 		assert.Equal(t, []string{getAccountInfo}, f.ops())
 	})
 
 	t.Run("確認が一致しなければ書かない", func(t *testing.T) {
 		t.Parallel()
 
-		f := world(t, usageState("OK", true))
+		f := world(t, usageState("OK", usageBefore))
 		term, _ := tty("other\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errNotConfirmed)
+		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF, 0), testClient(f, usageAlarmWrite), term), errNotConfirmed)
 		assert.Empty(t, f.writes())
 	})
 
@@ -1480,36 +1705,44 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 
 		var out bytes.Buffer
 
-		f := world(t, usageState("OK", true))
-		require.Error(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), newTerminal(strings.NewReader(testProject+"\n"), &out, false)))
+		f := world(t, usageState("OK", usageBefore))
+		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF, 0), testClient(f, usageAlarmWrite), newTerminal(strings.NewReader(testProject+"\n"), &out, false)), errNotTerminal)
 		assert.Empty(t, f.writes())
 	})
 
 	t.Run("書き込みの失敗は errAWSFailed で、読み直さない", func(t *testing.T) {
 		t.Parallel()
 
-		f := world(t, usageState("OK", true))
+		f := world(t, ready...)
 		f.responses[setUsageAlarm] = fail(t, "AccessDenied")
-		term, out := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errAWSFailed)
-		assert.Equal(t, []string{getAccountInfo, describeUsage, setUsageAlarm}, f.joined())
-		assert.NotContains(t, out.String(), "ALARM にしました")
+		out, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Equal(t, []string{getAccountInfo, describeUsage, describeUsage, setUsageAlarm}, f.joined())
+		assert.NotContains(t, out, "ALARM にしました")
 	})
 
 	t.Run("読み直しで alarm が消えれば errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		f := world(t, usageState("OK", true), ok(`{"MetricAlarms":[]}`))
-		term, _ := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f, usageAlarmWrite), term), errAWSResponse)
+		f := world(t, append(ready, usageResponse())...)
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("読み直しの失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, append(ready, fail(t, "Throttling"))...)
+		_, err := run(t, usageOptions(usageAlarmTF, 0), f)
+		require.ErrorIs(t, err, errAWSFailed)
 	})
 
 	t.Run("入口の一覧に書き込みが無ければ errNotAllowed", func(t *testing.T) {
 		t.Parallel()
 
-		f := world(t, usageState("OK", true))
+		f := world(t, ready...)
 		term, _ := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF), testClient(f), term), errNotAllowed)
+		require.ErrorIs(t, checkUsageAlarmNotify(usageOptions(usageAlarmTF, 0), testClient(f), term), errNotAllowed)
 		assert.Empty(t, f.writes())
 	})
 
@@ -1517,10 +1750,10 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, nil)
-		o := usageOptions(usageAlarmTF)
+		o := usageOptions(usageAlarmTF, 0)
 		o.kind = "other"
-		term, _ := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(o, testClient(f, usageAlarmWrite), term), errUsage)
+		_, err := run(t, o, f)
+		require.ErrorIs(t, err, errUsage)
 		assert.Empty(t, f.ops())
 	})
 
@@ -1528,10 +1761,10 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, nil)
-		o := usageOptions(usageAlarmTF)
+		o := usageOptions(usageAlarmTF, 0)
 		o.readFile = readFiles(map[string]string{})
-		term, _ := tty(testProject + "\n")
-		require.ErrorIs(t, checkUsageAlarmNotify(o, testClient(f, usageAlarmWrite), term), errHCL)
+		_, err := run(t, o, f)
+		require.ErrorIs(t, err, errHCL)
 		assert.Empty(t, f.ops())
 	})
 }

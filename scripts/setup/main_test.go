@@ -393,7 +393,7 @@ func Test_entries(t *testing.T) {
 		}, "tabp\n", createSample},
 		"sectool-alarm-notify": {[]string{"-usecase", testUsecase, "-kind", ""}, func(t *testing.T) *fakeAWS {
 			f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), setUsageAlarm: ok("")})
-			f.seq = map[string][]awsResult{describeUsage: {usageState("OK", true), usageState("OK", true)}}
+			f.seq = map[string][]awsResult{describeUsage: {usageState("OK", usageBefore), usageState("OK", usageBefore), usageState("OK", usageAfter)}}
 			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
 
 			return f
@@ -820,7 +820,7 @@ func Test_parseArgs(t *testing.T) {
 		"output-read-check に -ids":                  {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-deny-profiles", "x", "-ids"}, "-ids は"},
 		"ほかの入口に -deny-profiles":                     {[]string{"member-emails-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "-deny-profiles は"},
 		"audit-vault-check に -since":                {[]string{"audit-vault-check", "-project", "p", "-region", "r", "-usecase", "a", "-since", "2026-12-07T15:00:00Z"}, "-since は"},
-		"sectool-sample-findings に -kind":           {[]string{"sectool-sample-findings", "-project", "p", "-region", "r", "-usecase", "a", "-kind", "root-usage"}, "-kind は"},
+		"sectool-sample-findings に -kind":           {[]string{"sectool-sample-findings", "-project", "p", "-region", "r", "-usecase", "a", "-kind", ""}, "-kind"},
 		"ec2-defaults-check に -ids":                 {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ids"}, "-ids は"},
 		"ほかの入口に -org-profile":                       {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-report-id", "x", "-org-profile", "o"}, "-org-profile は"},
 	}

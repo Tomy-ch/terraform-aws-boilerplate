@@ -844,7 +844,11 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.orgProfile, "org-profile", "", "")
 	fs.StringVar(&o.denyProfiles, "deny-profiles", "", "")
 	fs.StringVar(&o.since, "since", "", "")
-	fs.StringVar(&o.kind, "kind", "", "")
+
+	// make は省いた KIND も -kind "" で渡すので、受ける入口にだけ定義し、ほかの入口では空でも使い方の誤りにする。
+	if e.kind {
+		fs.StringVar(&o.kind, "kind", "", "")
+	}
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -881,8 +885,6 @@ func parseArgs(args []string) (options, entry, error) {
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
 	case o.since != "" && !e.since:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-since は audit-writer-check にだけ渡します")
-	case o.kind != "" && !e.kind:
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-kind は sectool-alarm-notify にだけ渡します")
 	case o.showIDs && !e.ids:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report・ec2-impact の入口にだけ渡します")
 	}
