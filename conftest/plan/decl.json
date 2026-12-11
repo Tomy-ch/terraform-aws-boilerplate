@@ -55,6 +55,7 @@
       "ecr:PutRegistryScanningConfiguration",
       "elasticmapreduce:GetBlockPublicAccessConfiguration",
       "elasticmapreduce:PutBlockPublicAccessConfiguration",
+      "events:ListRules",
       "guardduty:CreatePublishingDestination",
       "guardduty:DisableOrganizationAdminAccount",
       "guardduty:EnableOrganizationAdminAccount",
@@ -111,6 +112,7 @@
       "scheduler:ListSchedules",
       "sns:ListSubscriptions",
       "sns:ListTopics",
+      "sqs:ListQueues",
       "ssm:DescribeParameters",
       "sso:ListInstances",
       "sso:PutPermissionsPolicy"
@@ -447,7 +449,8 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification-2\"]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification-2\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-security-tooling\"]"
         ]
       },
       "integration_role": {
@@ -497,6 +500,12 @@
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification\"]",
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-ops-notification-2\"]"
+          ]
+        },
+        "security-tooling": {
+          "prefix": "itst",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-security-tooling\"]"
           ]
         }
       },

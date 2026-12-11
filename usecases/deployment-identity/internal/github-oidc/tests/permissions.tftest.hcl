@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton", security-tooling = "itst" }
   name_prefix                  = "tabp-admin"
   env                          = "admin"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -5174,11 +5174,21 @@ run "storage_permissions_in_sandbox" {
         aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
         aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.governance_read_3[*].policy, aws_iam_policy.members[*].policy,
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
-        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for k, p in aws_iam_policy.replica : p.policy if k != "integration-security-tooling"], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")]) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
+      ) : alltrue([for st in jsondecode(d).Statement : (contains(["DenyResidentEventRules", "DenyResidentQueues"], try(st.Sid, "")) || alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])) && alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && alltrue([for r in flatten([try(st.Resource, []), try(st.NotResource, [])]) : !strcontains(lower(r), ":config-aggregator/") && !strcontains(lower(r), "-sec-config-org")])])
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action（検証の role の security-tooling の複製の頁と、常駐の rule と queue を守る Deny を除く）か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+  }
+
+  # sandbox の events と sqs の Action は、検証の role の security-tooling の複製の頁の Allow と、検証の role と掃除の role の常駐の rule と
+  # queue を守る Deny（Action "*"）だけに在る（deployment-identity/ADR-0201 決定23）。
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_policy.replica["integration-security-tooling"].policy).Statement : st.Sid if length([for a in flatten([st.Action]) : a if startswith(a, "events:") || startswith(a, "sqs:")]) > 0] == ["ManageFindingReplicaRule", "PutFindingReplicaTarget", "ManageFindingReplicaQueue", "EventsListRules", "SqsListQueues"] &&
+      alltrue([for role in ["integration", "cleanup"] : [for st in jsondecode(aws_iam_role_policy.this[role].policy).Statement : [st.Effect, st.Action] if contains(["DenyResidentEventRules", "DenyResidentQueues"], st.Sid)] == [["Deny", "*"], ["Deny", "*"]]])
+    )
+    error_message = "sandbox の events と sqs の Action が、検証の role の security-tooling の複製の頁の5つの文と、検証の role と掃除の role の常駐の rule と queue を守る Deny の2つの文に限られていません。"
   }
 
   assert {

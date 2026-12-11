@@ -15,7 +15,7 @@ usecases := object.get(di, "replica_usecases", null)
 tags := object.get(di, "replica_tags", null)
 
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
-managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1, "ops-notification": 2}
+managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1, "ops-notification": 2, "security-tooling": 1}
 
 # 検証の role に文を置かない usecase。文は専用の role に在る（決定25。plan.deployment_identity_integration_config_role が見る）。
 dedicated := {"account-baseline"}
@@ -198,6 +198,11 @@ schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [partition, accoun
 
 chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
 
+# rule の target の付け外し（events:PutTargets・events:RemoveTargets）も、rule の ARN で評価される。
+events_resident := [sprintf("arn:%s:events:*:%s:rule/%s-*", [partition, account, project])]
+
+sqs_resident := [sprintf("arn:%s:sqs:*:%s:%s-*", [partition, account, project])]
+
 everything_denied_on(required) if {
 	some s in denials
 	unconditioned(s)
@@ -210,6 +215,7 @@ deny contains msg if {
 	some kind, required in {
 		"S3": s3_resident, "IAM": iam_resident, "Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident,
 		"topic": sns_resident, "schedule": schedule_resident, "Slack の channel の構成": chat_resident,
+		"EventBridge の rule": events_resident, "SQS の queue": sqs_resident,
 	}
 	not everything_denied_on(required)
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
@@ -387,6 +393,8 @@ resident_kinds := {
 	"sns": ["%s-"],
 	"scheduler": ["schedule-group/%s-", "schedule/%s-"],
 	"chatbot": ["chat-configuration/slack-channel/%s-"],
+	"events": ["rule/%s-"],
+	"sqs": ["%s-"],
 }
 
 # 資源の ARN が ID で、常駐を名前で読めない service。Resource は型の全体だけを受け、文は tag の対で限る。
@@ -683,7 +691,7 @@ region := r if {
 	some r in state_regions
 }
 
-listed_usecases := {"state-backend", "audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification"}
+listed_usecases := {"state-backend", "audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification", "security-tooling"}
 
 expected_known if {
 	is_string(project)
@@ -964,6 +972,30 @@ page_expected("ops-notification", 1, prefix) := {
 	roles := [sprintf("arn:%s:iam::%s:role/%s-%s", [partition, account, name, n]) | some n in ["heartbeat", "chat"]]
 	read_policy := sprintf("arn:%s:iam::%s:policy/%s-chat-read", [partition, account, name])
 	bounded := {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
+}
+
+# security-tooling の複製の頁（決定23 の security-tooling の項。policies.tf の security_tooling_integration_pages）。名前の env の位置は
+# security で固定する（usecase の導出と、通知先の ops-notification の Topic の名前）。target の宛先は Topic だけに限り、dead-letter queue
+# の行き先は events:TargetArn に含まれない。
+page_expected("security-tooling", 0, prefix) := {
+	statement(
+		["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"],
+		[rule], {},
+	),
+	statement(["events:PutTargets"], [rule], {"ForAllValues:ArnLike": {"events:TargetArn": [topic]}, "Null": {"events:TargetArn": "false"}}),
+	statement(["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"], [sprintf("arn:%s:sqs:%s:%s:%s-dlq", [partition, region, account, name])], {}),
+	statement(["sns:CreateTopic", "sns:TagResource"], [topic], req),
+	statement(["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], [topic], {}),
+	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s", [partition, region, account, n]) | some n in [notification, sprintf("%s-dlq", [name])]], [key_arn]), {}),
+	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(req, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": topic}})),
+	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], alarms, {}),
+} | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["events:ListRules", "sqs:ListQueues"]} if {
+	req := request_tag_condition("security-tooling", prefix)
+	name := sprintf("%s*-security-sec-guardduty", [prefix])
+	notification := sprintf("%s*-security-ops-notification", [prefix])
+	rule := sprintf("arn:%s:events:%s:%s:rule/%s", [partition, region, account, name])
+	topic := sprintf("arn:%s:sns:%s:%s:%s", [partition, region, account, notification])
+	alarms := [sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s-%s", [partition, region, account, name, n]) | some n in ["failed", "dlq-sent", "dlq-failed", "success-rate"]]
 }
 
 # inline policy の Allow は、usecase に依らない文と、inline に置く usecase の文とちょうど同じ。頁の文は頁ごとに比べる。全体の和で

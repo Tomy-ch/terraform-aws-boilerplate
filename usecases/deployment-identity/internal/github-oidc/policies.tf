@@ -1815,8 +1815,9 @@ locals {
     ),
   ]
 
-  # 2つの usecase が同じ service の常駐を守る。文は1つで、両方の塊が参照する。
+  # 複数の usecase が同じ service の常駐を守る。文は1つで、どの塊もこれを参照する。
   resident_alarm_deny_statement = { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:cloudwatch:*:${data.aws_caller_identity.current.account_id}:alarm:${local.project}-*" }
+  resident_topic_deny_statement = { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" }
 
   image_registry_integration_pages = [[
     {
@@ -1860,6 +1861,70 @@ locals {
       Resource  = local.replica_key_arn
       Condition = { StringEquals = { "kms:ViaService" = "ecr.${data.aws_region.current.region}.amazonaws.com" } }
     },
+  ]]
+
+  # security-tooling の複製（決定23 の security-tooling の項）。GuardDuty の finding の通知の経路を provider のリージョンに作る。
+  # 名前は usecases/security-tooling の導出（<project>-security-sec-guardduty…）と、通知先の ops-notification の Topic の名前
+  # （<project>-security-ops-notification）に合わせる。env の位置は security で固定なので、replica_name_prefix を使わない。
+  security_tooling_replica_prefix    = var.replica_prefixes["security-tooling"]
+  security_tooling_replica_name      = "${local.security_tooling_replica_prefix}*-security-sec-guardduty"
+  security_tooling_replica_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${local.security_tooling_replica_name}"
+  security_tooling_replica_queue_arn = "arn:${data.aws_partition.current.partition}:sqs:${local.regional_arn_suffix}:${local.security_tooling_replica_name}-dlq"
+  security_tooling_replica_topic_arn = "arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${local.security_tooling_replica_prefix}*-security-ops-notification"
+  security_tooling_replica_alias_arns = [for n in ["${local.security_tooling_replica_prefix}*-security-ops-notification", "${local.security_tooling_replica_name}-dlq"] :
+  "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${n}"]
+  security_tooling_replica_alarm_arns = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] :
+  "arn:${data.aws_partition.current.partition}:cloudwatch:${local.regional_arn_suffix}:alarm:${local.security_tooling_replica_name}-${n}"]
+  security_tooling_replica_request_condition = {
+    StringLike                  = { "aws:RequestTag/tabp:run" = "${local.security_tooling_replica_prefix}*" }
+    StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+    "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+  }
+  security_tooling_replica_region_condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } }
+
+  # GuardDuty・IAM の role と PassRole・購読・message の送受信は与えない（決定23 の security-tooling の項）。alarm の読みは
+  # CloudwatchDescribeAlarms、Topic の一覧は SnsListTopics（どちらも provider のリージョンに限った、ほかの頁の文）が与える。
+  security_tooling_integration_pages = [[
+    {
+      Sid      = "ManageFindingReplicaRule"
+      Effect   = "Allow"
+      Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:RemoveTargets", "events:TagResource"]
+      Resource = local.security_tooling_replica_rule_arn
+    },
+    # events:TargetArn は target の ARN の配列で、dead-letter queue の ARN を含まない（Service Authorization Reference）。
+    # IAM は dead-letter queue の宛先を限らない。ForAllValues は空の一覧にも成り立つので、Null を外さない。
+    {
+      Sid      = "PutFindingReplicaTarget"
+      Effect   = "Allow"
+      Action   = "events:PutTargets"
+      Resource = local.security_tooling_replica_rule_arn
+      Condition = {
+        "ForAllValues:ArnLike" = { "events:TargetArn" = [local.security_tooling_replica_topic_arn] }
+        Null                   = { "events:TargetArn" = "false" }
+      }
+    },
+    {
+      Sid      = "ManageFindingReplicaQueue"
+      Effect   = "Allow"
+      Action   = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes", "sqs:TagQueue"]
+      Resource = local.security_tooling_replica_queue_arn
+    },
+    # 残存の照合が、どの run の複製も残っていないことを数える。
+    { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = local.security_tooling_replica_region_condition },
+    { Sid = "SqsListQueues", Effect = "Allow", Action = "sqs:ListQueues", Resource = "*", Condition = local.security_tooling_replica_region_condition },
+    # 作成と tag 付けは要求の tag の対で、ほかは名前で限る（private-aws-access の複製の Topic と alarm と同じ形）。
+    { Sid = "CreateFindingReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.security_tooling_replica_topic_arn, Condition = local.security_tooling_replica_request_condition },
+    { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn },
+    { Sid = "ManageFindingReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = concat(local.security_tooling_replica_alias_arns, [local.replica_key_arn]) },
+    # alarm の通知先を複製の Topic に限る。PutMetricAlarm は既に在る alarm の設定を上書きでき、そのとき Tags は無視される。
+    {
+      Sid       = "CreateFindingReplicaAlarms"
+      Effect    = "Allow"
+      Action    = ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
+      Resource  = local.security_tooling_replica_alarm_arns
+      Condition = merge(local.security_tooling_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.security_tooling_replica_topic_arn } })
+    },
+    { Sid = "ManageFindingReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], Resource = local.security_tooling_replica_alarm_arns },
   ]]
 
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
@@ -1947,7 +2012,7 @@ locals {
       cleanup     = []
       deny = [
         local.resident_alarm_deny_statement,
-        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
+        local.resident_topic_deny_statement,
         {
           Sid       = "DenyForeignEc2Change"
           Effect    = "Deny"
@@ -1970,9 +2035,21 @@ locals {
       integration = flatten(local.ops_notification_integration_pages)
       cleanup     = []
       deny = [
-        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
+        local.resident_topic_deny_statement,
         { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = [for t in ["schedule-group/", "schedule/", "schedule/*/"] : "arn:${data.aws_partition.current.partition}:scheduler:*:${data.aws_caller_identity.current.account_id}:${t}${local.project}-*"] },
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:chatbot:*:${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.project}-*" },
+      ]
+    }
+    # 掃除は security-tooling の複製を消さない（決定24）。常駐の rule の target の付け外しも、rule の ARN で評価されるので、
+    # rule の Deny が拒む。常駐の鍵と alias は usecase に依らない文が守る。
+    security-tooling = {
+      integration = flatten(local.security_tooling_integration_pages)
+      cleanup     = []
+      deny = [
+        local.resident_alarm_deny_statement,
+        local.resident_topic_deny_statement,
+        { Sid = "DenyResidentEventRules", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:events:*:${data.aws_caller_identity.current.account_id}:rule/${local.project}-*" },
+        { Sid = "DenyResidentQueues", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sqs:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
       ]
     }
   }
@@ -2039,14 +2116,14 @@ locals {
     "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
     "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-    "DenyResidentSchedules", "DenyResidentChatConfigurations",
+    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
   ]
   cleanup_sid_order = [
     "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
     "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
     "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-    "DenyResidentSchedules", "DenyResidentChatConfigurations",
+    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
     "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
   ]
   # inline policy に文を置く usecase。
@@ -2059,6 +2136,7 @@ locals {
     private-aws-access = { integration = local.private_access_integration_pages, cleanup = [] }
     image-registry     = { integration = local.image_registry_integration_pages, cleanup = [] }
     ops-notification   = { integration = local.ops_notification_integration_pages, cleanup = [] }
+    security-tooling   = { integration = local.security_tooling_integration_pages, cleanup = [] }
   }
   replica_policies = merge([for u, roles in local.replica_managed_pages : merge([for role, pages in roles : {
     for i, statements in pages : "${role}-${u}${i == 0 ? "" : "-${i + 1}"}" => { role = role, statements = statements }
