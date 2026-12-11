@@ -1408,9 +1408,31 @@ run "emails_must_be_addresses" {
 
 run "delegated_admin" {
   command = apply
+  # 前の run の state の作成済みのアカウントには override が効かないので、state を分ける。
+  state_key = "delegated_admin"
 
   variables {
     delegated_admin_regions = ["ap-northeast-1", "us-east-1", "us-west-2"]
+  }
+
+  # security と log-archive に別の ID を置き、指定先を ID の値で確かめる。
+  override_resource {
+    target = aws_organizations_account.this["security"]
+    values = { id = "222222222222" }
+  }
+  override_resource {
+    target = aws_organizations_account.this["log-archive"]
+    values = { id = "333333333333" }
+  }
+
+  assert {
+    condition = (
+      { for k, a in aws_guardduty_organization_admin_account.this : k => a.admin_account_id } == { for r in var.delegated_admin_regions : r => "222222222222" } &&
+      { for k, a in aws_inspector2_delegated_admin_account.this : k => a.account_id } == { for r in var.delegated_admin_regions : r => "222222222222" } &&
+      { for k, a in aws_securityhub_organization_admin_account.this : k => a.admin_account_id } == { for r in var.delegated_admin_regions : r => "222222222222" } &&
+      { for k, a in aws_macie2_organization_admin_account.this : k => a.admin_account_id } == { for r in var.delegated_admin_regions : r => "222222222222" }
+    )
+    error_message = "GuardDuty・Inspector・Security Hub・Macie の委任管理者が、各リージョンでちょうど security のアカウントの ID（222222222222）になっていません。"
   }
 
   assert {
@@ -1418,8 +1440,9 @@ run "delegated_admin" {
       [for k, a in aws_guardduty_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
       [for k, a in aws_inspector2_delegated_admin_account.this : a.region == k && a.account_id == aws_organizations_account.this["security"].id],
       [for k, a in aws_securityhub_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
-    )) && toset(keys(aws_guardduty_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_inspector2_delegated_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_securityhub_organization_admin_account.this)) == var.delegated_admin_regions
-    error_message = "GuardDuty・Inspector・Security Hub の委任管理者が、各リージョンで security のアカウントに指定されていません。"
+      [for k, a in aws_macie2_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
+    )) && toset(keys(aws_guardduty_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_inspector2_delegated_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_securityhub_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_macie2_organization_admin_account.this)) == var.delegated_admin_regions
+    error_message = "GuardDuty・Inspector・Security Hub・Macie の委任管理者が、各リージョンで security のアカウントに指定されていません。"
   }
 
   assert {
@@ -1433,8 +1456,26 @@ run "delegated_admin" {
   }
 
   assert {
-    condition     = jsonencode(output.delegated_admin.service_principals) == jsonencode(["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"])
-    error_message = "委任管理者を指定したサービスが、6つのサービスになっていません。"
+    condition     = jsonencode(output.delegated_admin.service_principals) == jsonencode(["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"])
+    error_message = "委任管理者を指定したサービスが、7つのサービスになっていません。"
+  }
+}
+
+# 使うリージョンが1つなら、リージョンごとの指定もそのリージョンの1つだけ。
+run "delegated_admin_single_region" {
+  command = apply
+
+  variables {
+    delegated_admin_regions = ["eu-west-1"]
+  }
+
+  assert {
+    condition = (
+      keys(aws_guardduty_organization_admin_account.this) == ["eu-west-1"] && keys(aws_inspector2_delegated_admin_account.this) == ["eu-west-1"] &&
+      keys(aws_securityhub_organization_admin_account.this) == ["eu-west-1"] && keys(aws_macie2_organization_admin_account.this) == ["eu-west-1"] &&
+      aws_macie2_organization_admin_account.this["eu-west-1"].region == "eu-west-1"
+    )
+    error_message = "使うリージョンが1つのとき、GuardDuty・Inspector・Security Hub・Macie の指定が、そのリージョンの1つずつになっていません。"
   }
 }
 

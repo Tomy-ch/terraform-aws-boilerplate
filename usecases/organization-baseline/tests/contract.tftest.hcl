@@ -115,6 +115,11 @@ run "outputs" {
   }
 
   assert {
+    condition     = module.organization.delegated_admin.service_regions == { for k in ["guardduty", "inspector2", "securityhub", "macie"] : k => module.default_regions.used_by_partition["aws"] }
+    error_message = "GuardDuty・Inspector・Security Hub・Macie の指定のリージョンが、それぞれ repository-wide/ADR-0209 の使うリージョンと違います。"
+  }
+
+  assert {
     condition     = output.bootstrapping_account_ids == {}
     error_message = "bootstrapping の既定（空）で、bootstrapping_account_ids が空になっていません。"
   }
@@ -298,6 +303,23 @@ run "inspector_regions_follow_used_regions" {
   assert {
     condition     = module.organization.inspector_regions.code == toset(["us-east-1"])
     error_message = "Inspector の policy の Lambda code のリージョンが、使うリージョンから提供の無いリージョンを引いた集合と違います。"
+  }
+}
+
+# provider のリージョンが us-east-1 なら、使うリージョンは us-east-1 の1つで、リージョンごとの指定もそこに1つずつ
+# （repository-wide/ADR-0209 決定8）。
+run "delegated_admin_in_us_east_1" {
+  command   = plan
+  state_key = "delegated_admin_in_us_east_1"
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-east-1" }
+  }
+
+  assert {
+    condition     = module.organization.delegated_admin.service_regions == { for k in ["guardduty", "inspector2", "securityhub", "macie"] : k => toset(["us-east-1"]) }
+    error_message = "provider のリージョンが us-east-1 のとき、GuardDuty・Inspector・Security Hub・Macie の指定が us-east-1 の1つずつになっていません。"
   }
 }
 
