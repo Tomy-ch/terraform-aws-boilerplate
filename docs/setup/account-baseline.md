@@ -94,22 +94,15 @@
 
 `deny-baseline-stop`（[account-baseline/ADR-0201](../../usecases/account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定1）が、例外に入らない主体の要求を実際に拒むことを確かめる。所有者が、sandbox の break-glass の role の profile（[`organization-baseline.md`](organization-baseline.md) の 3.7 手順2 と同じ形）で行う。break-glass の使用なので通知が届く。使った日と目的を、確かめた結果と一緒に Pull Request に書く。
 
+入口は sandbox に効く SCP のすべてを受け持つ。全体の前提、一覧の照合、行の判定は [organization-baseline 手順書](organization-baseline.md) の 3.18 が持つ。ここには `deny-baseline-stop` に固有のことだけを書く。
+
 ```sh
-make setup-account-baseline-deny-probe PROFILE=<sandbox の break-glass の role の profile>
+make setup-organization-baseline-deny-probe PROFILE=<sandbox の break-glass の role の profile> ORG_PROFILE=<管理アカウントの profile>
 ```
 
 - 打つ要求は、拒まれなければ何も変えない形だけである。存在しない名前への削除・停止と、Terraform の宣言の値とちょうど同じと読み取りで確かめた設定への同じ値の put である
-- 打つ前に、sandbox の apply と検証の job（`terraform-apply-sandbox.yaml`・`terraform-test-sandbox.yaml`）が走っていないことを確かめる。前提の読み取りと要求の間に設定が変わると、同じ値の put がその変更を上書きする
-- 全体の前提は打つ前に読み取りで確かめ、崩れていれば1つも打たない。最後に project の名前の打ち込みを求め、標準入力が端末でなければ打たない
-  - 資格情報が、ACTIVE の sandbox のアカウントの break-glass の role のセッションで、そのアカウントの ID が、管理アカウントが組織へ共有するアカウントの ID の parameter の `sandbox` の ID と一致する（[organization-baseline 手順書](organization-baseline.md) の 3.7 手順2 と同じ確かめ）
-  - region が組織の使うリージョン（organization-baseline を呼ぶ `env/admin/identity` の provider のリージョンと us-east-1）の内にある
-  - role に permissions boundary と inline policy が無く、付く managed policy が AdministratorAccess だけである
-  - 一覧が `deny-baseline-stop` の宣言と合う。Action のそれぞれが試す要求か試さない理由を持ち、文の Resource・Condition の値のそれぞれを試す要求が確かめるか理由が覆い、例外の主体（CI の apply の role など）のそれぞれが、拒まれないことを試さない理由を持つ
 - 行ごとの前提（試す名前が無いこと、設定が宣言の値とちょうど同じであること）が崩れているか読めなければ、その行だけを打たずに `❌` にし、ほかの行は続ける
-- 終了コードは次のとおりである。受け入れは終了コードでなく行ごとの `✅` で読む。ほかの変更が足した行が判定できずに `❌` のまま残ると、受け入れる行が `✅` でも 1 で終わる
-  - 0: すべての行が `✅`
-  - 1: `❌` の行が在るか、全体の前提（資格情報・region・role）が崩れた
-  - 2: 宣言を読めないか一覧が宣言と合わない、端末でないか打ち込みが違う、aws を起動できないか全体の前提の読み取りが失敗した
+- 受け入れは終了コードでなく行ごとの `✅` で読む。ほかの変更が足した行が判定できずに `❌` のまま残ると、受け入れる行が `✅` でも 1 で終わる
 - 行と、それを受け入れる変更:
 
   | 行（Action） | 受け入れる変更 |
@@ -117,4 +110,4 @@ make setup-account-baseline-deny-probe PROFILE=<sandbox の break-glass の role
   | `config:StopConfigurationRecorder`・`config:DeleteConfigurationRecorder`・`config:DeleteDeliveryChannel`・`config:DeleteRetentionConfiguration`・`s3:PutAccountPublicAccessBlock`・`elasticmapreduce:PutBlockPublicAccessConfiguration`・`ssm:UpdateServiceSetting`・`iam:DeleteAccountAlias` | #22 |
   | `ecr:PutRegistryScanningConfiguration` | #1235 |
 
-- 打たない Action は、理由とともに「# 試さない Action」の下に出る
+- 打たない Action は、理由とともに「# 試さないもの」の下に出る
