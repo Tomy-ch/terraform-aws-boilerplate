@@ -102,7 +102,7 @@ unsupported:
 - push の Action の過不足。docker・buildx・cosign（referrer 方式）の実 push が、語彙の外の Action を要るかどうか
 - ENHANCED の registry の下で、repository 単位の `scan_on_push` がどう扱われるか。plan に差分が出続けないか
 - repository policy の Deny（Principal にアカウント）が、検証の role のほかの IAM 主体にも効くこと（Integration の `policy-deny` が見るのは検証の role だけ）。`ecr:BatchDeleteImage` の Deny が lifecycle による削除を止めないこと
-- workload root の apply の role で、ECR が grant を作れること。Integration が見るのは、複製の作り手の検証の role（Key Policy の `RolesViaEcrGrant` に名指され、IAM の側に `kms:CreateGrant` を持たない）での作成と、その role の IAM の ECR 経由の `kms:RetireGrant` での廃止である
+- workload root の apply の role で、ECR が grant を作れること。CI の経路で確かめる検査は無く、repository を足す apply が落ちることで気づく。Integration が見るのは、複製の作り手の検証の role（Key Policy の `RolesViaEcrGrant` に名指され、IAM の側に `kms:CreateGrant` を持たない）での作成と、その role の IAM の ECR 経由の `kms:RetireGrant` での廃止である
 - 常駐の repository を消す主体の IAM の側に、ECR 経由の `kms:RetireGrant` が在ること。無いと ECR の grant の廃止が拒まれて grant が残り、鍵の grant の上限に数えられる（Amazon ECR User Guide「Encryption at rest」）
 - OCI 1.1 の referrer が、lifecycle の `tagged` の件数に数えられないこと
 - sandbox の常駐の drift。定期 plan（`terraform-drift.yaml`）は dev・stg・prd の workload root を plan するが、sandbox の workload root は plan しない。sandbox の掃除 CI が照合して消すのは state-backend の複製の余剰だけである。候補は名前の形と tag と型で絞られ、資源がどのユースケースのものかを別に確かめる検査は無い
