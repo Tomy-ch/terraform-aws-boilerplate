@@ -17,7 +17,14 @@ sets := {
 	"billing": {"suffix": "billing", "session": "PT1H", "policy": "arn:aws:iam::aws:policy/job-function/Billing", "arn": "arn:aws:sso:::permissionSet/ssoins-0/ps-c"},
 	"support": {"suffix": "support", "session": "PT1H", "policy": "arn:aws:iam::aws:policy/AWSSupportAccess", "arn": "arn:aws:sso:::permissionSet/ssoins-0/ps-d"},
 	"organization_admin": {"suffix": "organization-admin", "session": "PT1H", "policy": "arn:aws:iam::aws:policy/AdministratorAccess", "arn": "arn:aws:sso:::permissionSet/ssoins-0/ps-e"},
+	"audit_reader": {"suffix": "audit-reader", "session": "PT1H", "policy": "arn:aws:iam::aws:policy/ReadOnlyAccess", "arn": "arn:aws:sso:::permissionSet/ssoins-0/ps-f"},
 }
+
+audit_inline_address := sprintf("%s.aws_ssoadmin_permission_set_inline_policy.audit_reader", [m])
+
+audit_role_arn := "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"
+
+audit_statements := [{"Sid": "AssumeAuditReaderRole", "Effect": "Allow", "Action": "sts:AssumeRole", "Resource": audit_role_arn}]
 
 admin_arn := sets.organization_admin.arn
 
@@ -53,6 +60,7 @@ decl := {"deployment_identity": ci_decl, "organization_baseline": {
 			some k, v in sets
 		},
 		"inline_policy": inline_address,
+		"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader"},
 		"protected_resources": protected_resources,
 	},
 	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": region_not_actions},
@@ -95,7 +103,12 @@ valid_assignments := [
 	assignment("organization_admin/owner", "organization_admin", "USER", "111111111111"),
 	assignment("read_only/owner", "read_only", "USER", "111111111111"),
 	assignment("security/read_only/operators", "read_only", "GROUP", "222222222222"),
+	audit_assignment,
 ]
+
+audit_assignment := assignment("security/audit_reader/auditors", "audit_reader", "GROUP", "222222222222")
+
+audit_inline(statements) := inline_on(audit_inline_address, sets.audit_reader.arn, statements)
 
 base_sets := [permission_set(k, {}) | some k, _ in sets]
 
@@ -111,7 +124,10 @@ ci_rcs := [ci_role("plan", "tabp-admin-ci-plan"), ci_role("apply", "tabp-admin-c
 
 rcs_with(sets_rcs, exclusives_rcs, inline_rcs, assignments_rcs) := array.concat(array.concat(array.concat(array.concat(array.concat([org], ci_rcs), sets_rcs), exclusives_rcs), inline_rcs), assignments_rcs)
 
-valid_rcs := rcs_with(base_sets, base_exclusives, [inline(valid_statements)], valid_assignments)
+# 引き受けの inline policy を足した入力。06 の外を見るテストは、これで宣言の address の欠けを避ける。
+valid_inlines := [inline(valid_statements), audit_inline(audit_statements)]
+
+valid_rcs := rcs_with(base_sets, base_exclusives, valid_inlines, valid_assignments)
 
 messages(rs) := msgs if {
 	msgs := p.deny with input as fixture.plan(rs) with data.policy_plan as decl
@@ -143,7 +159,7 @@ test_violation_decl_four_sets if {
 }
 
 test_violation_missing_permission_set if {
-	fixture.has(sprintf("[PLAN-IDC-00] 宣言した Identity Center の %s が入力にありません", [ps_address("support")]), messages(rcs_with(without_set("support"), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-00] 宣言した Identity Center の %s が入力にありません", [ps_address("support")]), messages(rcs_with(without_set("support"), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_missing_inline_policy if {
@@ -156,7 +172,7 @@ test_violation_no_assignments if {
 
 test_violation_unknown_permission_set_arn if {
 	unknown := {"address": ps_address("billing"), "type": "aws_ssoadmin_permission_set", "change": {"actions": ["create"], "after": {"name": "tabp-billing", "session_duration": "PT1H", "relay_state": null}, "after_unknown": {"arn": true}}}
-	fixture.has(sprintf("[PLAN-IDC-00] permission set %s の ARN が plan で決まりません", [ps_address("billing")]), messages(rcs_with(array.concat(without_set("billing"), [unknown]), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-00] permission set %s の ARN が plan で決まりません", [ps_address("billing")]), messages(rcs_with(array.concat(without_set("billing"), [unknown]), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_unknown_target if {
@@ -180,19 +196,19 @@ test_pass_closed_list if {
 }
 
 test_violation_wrong_session if {
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT8H ではありません", [ps_address("read_only")]), messages(rcs_with(replace_set("read_only", {"session_duration": "PT12H"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT8H ではありません", [ps_address("read_only")]), messages(rcs_with(replace_set("read_only", {"session_duration": "PT12H"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_relay_state if {
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s が relay_state を書いています", [ps_address("billing")]), messages(rcs_with(replace_set("billing", {"relay_state": "https://console.aws.amazon.com/"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s が relay_state を書いています", [ps_address("billing")]), messages(rcs_with(replace_set("billing", {"relay_state": "https://console.aws.amazon.com/"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_wrong_name if {
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s の名前が <project>-support ではありません", [ps_address("support")]), messages(rcs_with(replace_set("support", {"name": "tabp-support-access"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s の名前が <project>-support ではありません", [ps_address("support")]), messages(rcs_with(replace_set("support", {"name": "tabp-support-access"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_project_too_long if {
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s の名前が <project>-support ではありません", [ps_address("support")]), messages(rcs_with(replace_set("support", {"name": "abcdefghijklmn-support"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s の名前が <project>-support ではありません", [ps_address("support")]), messages(rcs_with(replace_set("support", {"name": "abcdefghijklmn-support"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_extra_permission_set if {
@@ -380,7 +396,7 @@ test_violation_missing_organization if {
 
 test_violation_deleted_only_permission_set if {
 	deleted := object.union(permission_set("support", {}), {"change": {"actions": ["delete"], "after": null, "after_unknown": {}}})
-	fixture.has(sprintf("[PLAN-IDC-00] 宣言した Identity Center の %s が入力にありません", [ps_address("support")]), messages(rcs_with(array.concat(without_set("support"), [deleted]), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-00] 宣言した Identity Center の %s が入力にありません", [ps_address("support")]), messages(rcs_with(array.concat(without_set("support"), [deleted]), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 unknown_assignment(attr) := object.union(object.remove(valid_assignments[2], ["change"]), {"change": {"actions": ["create"], "after": object.remove(valid_assignments[2].change.after, [attr]), "after_unknown": {attr: true}}})
@@ -406,36 +422,36 @@ test_violation_missing_assignment_target_id if {
 
 # 01
 test_pass_project_thirteen_chars if {
-	count([msg | some msg in messages(rcs_with(replace_set("support", {"name": "abcdefghijklm-support"}), base_exclusives, [inline(valid_statements)], valid_assignments)); startswith(msg, "[PLAN-IDC-01]")]) == 0
+	count([msg | some msg in messages(rcs_with(replace_set("support", {"name": "abcdefghijklm-support"}), base_exclusives, valid_inlines, valid_assignments)); startswith(msg, "[PLAN-IDC-01]")]) == 0
 }
 
 name_message := sprintf("[PLAN-IDC-01] permission set %s の名前が <project>-support ではありません", [ps_address("support")])
 
 test_violation_empty_project if {
-	fixture.has(name_message, messages(rcs_with(replace_set("support", {"name": "-support"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(name_message, messages(rcs_with(replace_set("support", {"name": "-support"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_uppercase_project if {
-	fixture.has(name_message, messages(rcs_with(replace_set("support", {"name": "Tabp-support"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(name_message, messages(rcs_with(replace_set("support", {"name": "Tabp-support"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_missing_name if {
 	nameless := change(ps_address("support"), "aws_ssoadmin_permission_set", {"arn": sets.support.arn, "session_duration": sets.support.session, "relay_state": null})
-	fixture.has(name_message, messages(rcs_with(array.concat(without_set("support"), [nameless]), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(name_message, messages(rcs_with(array.concat(without_set("support"), [nameless]), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_unknown_name if {
 	unknown := {"address": ps_address("support"), "type": "aws_ssoadmin_permission_set", "change": {"actions": ["create"], "after": {"arn": sets.support.arn, "session_duration": sets.support.session, "relay_state": null}, "after_unknown": {"name": true}}}
-	fixture.has(name_message, messages(rcs_with(array.concat(without_set("support"), [unknown]), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(name_message, messages(rcs_with(array.concat(without_set("support"), [unknown]), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_long_session_on_admin if {
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT1H ではありません", [ps_address("organization_admin")]), messages(rcs_with(replace_set("organization_admin", {"session_duration": "PT8H"}), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT1H ではありません", [ps_address("organization_admin")]), messages(rcs_with(replace_set("organization_admin", {"session_duration": "PT8H"}), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 test_violation_missing_session if {
 	sessionless := change(ps_address("billing"), "aws_ssoadmin_permission_set", {"arn": sets.billing.arn, "name": "tabp-billing", "relay_state": null})
-	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT1H ではありません", [ps_address("billing")]), messages(rcs_with(array.concat(without_set("billing"), [sessionless]), base_exclusives, [inline(valid_statements)], valid_assignments)))
+	fixture.has(sprintf("[PLAN-IDC-01] permission set %s のセッションの長さが PT1H ではありません", [ps_address("billing")]), messages(rcs_with(array.concat(without_set("billing"), [sessionless]), base_exclusives, valid_inlines, valid_assignments)))
 }
 
 # 02
@@ -457,7 +473,7 @@ test_violation_unknown_exclusive_permission_set_arn if {
 
 # 03 と 04: AdministratorAccess を付ける permission set が1つも無い。
 test_violation_no_administrator_set if {
-	rs := rcs_with(base_sets, replace_exclusive("organization_admin", [sets.read_only.policy]), [inline(valid_statements)], valid_assignments)
+	rs := rcs_with(base_sets, replace_exclusive("organization_admin", [sets.read_only.policy]), valid_inlines, valid_assignments)
 	msgs := messages(rs)
 	fixture.has("[PLAN-IDC-04] AdministratorAccess を付ける permission set の、管理アカウントへの USER の割当がありません", msgs)
 	fixture.has(sprintf("[PLAN-IDC-03] %s が、AdministratorAccess を付けない permission set に inline policy を付けます", [inline_address]), msgs)
@@ -794,4 +810,106 @@ test_violation_region_declaration_not_actions_empty if {
 test_violation_region_declaration_duplicate if {
 	d := json.patch(decl, [{"op": "add", "path": "/organization_baseline/unused_regions/not_actions/-", "value": "iam:*"}])
 	fixture.has("[PLAN-IDC-05]", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
+}
+
+# 06: 引き受けの inline policy の形と、その permission set の割当の先。
+idc06_rcs(statements, assignments_rcs) := rcs_with(base_sets, base_exclusives, [inline(valid_statements), audit_inline(statements)], assignments_rcs)
+
+idc06_message := sprintf("[PLAN-IDC-06] %s の inline policy が、割当の先のアカウントの <project>-security-sec-audit-reader への、条件なしの sts:AssumeRole の Allow 1文ではありません", [audit_inline_address])
+
+without_audit_assignment := [r | some r in valid_assignments; r.change.after.permission_set_arn != sets.audit_reader.arn]
+
+test_pass_assume_role_not_reported_by_03 if {
+	msgs := messages(valid_rcs)
+	not any_prefix(msgs, "[PLAN-IDC-03]")
+	not any_prefix(msgs, "[PLAN-IDC-06]")
+}
+
+any_prefix(msgs, prefix) if {
+	some msg in msgs
+	startswith(msg, prefix)
+}
+
+test_violation_assume_role_other_account if {
+	s := [object.union(audit_statements[0], {"Resource": "arn:aws:iam::111111111111:role/tabp-security-sec-audit-reader"})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_other_role if {
+	s := [object.union(audit_statements[0], {"Resource": "arn:aws:iam::222222222222:role/tabp-security-sec-other"})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_wildcard if {
+	s := [object.union(audit_statements[0], {"Resource": "arn:aws:iam::222222222222:role/*"})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_extra_action if {
+	s := [object.union(audit_statements[0], {"Action": ["sts:AssumeRole", "sts:TagSession"]})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_condition if {
+	s := [object.union(audit_statements[0], {"Condition": {"Bool": {"aws:MultiFactorAuthPresent": "true"}}})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_second_statement if {
+	s := array.concat(audit_statements, [{"Sid": "Read", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}])
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_deny_shape if {
+	s := [object.union(audit_statements[0], {"Effect": "Deny"})]
+	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
+}
+
+test_violation_assume_role_no_assignment if {
+	msgs := messages(idc06_rcs(audit_statements, without_audit_assignment))
+	fixture.has("[PLAN-IDC-06] permission set audit_reader の割当がありません", msgs)
+	fixture.has(idc06_message, msgs)
+}
+
+test_violation_assume_role_two_accounts if {
+	a := assignment("log-archive/audit_reader/auditors", "audit_reader", "GROUP", "111111111111")
+	msgs := messages(idc06_rcs(audit_statements, array.concat(valid_assignments, [a])))
+	fixture.has("[PLAN-IDC-06] permission set audit_reader を、2つ以上のアカウントへ割り当てています", msgs)
+	fixture.has(idc06_message, msgs)
+}
+
+test_violation_assume_role_assigned_to_management if {
+	a := assignment("audit_reader/owner", "audit_reader", "USER", "111111111111")
+	fixture.has(sprintf("[PLAN-IDC-06] %s が、引き受けの permission set を、メンバーアカウントへの GROUP の外で割り当てます", [a.address]), messages(idc06_rcs(audit_statements, array.concat(without_audit_assignment, [a]))))
+}
+
+test_violation_assume_role_policy_on_other_set if {
+	moved := inline_on(audit_inline_address, sets.read_only.arn, audit_statements)
+	msgs := messages(rcs_with(base_sets, base_exclusives, [inline(valid_statements), moved], valid_assignments))
+	fixture.has(sprintf("[PLAN-IDC-06] %s が、宣言した permission set audit_reader に付いていません", [audit_inline_address]), msgs)
+	fixture.has(sprintf("[PLAN-IDC-03] %s が、AdministratorAccess を付けない permission set に inline policy を付けます", [audit_inline_address]), msgs)
+}
+
+test_violation_undeclared_allow_inline_on_audit_reader if {
+	other := inline_on(sprintf("%s.aws_ssoadmin_permission_set_inline_policy.other", [m]), sets.audit_reader.arn, audit_statements)
+	msgs := messages(array.concat(valid_rcs, [other]))
+	fixture.has(sprintf("[PLAN-IDC-03] %s.aws_ssoadmin_permission_set_inline_policy.other が、AdministratorAccess を付けない permission set に inline policy を付けます", [m]), msgs)
+}
+
+test_violation_missing_assume_role_policy if {
+	fixture.has(sprintf("[PLAN-IDC-00] 宣言した Identity Center の %s が入力にありません", [audit_inline_address]), messages(rcs_with(base_sets, base_exclusives, [inline(valid_statements)], valid_assignments)))
+}
+
+test_violation_decl_assume_role_missing if {
+	fixture.has(shape_message, p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as with_access(object.remove(decl.organization_baseline.access, ["assume_role"]))
+}
+
+test_violation_decl_assume_role_unknown_set if {
+	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "power_user", "role_name_suffix": "security-sec-audit-reader"}})
+	fixture.has(shape_message, p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as with_access(a)
+}
+
+test_violation_decl_assume_role_extra_key if {
+	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader", "x": 1}})
+	fixture.has(shape_message, p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as with_access(a)
 }

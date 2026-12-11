@@ -1315,9 +1315,23 @@
             "managed_policy_arns": [
               "arn:aws:iam::aws:policy/AdministratorAccess"
             ]
+          },
+          "audit_reader": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"audit_reader\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"audit_reader\"]",
+            "name_suffix": "audit-reader",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
           }
         },
         "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.organization_admin",
+        "assume_role": {
+          "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.audit_reader",
+          "permission_set": "audit_reader",
+          "role_name_suffix": "security-sec-audit-reader"
+        },
         "protected_resources": [
           "arn:aws:iam::111111111111:role/tabp-admin-ci-*",
           "arn:aws:iam::111111111111:policy/tabp-admin-ci-*",
