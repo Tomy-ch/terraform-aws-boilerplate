@@ -476,6 +476,19 @@ func Test_withKeyARN(t *testing.T) {
 		assert.Contains(t, v.reason, "InvalidArnException")
 	})
 
+	t.Run("alias の ARN を渡しても、KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
+		t.Parallel()
+
+		aliasARN := "arn:aws:kms:" + testRegion + ":" + testAccount + ":" + testAlias
+		f := verifyFake(t, map[string]awsResult{jsonKey("kms", "get-key-rotation-status", "--key-id", aliasARN): yearly}, nil)
+
+		v, err := rotation(aliasARN).eval(newQuery(f.fn, testRegion))
+
+		require.NoError(t, err)
+		assert.False(t, v.ok)
+		assert.Contains(t, v.reason, "InvalidArnException")
+	})
+
 	t.Run("鍵の読み取りで aws を起動できなければ errAWSStart", func(t *testing.T) {
 		t.Parallel()
 
