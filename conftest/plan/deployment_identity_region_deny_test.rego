@@ -19,7 +19,17 @@ apply_identity_address := "module.x.aws_iam_role_policy.apply_identity"
 
 governance_address := "module.x.aws_iam_policy.governance_2[0]"
 
+oa_decl := {
+	"name_suffix": "-organization-external",
+	"policy_suffix": "-security-ci-apply-security-tooling",
+	"statements": {
+		"security_tooling": {"sid": "CreateOrganizationAnalyzers", "action": "access-analyzer:CreateAnalyzer"},
+		"security_tooling_read": {"sid": "ReadOrganizationAnalyzers", "action": "access-analyzer:GetAnalyzer"},
+	},
+}
+
 di := {
+	"organization_analyzer": oa_decl,
 	"used_region_services": ["config", "ecr", "guardduty", "inspector2", "macie2", "securityhub"],
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
@@ -647,4 +657,101 @@ test_named_region_skipped_without_used_regions if {
 	msgs := messages_for(named_world(allow), di_security, ["eu-west-1"])
 	count({m | some m in msgs; startswith(m, "[PLAN-REGION-08]")}) == 0
 	fixture.has("[PLAN-REGION-05]", msgs)
+}
+
+# --- PLAN-REGION-09・10 ---
+
+st_address := "module.x.aws_iam_policy.security_tooling[0]"
+
+st_read_address := "module.x.aws_iam_policy.security_tooling_read[0]"
+
+di_oa := object.union(di, {
+	"plan_role": object.union(di.plan_role, {"managed_policies": array.concat(di.plan_role.managed_policies, [st_read_address])}),
+	"workload": object.union(di.workload, {"security_tooling": st_address, "security_tooling_read": st_read_address}),
+})
+
+named_policy(address, name, statements) := object.union(fixture.doc("aws_iam_policy", address, "policy", {"Statement": statements}), {"change": {"actions": ["create"], "after": {"name": name, "policy": json.marshal({"Statement": statements})}, "after_unknown": {}}})
+
+oa_arns(rs) := [org_analyzer(r) | some r in rs]
+
+create_st(resources) := {"Sid": "CreateOrganizationAnalyzers", "Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": resources}
+
+read_st(resources) := {"Sid": "ReadOrganizationAnalyzers", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": resources}
+
+oa_world(create, read) := array.concat(valid_world, [
+	named_policy(st_address, "tabp-security-ci-apply-security-tooling", create),
+	named_policy(st_read_address, "tabp-security-ci-apply-security-tooling-read", read),
+])
+
+oa_msgs(create, read) := messages_for(oa_world(create, read), di_oa, regions)
+
+oa_only(msgs) := {m | some m in msgs; startswith(m, "[PLAN-REGION-09]")}
+
+test_pass_organization_analyzer_statements if {
+	count(oa_msgs([create_st(oa_arns(regions))], [read_st(oa_arns(["us-east-1", "ap-northeast-1"]))])) == 0
+}
+
+test_violation_organization_analyzer_statement_missing if {
+	msgs := oa_msgs([], [read_st(oa_arns(regions))])
+	fixture.has(sprintf("[PLAN-REGION-09] p.json: %s に、Sid CreateOrganizationAnalyzers の Allow がちょうど1つ在り", [st_address]), msgs)
+}
+
+test_violation_organization_analyzer_region_missing if {
+	msgs := oa_msgs([create_st(oa_arns(["ap-northeast-1"]))], [read_st(oa_arns(regions))])
+	fixture.has(sprintf("[PLAN-REGION-09] p.json: %s に、Sid CreateOrganizationAnalyzers", [st_address]), msgs)
+}
+
+# region に ? を含む ARN は 08 が見ない。09 が、作成の文の形と、この名前に当たる Allow の両方で落とす。
+test_violation_organization_analyzer_question_region if {
+	msgs := oa_msgs([create_st(["arn:aws:access-analyzer:ap-northeast-1:123456789012:analyzer/tabp-organization-external", "arn:aws:access-analyzer:us-east-?:123456789012:analyzer/tabp-organization-external"])], [read_st(oa_arns(regions))])
+	fixture.has(sprintf("[PLAN-REGION-09] p.json: %s に、Sid CreateOrganizationAnalyzers", [st_address]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-09] p.json: apply の role の %s の Allow CreateOrganizationAnalyzers が、組織の analyzer tabp-organization-external の作成か読み取りを", [st_address]), msgs)
+	count({m | some m in msgs; startswith(m, "[PLAN-REGION-08]")}) == 0
+}
+
+# 別の文の Resource "*" や、wildcard の Action と名前の Allow も、この名前の analyzer に当たれば落とす。
+test_violation_organization_analyzer_extra_grant if {
+	every extra in [
+		{"Sid": "Wide", "Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": "*"},
+		{"Sid": "Wide", "Effect": "Allow", "Action": "access-analyzer:*", "Resource": "arn:aws:access-analyzer:us-east-2:123456789012:analyzer/tabp-organization-*"},
+		{"Sid": "Wide", "Effect": "Allow", "Action": "access-analyzer:Get*", "Resource": "arn:aws:access-analyzer:*:123456789012:analyzer/*"},
+	] {
+		msgs := oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])
+		fixture.has(sprintf("[PLAN-REGION-09] p.json: apply の role の %s の Allow Wide が", [st_address]), msgs)
+	}
+}
+
+# Action が増えた作成の文と、2つ目の同じ Sid の文は、ちょうど1つの形ではない。
+test_violation_organization_analyzer_statement_shape if {
+	every create in [
+		[object.union(create_st(oa_arns(regions)), {"Action": ["access-analyzer:CreateAnalyzer", "access-analyzer:DeleteAnalyzer"]})],
+		[create_st(oa_arns(regions)), create_st(oa_arns(regions))],
+		[create_st(array.concat(oa_arns(regions), ["arn:aws:access-analyzer:us-east-1:210987654321:analyzer/tabp-organization-external"]))],
+	] {
+		fixture.has(sprintf("[PLAN-REGION-09] p.json: %s に、Sid CreateOrganizationAnalyzers", [st_address]), oa_msgs(create, [read_st(oa_arns(regions))]))
+	}
+}
+
+# 名前の違う analyzer（account-baseline の analyzer）の Allow は 09 の対象の外。
+test_pass_account_analyzer_grant_not_organization if {
+	other := {"Sid": "CreateAnalyzers", "Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": analyzer}
+	count(oa_only(oa_msgs([create_st(oa_arns(regions)), other], [read_st(oa_arns(regions))]))) == 0
+}
+
+# security_tooling の policy が env で除かれる instance（security でない env）では、09 は何も求めない。
+test_pass_organization_analyzer_not_required_without_policy if {
+	count(oa_only(messages_for(valid_world, di, regions))) == 0
+}
+
+# 宣言の decl.json は opa test の data にも載り、with の object はそれと重なって合わさるので、壊れた形は値の置き換えで作る。
+test_violation_organization_analyzer_decl_malformed if {
+	every bad in [
+		null,
+		"x",
+		object.union(object.remove(oa_decl, ["name_suffix"]), {"name_suffix": "organization"}),
+		object.union(object.remove(oa_decl, ["policy_suffix"]), {"policy_suffix": 1}),
+		object.union(object.remove(oa_decl, ["statements"]), {"statements": "x"}),
+	] {
+		fixture.has("[PLAN-REGION-10]", messages_for(valid_world, object.union(object.remove(di, ["organization_analyzer"]), {"organization_analyzer": bad}), regions))
+	}
 }

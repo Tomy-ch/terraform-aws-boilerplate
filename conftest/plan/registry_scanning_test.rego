@@ -29,7 +29,7 @@ analyzer(instance, env) := {
 	"address": sprintf("%s.module.regional_controls.aws_accessanalyzer_analyzer.this[\"ap-northeast-1\"]", [instance]),
 	"mode": "managed",
 	"type": "aws_accessanalyzer_analyzer",
-	"change": {"actions": ["create"], "after": {"analyzer_name": sprintf("tabp-%s-external", [env]), "region": "ap-northeast-1"}, "after_unknown": {}},
+	"change": {"actions": ["create"], "after": {"analyzer_name": sprintf("tabp-%s-external", [env]), "region": "ap-northeast-1", "type": "ACCOUNT"}, "after_unknown": {}},
 }
 
 member(instance, env) := [analyzer(instance, env), good(instance, "ap-northeast-1"), good(instance, "us-east-1")]
@@ -207,4 +207,39 @@ test_declared if {
 fixture_has(id, msgs) if {
 	some m in msgs
 	startswith(m, id)
+}
+
+# 組織を対象にする analyzer（security-tooling/ADR-0303）は、account-baseline の instance の目印にしない。security の workload の
+# plan は、account-baseline の ACCOUNT の analyzer と、security-tooling の ORGANIZATION の analyzer を両方持つ。
+org_analyzer(region, action) := {
+	"address": sprintf("module.security_tooling.module.access_analyzer.aws_accessanalyzer_analyzer.this[%q]", [region]),
+	"mode": "managed",
+	"type": "aws_accessanalyzer_analyzer",
+	"change": {"actions": [action], "after": {"analyzer_name": "tabp-organization-external", "region": region, "type": "ORGANIZATION"}, "after_unknown": {}},
+}
+
+security_workload(rcs) := plan_of("tmp/tf-policy/security-workload.json", rcs)
+
+test_pass_account_and_organization_analyzers if {
+	every action in ["create", "no-op"] {
+		count(denies(security_workload(array.concat(member("module.account_baseline", "security"), [org_analyzer("ap-northeast-1", action), org_analyzer("us-east-1", action)])))) == 0
+	}
+}
+
+test_violation_organization_analyzer_only if {
+	msgs := denies(security_workload([org_analyzer("ap-northeast-1", "create"), good("module.account_baseline", "ap-northeast-1"), good("module.account_baseline", "us-east-1")]))
+	"[PLAN-RSC-04] 入力に account-baseline の instance（aws_accessanalyzer_analyzer の変更）がありません。registry のスキャンの設定を確かめる相手がいません" in msgs
+	count({m | some m in msgs; contains(m, "tabp-organization-external")}) == 0
+}
+
+# type が ACCOUNT でない account-baseline の analyzer は目印にならず、設定は相手を欠く。
+test_violation_account_baseline_analyzer_not_account_type if {
+	a := json.patch(analyzer("module.account_baseline", "security"), [{"op": "replace", "path": "/change/after/type", "value": "ORGANIZATION"}])
+	msgs := denies(security_workload([a, good("module.account_baseline", "ap-northeast-1"), good("module.account_baseline", "us-east-1")]))
+	fixture_has(sprintf("[PLAN-RSC-04] tmp/tf-policy/security-workload.json: %s に対応する account-baseline の instance", ["module.account_baseline.module.registry_scanning[0].aws_ecr_registry_scanning_configuration.this[\"ap-northeast-1\"]"]), msgs)
+}
+
+fixture_has(prefix, msgs) if {
+	some m in msgs
+	startswith(m, prefix)
 }

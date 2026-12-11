@@ -101,19 +101,20 @@ func Test_readAnalyzerDecl(t *testing.T) {
 
 	mainFile := "internal/access-analyzer/" + analyzerModuleMain
 	for name, tc := range map[string]struct{ file, src string }{
-		"for_each が var.regions でない":      {mainFile, strings.Replace(analyzerMainTF, "for_each = var.regions", "for_each = toset([\"us-east-1\"])", 1)},
-		"region が each.key でない":           {mainFile, strings.Replace(analyzerMainTF, "region        = each.key\n", "", 1)},
-		"analyzer_name が var.name でない":    {mainFile, strings.Replace(analyzerMainTF, "analyzer_name = var.name", "analyzer_name = \"x\"", 1)},
-		"type が ACCOUNT":                  {mainFile, strings.Replace(analyzerMainTF, "\"ORGANIZATION\"", "\"ACCOUNT\"", 1)},
-		"type が無い":                        {mainFile, strings.Replace(analyzerMainTF, "type          = \"ORGANIZATION\"\n", "", 1)},
-		"type が literal でない":              {mainFile, strings.Replace(analyzerMainTF, "\"ORGANIZATION\"", "var.type", 1)},
-		"analyzer の resource が無い":         {mainFile, "locals {}\n"},
-		"module が count を持つ":              {analyzerFile, strings.Replace(analyzerTF, "source = \"./internal/access-analyzer\"", "source = \"./internal/access-analyzer\"\n\tcount = 0", 1)},
-		"module が for_each を持つ":           {analyzerFile, strings.Replace(analyzerTF, "source = \"./internal/access-analyzer\"", "source = \"./internal/access-analyzer\"\n\tfor_each = toset([])", 1)},
-		"module の name が local の名前でない":    {analyzerFile, strings.Replace(analyzerTF, "name    = local.organization_analyzer_name", "name    = \"x\"", 1)},
-		"regions が module の output を引かない": {analyzerFile, strings.Replace(analyzerTF, "module.default_regions.used_by_partition[data.aws_partition.current.partition]", "toset([\"us-east-1\"])", 1)},
-		"local の名前が無い":                    {analyzerFile, strings.Replace(analyzerTF, "organization_analyzer_name = ", "other = ", 1)},
-		"module access_analyzer が無い":      {analyzerFile, "locals {\n\torganization_analyzer_name = \"${var.project}-x\"\n}\n"},
+		"for_each が var.regions でない":        {mainFile, strings.Replace(analyzerMainTF, "for_each = var.regions", "for_each = toset([\"us-east-1\"])", 1)},
+		"region が each.key でない":             {mainFile, strings.Replace(analyzerMainTF, "region        = each.key\n", "", 1)},
+		"analyzer_name が var.name でない":      {mainFile, strings.Replace(analyzerMainTF, "analyzer_name = var.name", "analyzer_name = \"x\"", 1)},
+		"type が ACCOUNT":                    {mainFile, strings.Replace(analyzerMainTF, "\"ORGANIZATION\"", "\"ACCOUNT\"", 1)},
+		"type が無い":                          {mainFile, strings.Replace(analyzerMainTF, "type          = \"ORGANIZATION\"\n", "", 1)},
+		"type が literal でない":                {mainFile, strings.Replace(analyzerMainTF, "\"ORGANIZATION\"", "var.type", 1)},
+		"analyzer の resource が無い":           {mainFile, "locals {}\n"},
+		"module が count を持つ":                {analyzerFile, strings.Replace(analyzerTF, "source = \"./internal/access-analyzer\"", "source = \"./internal/access-analyzer\"\n\tcount = 0", 1)},
+		"module が for_each を持つ":             {analyzerFile, strings.Replace(analyzerTF, "source = \"./internal/access-analyzer\"", "source = \"./internal/access-analyzer\"\n\tfor_each = toset([])", 1)},
+		"module の name が local の名前でない":      {analyzerFile, strings.Replace(analyzerTF, "name    = local.organization_analyzer_name", "name    = \"x\"", 1)},
+		"regions が module の output を引かない":   {analyzerFile, strings.Replace(analyzerTF, "module.default_regions.used_by_partition[data.aws_partition.current.partition]", "toset([\"us-east-1\"])", 1)},
+		"regions が by_partition（全リージョン）を引く": {analyzerFile, strings.Replace(analyzerTF, ".used_by_partition[", ".by_partition[", 1)},
+		"local の名前が無い":                      {analyzerFile, strings.Replace(analyzerTF, "organization_analyzer_name = ", "other = ", 1)},
+		"module access_analyzer が無い":        {analyzerFile, "locals {\n\torganization_analyzer_name = \"${var.project}-x\"\n}\n"},
 	} {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -151,6 +152,36 @@ func Test_readAnalyzerDecl(t *testing.T) {
 		_, err := readAnalyzerDecl(o)
 		require.ErrorIs(t, err, errHCL)
 	})
+}
+
+func Test_refsUsedRegions(t *testing.T) {
+	t.Parallel()
+
+	attr := func(t *testing.T, src string) *hclsyntax.Attribute {
+		t.Helper()
+
+		f, d := hclsyntax.ParseConfig([]byte("x = "+src+"\n"), "t.tf", hcl.InitialPos)
+		require.False(t, d.HasErrors())
+
+		body, ok := f.Body.(*hclsyntax.Body)
+		require.True(t, ok)
+
+		return body.Attributes["x"]
+	}
+
+	assert.True(t, refsUsedRegions(attr(t, "module.r.used_by_partition[data.aws_partition.current.partition]")))
+
+	for _, src := range []string{
+		"module.r.by_partition[data.aws_partition.current.partition]",
+		"module.r.used_by_partition",
+		"var.x[\"aws\"]",
+		"module.r.used_by_partition.x[\"aws\"]",
+		"toset([\"us-east-1\"])",
+	} {
+		assert.False(t, refsUsedRegions(attr(t, src)), src)
+	}
+
+	assert.False(t, refsUsedRegions(nil))
 }
 
 func Test_isLocalRef(t *testing.T) {
@@ -382,6 +413,21 @@ func Test_checkOrgAnalyzers(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkOrgAnalyzers(analyzerOptions(), testClient(f), &out), errPrecondition)
+		assert.Empty(t, calledRegionsOf(f, listOrgAnalyzers))
+	})
+
+	t.Run("regions が全リージョンの by_partition を引けば、一覧を読まずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		f := analyzerWorld(t)
+		files := analyzerFiles()
+		files[path.Join(testUsecase, analyzerFile)] = strings.Replace(analyzerTF, ".used_by_partition[", ".by_partition[", 1)
+		o := analyzerOptions()
+		o.readFile = readFiles(files)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkOrgAnalyzers(o, testClient(f), &out), errDeclShape)
 		assert.Empty(t, calledRegionsOf(f, listOrgAnalyzers))
 	})
 
