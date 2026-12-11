@@ -1846,6 +1846,17 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		require.ErrorIs(t, err, errNG)
 	})
 
+	t.Run("書く直前より1ミリ秒新しい時刻を秒の数で書いた OK は戻ったと数える", func(t *testing.T) {
+		t.Parallel()
+
+		// 1796947200.004 は浮動小数点を経ると .004 よりわずかに小さく読めるので、切り捨てでなく最も近いミリ秒に丸めることも見る。
+		before := usageState("OK", "2026-12-11T00:00:00.003Z")
+		newer := ok(strings.Replace(string(usageState("OK", usageBefore).stdout), `"StateUpdatedTimestamp":"`+usageBefore+`"`, `"StateUpdatedTimestamp":1796947200.004`, 1))
+		f := world(t, before, before, newer)
+		_, err := run(t, usageOptions(usageAlarmTF), f)
+		require.NoError(t, err)
+	})
+
 	t.Run("書く直前より古い時刻の OK は戻ったと数えない", func(t *testing.T) {
 		t.Parallel()
 
