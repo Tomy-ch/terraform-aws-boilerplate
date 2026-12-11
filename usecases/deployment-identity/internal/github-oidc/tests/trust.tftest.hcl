@@ -242,3 +242,17 @@ run "role_arns_do_not_read_computed_arn" {
     error_message = "role_arns が、role の名前ではなく computed の arn から組まれています。"
   }
 }
+
+run "oidc_provider_arn_does_not_read_computed_arn" {
+  command = plan
+
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws:iam::210987654321:oidc-provider/computed" }
+  }
+
+  assert {
+    condition     = output.oidc_provider_arn == "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+    error_message = "oidc_provider_arn が、issuer の URL ではなく computed の arn から組まれています。"
+  }
+}

@@ -40,7 +40,7 @@ decl := {
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
 		"inspector-scans": ["Sandbox", "PolicyStaging"],
-		"guardduty-enablement": ["Sandbox", "PolicyStaging"],
+		"guardduty-enablement": ["Security", "Workloads", "Sandbox", "PolicyStaging", "Management"],
 	},
 	"guardduty": {"features": guardduty_features, "runtime_agents": guardduty_agents},
 	"inspector": {"scan_types": ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"], "lambda_code_unavailable_regions": ["us-west-1"]},
@@ -241,7 +241,7 @@ valid_docs := {
 ou(name, key, id) := change(sprintf("module.o.aws_organizations_organizational_unit.%s[%q]", [key, name]), "aws_organizations_organizational_unit", {"id": id, "name": name})
 
 base := [
-	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": enabled_types}),
+	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}], "enabled_policy_types": enabled_types}),
 	ou("Security", "top", "ou-exam-security"),
 	ou("Workloads", "top", "ou-exam-workload"),
 	ou("Sandbox", "top", "ou-exam-sandboxx"),
@@ -280,8 +280,11 @@ policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]",
 # address は policies.tf と同じく「<policy>/<付け先>」にし、付け先が複数の policy で address が重ならないようにする。
 attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/%s\"]", [key, target]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
 
+# 管理アカウントの ID。メンバーのアカウントの ID と重ならない値にする。
+management_id := "management-account"
+
 target_ids := {
-	"Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
+	"Management": management_id, "Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
 	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod", "NonProd": "ou-exam-nonprodx",
 }
 
@@ -2342,7 +2345,7 @@ without_enablement(k) := {"inspector": {"enablement": object.remove(valid_inspec
 
 with_code(v) := with_enablement("lambda_standard_scanning", with_key(valid_inspector_doc.inspector.enablement.lambda_standard_scanning, "lambda_code_scanning", v))
 
-org_with(types) := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": types})
+org_with(types) := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}], "enabled_policy_types": types})
 
 replace_org(rcs, org) := [x | some c in rcs; x := {true: org, false: c}[c.address == "module.o.aws_organizations_organization.this"]]
 
@@ -2411,7 +2414,7 @@ test_violation_inspector_type_not_enabled if {
 }
 
 test_violation_enabled_policy_types_unknown if {
-	org := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]})
+	org := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}]})
 	only(inspector_msgs(fixture.plan(replace_org(inspector_rcs(valid_inspector_doc), org)), decl), "[PLAN-ORG-13] 組織の enabled_policy_types が plan で決まらないか")
 }
 
@@ -2711,12 +2714,81 @@ test_violation_guardduty_block_contents if {
 }
 
 test_violation_guardduty_attached_to_undeclared_target if {
-	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", target_ids.Security)]))
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", target_ids.Prod)]))
 	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
 }
 
 test_violation_guardduty_attached_to_root if {
-	d := with_key(decl, "attachments", object.union(decl.attachments, {"guardduty-enablement": ["Sandbox", "PolicyStaging", "Root"]}))
+	d := with_key(decl, "attachments", object.union(decl.attachments, {"guardduty-enablement": ["Security", "Workloads", "Sandbox", "PolicyStaging", "Management", "Root"]}))
 	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", target_ids.Root)]))
 	only(inspector_msgs(inp, d), "[PLAN-ORG-02] Root に guardduty-enablement が付いています")
+}
+
+# 宣言を保ったまま、実際の付けから1つを落とす（organization-baseline/ADR-0101 決定14）。
+guardduty_without(target) := fixture.plan(array.concat(
+	array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+	array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; not dropped_attachment(a, target)]),
+))
+
+dropped_attachment(a, target) if {
+	a.change.after.policy_id == "p-guardduty-enablement"
+	a.change.after.target_id == target_ids[target]
+}
+
+test_valid_guardduty_attached_to_management if {
+	some a in valid_attachments
+	a.change.after.policy_id == "p-guardduty-enablement"
+	a.change.after.target_id == management_id
+	count(inspector_msgs(valid, decl)) == 0
+}
+
+test_violation_guardduty_attachment_dropped if {
+	every target in ["Security", "Workloads", "Management"] {
+		only(inspector_msgs(guardduty_without(target), decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+	}
+}
+
+test_violation_other_policy_attached_to_management if {
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("deny-root-user", management_id)]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy deny-root-user の付け先")
+}
+
+sandbox_id := [c.change.after.id | some c in base; c.address == sandbox_address][0]
+
+test_violation_management_id_is_member if {
+	rcs := [x |
+		some c in guardduty_rcs(valid_guardduty_doc)
+		x := {true: with_key(c, "change", with_key(c.change, "after", with_key(c.change.after, "master_account_id", sandbox_id))), false: c}[c.address == "module.o.aws_organizations_organization.this"]
+	]
+	fixture.has("[PLAN-ORG-00] 組織の管理アカウントの ID が、宣言のメンバーアカウントの ID と同じです", inspector_msgs(fixture.plan(rcs), decl))
+}
+
+# plan の付け先の ID が宣言の名前と同じ文字列でも、管理アカウントへの付けとは読まない。
+test_violation_management_name_as_target_id if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], array.concat([a | some a in valid_attachments; not dropped_attachment(a, "Management")], [attachment("guardduty-enablement", "Management")])),
+	))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+}
+
+# policy の本体と宣言を残し、GuardDuty の付けだけを全部消すと、実際の付け先を空の集合として報告する。
+test_violation_guardduty_all_attachments_dropped if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; a.change.after.policy_id != "p-guardduty-enablement"]),
+	))
+	msgs := inspector_msgs(inp, decl)
+	only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先 set() が宣言")
+}
+
+# 正しい直の付けを残したまま、宣言の名前と同じ文字列の付け先 ID を足すと、印を付けた付け先が集合に残る。
+test_violation_extra_raw_name_target_kept_with_mark if {
+	every name in ["Management", "Security"] {
+		inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", name)]))
+		msgs := inspector_msgs(inp, decl)
+		only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+		some m in msgs
+		contains(m, sprintf("%s（付け先の ID として解けない）", [name]))
+	}
 }

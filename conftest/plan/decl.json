@@ -743,6 +743,7 @@
       "repository": "module.image_registry.module.repository.aws_ecr_repository.this",
       "lifecycle_policy": "module.image_registry.module.repository.aws_ecr_lifecycle_policy.this",
       "repository_policy": "module.image_registry.module.repository.aws_ecr_repository_policy.this",
+      "key_policy": "module.image_registry.module.kms.aws_kms_key_policy.this",
       "publisher": {
         "role": "module.image_registry.module.repository.aws_iam_role.publisher",
         "policy": "module.image_registry.module.repository.aws_iam_role_policy.publisher",
@@ -1106,8 +1107,11 @@
           "PolicyStaging"
         ],
         "guardduty-enablement": [
+          "Security",
+          "Workloads",
           "Sandbox",
-          "PolicyStaging"
+          "PolicyStaging",
+          "Management"
         ]
       },
       "guardduty": {
@@ -1436,19 +1440,29 @@
       "dev-workload": {
         "resource_policies": [
           {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
-          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"}
+          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
+          {"target": "module.image_registry.module.kms.aws_kms_key.this", "policy": "module.image_registry.module.kms.aws_kms_key_policy.this"}
         ]
       },
       "stg-workload": {
         "resource_policies": [
           {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
-          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"}
+          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
+          {"target": "module.image_registry.module.kms.aws_kms_key.this", "policy": "module.image_registry.module.kms.aws_kms_key_policy.this"}
         ]
       },
       "prd-workload": {
         "resource_policies": [
           {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
-          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"}
+          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
+          {"target": "module.image_registry.module.kms.aws_kms_key.this", "policy": "module.image_registry.module.kms.aws_kms_key_policy.this"}
+        ]
+      },
+      "sandbox-workload": {
+        "resource_policies": [
+          {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
+          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
+          {"target": "module.image_registry.module.kms.aws_kms_key.this", "policy": "module.image_registry.module.kms.aws_kms_key_policy.this"}
         ]
       }
     },

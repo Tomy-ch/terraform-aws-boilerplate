@@ -12,16 +12,16 @@
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。3.16 の `inspector-status` と `inspector-check` は security のアカウントの `<project>-read-only` の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に、`inspector-member-status` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。`inspector-status` と `inspector-member-status` は判定の記号を出さない観測である。3.17 の `guardduty-check` は管理アカウントの profile を、`guardduty-member-check` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。3.16 の `inspector-status` と `inspector-check` は security のアカウントの `<project>-read-only` の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に、`inspector-member-status` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。`inspector-status` と `inspector-member-status` は判定の記号を出さない観測である。3.17 の `guardduty-check` は管理アカウントの profile を、`guardduty-member-check` は対象のアカウント（メンバーか管理アカウント）の `<project>-read-only` の profile を `PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` である
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、管理アカウントには GuardDuty の有効化の policy だけが直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` である
 - Inspector の有効化の policy（`inspector-scans`。型は `INSPECTOR_POLICY`）が Security・Workloads・Sandbox に付き（最終の付け先に Sandbox を含むので、PolicyStaging にも付く）、付け先の OU の下に置く宣言のメンバー（security・log-archive・dev・stg・prd・sandbox）の Inspector の EC2・ECR・Lambda standard の scan が宣言のリージョンで、Lambda code の scan が宣言のリージョンのうち提供の在るリージョンで有効である（3.16）
-- GuardDuty の有効化の policy（`guardduty-enablement`。型は `GUARDDUTY_POLICY`）が Sandbox に付き（PolicyStaging にも付く）、sandbox の GuardDuty が、使うリージョンのそれぞれで、宣言の保護プランと Runtime Monitoring の agent の管理を有効にしている（3.17）
+- GuardDuty の有効化の policy（`guardduty-enablement`。型は `GUARDDUTY_POLICY`）が Security・Workloads・Sandbox に付き（PolicyStaging にも付く）、管理アカウントに直に付き、管理アカウントに GuardDuty の service-linked role が在り、付け先の OU の下に置く宣言のメンバー（security・log-archive・dev・stg・prd・sandbox）と管理アカウントの GuardDuty が、使うリージョンのそれぞれで、宣言の保護プランと Runtime Monitoring の agent の管理を有効にしている（3.17）
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -498,25 +498,30 @@ Inspector の有効化の policy（`inspector-scans`）は、サービスの有�
 
 ### 3.17 GuardDuty の有効化の policy を付けた後に確かめる
 
-GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の policy と同じく、サービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox の実効の policy と detector の状態を読み取りで確かめてから、残りの付け先へ広げる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定4・14、[security-tooling/ADR-0402](../../usecases/security-tooling/docs/adr/0402-guardduty-enablement-by-organization-policy.md)）。どの入口も読み取りだけで、AWS の状態を変えない。型を組織で有効にした時点で、委任管理者のリージョンごとの自動の有効化の設定は当たらなくなる（policy を付ける前でも）。
+GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の policy と同じく、サービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox の実効の policy と detector の状態を読み取りで確かめてから、残りの付け先（Security・Workloads の OU と、直に付ける管理アカウント）へ広げる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定4・14、[security-tooling/ADR-0402](../../usecases/security-tooling/docs/adr/0402-guardduty-enablement-by-organization-policy.md)）。管理アカウントへの付けの前に、同じ apply が管理アカウントに GuardDuty の service-linked role を置く。どの入口も読み取りだけで、AWS の状態を変えない。型を組織で有効にした時点で、委任管理者のリージョンごとの自動の有効化の設定は当たらなくなる（policy を付ける前でも）。
 
-下の 1 と 2 は、既存の組織に付ける変更で行う。新しい組織を一から立てるときは、組織・メンバー・委任管理者の指定・付けが bootstrap の段4 の同じ apply で作られるので、1 を挟めない。3.12 で sandbox の `<project>-read-only` の permission set の profile が使えるようになってから、3 から行う。4 の待つ上限は、その profile が使えるようになった時から数え、5 に書くのは 3 の出力と、初めて `✅` になった時刻だけである。
+経路は2つある。
 
-1. 付ける変更を昇格する前に、基準を観測する。付ける前は、どちらも `❌` の行が出る（型が無効、detector が無い）。出力を、付ける変更の Pull Request に貼る
+- 既存の組織で付け先を変える変更（Sandbox に先に付ける変更と、残りの付け先へ広げる変更）: 1 から行う
+- 新しい組織を一から立てるとき: 組織・メンバー・委任管理者の指定・管理アカウントの service-linked role・すべての付けが bootstrap の段4 の同じ apply で作られるので、1 を挟めない。対象のアカウントの read-only の profile が使えるようになってから（メンバーは 3.12 の後）、3 から行う。4 の待つ上限は、そのアカウントの profile が使えるようになった時から数え、5 に書くのは 3 の出力と、アカウントごとに初めて `✅` になった時刻だけである
+
+確かめる対象のアカウントは、付け先の OU の下に置く宣言のメンバー（広げた後は security・log-archive・dev・stg・prd・sandbox）と、管理アカウントである。Sandbox に先に付ける変更では、sandbox だけである。
+
+1. 付ける変更を昇格する前に、基準を観測する。組織の側の `guardduty-check` は、Root で `GUARDDUTY_POLICY` が有効でなければ Root の行で終わり、policy が無ければ 0 件の誤りで止まる。初めて付けるときは、その出力をそのまま基準として記録する。型が有効で policy が在るときは、付け先の行で付け先の不足を確かめる（付けていない付け先は `❌` になる）。アカウントの側の `guardduty-member-check` の結果は、`✅` でも `❌` でも昇格の前の基準として記録する（GuardDuty が既に有効なアカウントでは、付ける前から `✅` になりうる）。出力を、付ける変更の Pull Request に貼る
 
    ```sh
    make setup-organization-baseline-guardduty-check PROFILE=<管理アカウントの profile>
-   make setup-organization-baseline-guardduty-member-check PROFILE=<sandbox の read-only の profile> MEMBER_ENV=sandbox
+   make setup-organization-baseline-guardduty-member-check PROFILE=<対象のアカウントの read-only の profile> MEMBER_ENV=<env。管理アカウントは admin>
    ```
 
-2. 付ける変更を昇格する。admin の identity の apply が落ちたら止め、CloudTrail で拒まれた操作を確かめる。`CreatePolicy` が拒まれたら、policy を作れる主体が委任管理者だけである見込みで、止めて返す（security-tooling/ADR-0402 の保証範囲）。apply の終わりの時刻を記録する
-3. 付けた後に、1 の2つを打ち直す。`❌` なら時間を置いて打ち直す
-   - `guardduty-check` は、資格情報が組織の管理アカウントでなければ、何も判定せずに止まる。付け先の行が `❌` なら、覆うアカウントと実効の policy の行は判定せずに終える。宣言（`policies.tf` の `guardduty_features`・`guardduty_runtime_agents`・`final_targets` と、委任管理者の指定のリージョンの集合）を literal として読めなければ、AWS を1つも呼ばずに止まる
-   - `guardduty-check` の `✅` の条件: Root で `GUARDDUTY_POLICY` が ENABLED、policy の付け先が宣言（最終の付け先に Sandbox を含むときは PolicyStaging を足す）と、OU の ID と型で一致、policy が覆うアカウントが宣言のメンバーと一致、範囲のメンバーのそれぞれが宣言の OU の直下に在る、範囲のアカウントの実効の policy が、使うリージョンのブロックだけを持ち、どのブロックも宣言の保護プランと agent の管理をすべて `enabled` で持つ、範囲の外のアカウントと管理アカウントに実効の GuardDuty の policy が無い
-   - `guardduty-member-check` は、資格情報のアカウントの ID が、組織へ共有したアカウントの ID の parameter の `MEMBER_ENV` の ID と違うか、アカウントが ACTIVE でなければ、GuardDuty を読まずに止まる。`guardduty-check` も、アカウントを名前でなく同じ parameter の ID で env に対応づける。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる）
-   - `guardduty-member-check` の `✅` の条件: 使うリージョンのそれぞれで detector がちょうど1つ在って ENABLED、基礎の検知（`CLOUD_TRAIL`・`DNS_LOGS`・`FLOW_LOGS`）と宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED、`AWSServiceRoleForAmazonGuardDuty` が在る。policy の保護プランの key と、detector が返す feature の名前の対応は、AWS の文書に書かれていない。入口は名前の対応表を持ち、外れていれば、その保護プランの行が `❌` になり、読んだ名前が出る。そのときは対応表を直す変更を足す
+2. 付ける変更を昇格する。admin の identity の apply が落ちたら止め、CloudTrail で拒まれた操作（`CreatePolicy`・`AttachPolicy`・`CreateServiceLinkedRole`・`GetRole`）を確かめる。`CreatePolicy` が拒まれたら、policy を作れる主体が委任管理者だけである見込みで、止めて返す（security-tooling/ADR-0402 の保証範囲）。apply の終わりの時刻を記録する。apply の後の admin の identity の plan で、GuardDuty の service-linked role に差分が無いことを確かめる。差分が出たら属性ごとに読む。CI の role は、その role の更新・tag・削除を持たない
+3. 付けた後に、1 の入口を対象のアカウントのそれぞれで打ち直す。`❌` なら時間を置いて打ち直す
+   - `guardduty-check` は、資格情報が組織の管理アカウントでなければ、何も判定せずに止まる。付け先の行が `❌` なら、覆うアカウントと実効の policy の行は判定せずに終える。宣言（`policies.tf` の `guardduty_features`・`guardduty_runtime_agents`・`final_targets` と、委任管理者の指定のリージョンの集合）を literal として読めなければ、AWS を1つも呼ばずに止まる。管理アカウントへの直の付けは、宣言の付け先に常に足す（organization-baseline/ADR-0101 決定14）
+   - `guardduty-check` の `✅` の条件: Root で `GUARDDUTY_POLICY` が ENABLED、policy の付け先が宣言（最終の付け先に Sandbox を含むときは PolicyStaging を足す）の OU と ID と型（ORGANIZATIONAL_UNIT）で、管理アカウントと ID と型（ACCOUNT）で一致、OU の付け先が覆うアカウントが宣言のメンバーと一致、範囲のメンバーのそれぞれが宣言の OU の直下に在る、範囲のメンバーと管理アカウントの実効の policy が、使うリージョンのブロックだけを持ち、どのブロックも宣言の保護プランと agent の管理をすべて `enabled` で持つ、範囲の外のメンバーに実効の GuardDuty の policy が無い
+   - `guardduty-member-check` は、メンバーでは資格情報のアカウントの ID が、組織へ共有したアカウントの ID の parameter の `MEMBER_ENV` の ID と違うか、`MEMBER_ENV=admin` では資格情報のアカウントが組織の管理アカウントでないか、その管理アカウントに組織へ共有するアカウントの ID の parameter が無いか、その parameter に宣言のメンバーの env がすべては無いか、アカウントが ACTIVE でなければ、GuardDuty を読まずに止まる。`guardduty-check` も、アカウントを名前でなく同じ parameter の ID で env に対応づける。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる。管理アカウントでは、宣言したリージョンだけを読む）
+   - `guardduty-member-check` の `✅` の条件: 使うリージョンのそれぞれで detector がちょうど1つ在って ENABLED、基礎の検知（`CLOUD_TRAIL`・`DNS_LOGS`・`FLOW_LOGS`）と宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED、`AWSServiceRoleForAmazonGuardDuty` が在る（role の path は見ない）。`MEMBER_ENV=admin` の確かめは、同じ project の名前と構成の parameter を持つ別の組織の管理アカウントを、メンバーの確かめと同じく区別しない。policy の保護プランの key と、detector が返す feature の名前の対応は、AWS の文書に書かれていない。入口は名前の対応表を持ち、外れていれば、その保護プランの行が `❌` になり、読んだ名前が出る。そのときは対応表を直す変更を足す
    - 判定せずに出すもの: feature ごとの `ManagedBy` と、宣言に無い feature（`AI_ANALYST` など）
-4. 待つ上限は、付ける変更の apply の終わりから **24 時間**とする（3.16 の 5 と同じ考え。GuardDuty でこの組織が測った値は無い）。上限を過ぎても `✅` にならなければ、付け先を広げる変更を保留し、sandbox の CloudTrail で GuardDuty と IAM の service-linked role の操作を読む。付けは外さない。外しても GuardDuty は有効のまま残る（GuardDuty User Guide）
-5. 付け先を広げる Pull Request に書くもの: 1 と 3 の出力（行を落とさずに）、apply の終わりの時刻と、初めて `✅` になった時刻
+4. 待つ上限は、付ける変更の apply の終わりから **24 時間**とする（3.16 の 5 と同じ考え。GuardDuty でこの組織が測った値は無い）。新しい組織の経路では、上の経路の説明のとおりアカウントごとに数える。上限を過ぎても `✅` にならないアカウントとリージョンがあれば、それを書いて次の付け先へ広げる変更を保留し、そのアカウントの CloudTrail で GuardDuty と IAM の service-linked role の操作を読む。付けは外さない。外しても GuardDuty は有効のまま残る（GuardDuty User Guide）
+5. 付け先を変える Pull Request に書くもの: 1 と 3 の出力（行を落とさずに）、apply の終わりの時刻と、アカウントごとに初めて `✅` になった時刻。Sandbox に先に付けた回の記録と、残りの付け先へ広げた回の記録は分けて書く
 
 sandbox を PolicyStaging へ移している間（3.7）は、policy は PolicyStaging の写しの付けで sandbox に効き続ける。その間に `guardduty-check` を打つと、sandbox の実効の policy（写しから継いだもの）を見られる。sandbox が宣言の OU（Sandbox）に居ないので、置き場の行は `❌` になる。`guardduty-member-check` が見るのは、その時点の detector と保護プランの値だけである。policy を外しても有効な状態は残るので、`✅` でも、`deny-detection-stop` の下で policy が有効にしたことは示さない。

@@ -35,11 +35,12 @@
 //	                       実効の policy と関連づけと scan type ごとの状態が宣言どおりで、範囲の外と管理アカウントに実効の policy が
 //	                       無いことを確かめる（-usecase、-org-profile）
 //	guardduty-check        GuardDuty の有効化の policy を付けた後: 組織の管理アカウントの資格情報で、Root で GUARDDUTY_POLICY が
-//	                       有効で、policy の付け先と覆うアカウントが宣言と一致し、範囲のアカウントの実効の policy が宣言の
-//	                       リージョンと保護プランのとおりで、範囲のメンバーが宣言の OU の直下に在り、範囲の外と管理アカウントに
-//	                       実効の policy が無いことを確かめる。アカウントは組織が共有するアカウントの ID の対応表で env へ解く
-//	                       （-usecase）
-//	guardduty-member-check -env のメンバーアカウント（対応表の -env の ID と比べる）の資格情報で、宣言のリージョンのそれぞれに
+//	                       有効で、policy の付け先（宣言の OU と、直に付く管理アカウント）と覆うアカウントが宣言と一致し、範囲の
+//	                       アカウントと管理アカウントの実効の policy が宣言のリージョンと保護プランのとおりで、範囲のメンバーが
+//	                       宣言の OU の直下に在り、範囲の外に実効の policy が無いことを確かめる。アカウントは組織が共有する
+//	                       アカウントの ID の対応表で env へ解く（-usecase）
+//	guardduty-member-check -env のメンバーアカウント（対応表の -env の ID と比べる）か管理アカウント（-env admin。組織の管理
+//	                       アカウントと比べ、その対応表に宣言のメンバーの env が揃うことを求める）の資格情報で、宣言のリージョンのそれぞれに
 //	                       detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、
 //	                       GuardDuty の service-linked role が在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
@@ -101,8 +102,8 @@
 //	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-check         使うリージョン（-region と us-east-1）の各リージョンで、security の Macie の session が ENABLED で、
 //	                            委任管理者の組織の設定の autoEnable が true で、共有のアカウントの ID の一覧の security のほかの
-//	                            アカウントのそれぞれがメンバーとして Enabled であることを、読み取りだけで確かめる。自動の機微データ
-//	                            検出の状態は判定せずに出す（-usecase）
+//	                            アカウントのそれぞれがメンバーとして Enabled で、自動の機微データ検出が ENABLED かつメンバーへの
+//	                            自動の有効化が ALL であることを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-members       security の資格情報と、-org-profile の管理アカウントの資格情報で、使うリージョンの各リージョンの、
 //	                            共有のアカウントの ID の一覧の security のほかのアカウントのうち Macie のメンバーでないものを、
 //	                            組織の一覧のメールで委任管理者のメンバーに足す。メールは引数にも出力にも載せない（-usecase）
