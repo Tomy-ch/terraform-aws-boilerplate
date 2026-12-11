@@ -17,7 +17,6 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// realOrgBaseline は、実物の organization-baseline の -usecase のディレクトリ。
 func realOrgBaseline(t *testing.T) string {
 	t.Helper()
 
@@ -58,7 +57,6 @@ func Test_scpProbePlan_real(t *testing.T) {
 	})
 }
 
-// realDecl は、実物の organization-baseline の宣言（ADR-0702 決定17 の但し書き: 一覧が付け先の変更に追随するかを、実物で見る）。
 func realDecl(t *testing.T) stagingDecl {
 	t.Helper()
 
@@ -68,8 +66,6 @@ func realDecl(t *testing.T) stagingDecl {
 	return d
 }
 
-// R4: PR-C1 は deny-detection-stop の付け先を Sandbox へ広げるだけで、一覧を書き換えない。PR-C2 で deny-guardduty-stop を消すと、
-// それを相手に名指す重なりの理由が古くなり、照合が落ちる。
 func Test_scpProbePlan_followsAttachments(t *testing.T) {
 	t.Parallel()
 
@@ -331,7 +327,6 @@ func Test_planStaleProblems(t *testing.T) {
 	}
 }
 
-// coverageOf は、policies の宣言と plan を、staging（staging が true）か deny の受け持ちで照らした結果。
 func coverageOf(t *testing.T, policies string, plan scpPlan, staging bool) error {
 	t.Helper()
 
@@ -365,7 +360,6 @@ func Test_checkSCPCoverage(t *testing.T) {
 		require.NoError(t, coverageOf(t, denyPoliciesTF(t), testDenyPlan(), false))
 	})
 
-	// Action だけを足す変更は項目の食い違いに、Resource や例外だけを変えた変更は値の食い違いになり、互いの文で落ちない（閉じる条件2）。
 	for name, c := range map[string]struct {
 		staging          bool
 		old, replacement string
@@ -507,7 +501,6 @@ func Test_checkSCPCoverage(t *testing.T) {
 	t.Run("ほかの入口が試す文の値の理由は、この入口で古いと読まない", func(t *testing.T) {
 		t.Parallel()
 
-		// deny-baseline-stop は staging の受け持ちの外で、その文の例外の理由（fixture の宣言に無い値）は deny の入口が照らす。
 		plan := testStagingPlan()
 		plan.probes = append(slices.Clone(plan.probes), stagingProbe{policy: baselineStopPolicy, sid: "DenyBaselineStop", action: "config:StopConfigurationRecorder"})
 		plan.exceptions = append(slices.Clone(plan.exceptions), exceptionReason{sids: []string{"DenyBaselineStop"}, operator: "ArnNotLike", value: "arn:other", reason: "r"})
@@ -661,14 +654,12 @@ func Test_requireUsedRegion(t *testing.T) {
 	require.ErrorIs(t, requireUsedRegion(denyOptions(broken), testRegion), errDeclShape)
 }
 
-// stagingRun は、staging-probe の入口を run から起動する。
 func stagingRun(t *testing.T, f *fakeAWS, policies, input string) (string, error) {
 	t.Helper()
 
 	return runEntryOut(t, planDeps(f, input, stagingFiles(policies), testStagingPlan()), "staging-probe", "-usecase", testUsecase)
 }
 
-// denyRun は、organization-baseline-deny-probe の入口を run から起動する。
 func denyRun(t *testing.T, f *fakeAWS, files map[string]string, input string) (string, error) {
 	t.Helper()
 
@@ -862,7 +853,6 @@ func Test_requireOrgDenyCaller(t *testing.T) {
 	})
 }
 
-// withMemberAttachment は、policies の attachments に、メンバーアカウントごとの deny-bootstrap-role の付けを足す。
 func withMemberAttachment(t *testing.T, policies string) string {
 	t.Helper()
 

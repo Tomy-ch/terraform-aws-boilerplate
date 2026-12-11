@@ -500,7 +500,6 @@ func Test_localCount(t *testing.T) {
 	})
 }
 
-// attachmentsTF は、attachments の merge の引数だけを持つ policies.tf の fixture。
 func attachmentsTF(args string) string {
 	return "locals {\n\tattachments = merge(\n" + args + "\n\t)\n}\n"
 }

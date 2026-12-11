@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// probesWhere は、scpProbes のうち keep が受けるもの。
 func probesWhere(keep func(p stagingProbe) bool) []stagingProbe {
 	var out []stagingProbe
 
@@ -23,7 +22,6 @@ func probesWhere(keep func(p stagingProbe) bool) []stagingProbe {
 	return out
 }
 
-// itemsWhere は、scpProbePlan の試さない項目の理由のうち、policy のもの。
 func itemsWhere(policy string) []itemReason {
 	var out []itemReason
 
@@ -37,7 +35,6 @@ func itemsWhere(policy string) []itemReason {
 }
 
 var (
-	// fixtureExclusions は、fixture で試す要求に当たる DenyRootUser と DenyProdResources・DenyUnusedRegions の理由。
 	fixtureExclusions = []stagingUntested{
 		{"DenyRootUser", "root の主体だけに当たる"},
 		{"DenyProdResources", "Prod の資源だけに当たる"},
@@ -48,7 +45,7 @@ var (
 	detectionException = scpProbePlan.exceptions[0]
 )
 
-// testStagingPlan は、stagingFiles(detectionStagedTF(t)) の宣言と合う一覧。deny-detection-stop の要求は scpProbes のものを使う。
+// testStagingPlan は、stagingFiles(detectionStagedTF(t)) と組にして使う。
 func testStagingPlan() scpPlan {
 	return scpPlan{
 		probes: probesWhere(func(p stagingProbe) bool { return p.policy == detectionPolicy }),
@@ -102,8 +99,7 @@ func testDenyPlan() scpPlan {
 	}
 }
 
-// stagingRunWorld は、sandbox の break-glass の資格情報で、PolicyStaging の配置が detectionStagedTF の宣言と合い、書き込みの
-// 試しの要求の対象が無く、testStagingPlan の要求が respond の応答を返す世界。
+// stagingRunWorld は、sandbox の break-glass のセッション、PolicyStaging の配置、各要求の前提が成り立つ世界。
 func stagingRunWorld(t *testing.T, respond func(p stagingProbe) awsResult) *fakeAWS {
 	t.Helper()
 
@@ -153,7 +149,6 @@ func sandboxPlacementReads() map[string]awsResult {
 	}
 }
 
-// withProfile は、m の呼び出しを、-org-profile の profile の client からのものにする。
 func withProfile(m map[string]awsResult, profile string) map[string]awsResult {
 	out := make(map[string]awsResult, len(m))
 	for k, v := range m {
@@ -167,8 +162,7 @@ func placementCall(target, kind string) string {
 	return "organizations list-policies-for-target --target-id " + target + " --filter " + kind
 }
 
-// denyRunWorld は、denyReads の前提と sandbox の通常の配置が成り立ち、testDenyPlan の要求の前提が崩れておらず、要求が respond
-// の応答を返す世界。
+// denyRunWorld は、sandbox の break-glass のセッション、通常の配置、各要求の前提が成り立つ世界。
 func denyRunWorld(t *testing.T, respond func(p stagingProbe) awsResult) *fakeAWS {
 	t.Helper()
 
@@ -189,7 +183,6 @@ func denyRunWorld(t *testing.T, respond func(p stagingProbe) awsResult) *fakeAWS
 	return newFakeAWS(t, m)
 }
 
-// planDeps は、plan を一覧に使う deps。
 func planDeps(f *fakeAWS, input string, files map[string]string, plan scpPlan) deps {
 	d := testDeps(f, input, nil)
 	d.readFile = readFiles(files)
@@ -198,7 +191,6 @@ func planDeps(f *fakeAWS, input string, files map[string]string, plan scpPlan) d
 	return d
 }
 
-// runEntryOut は、name の入口を args で run から起動し、出力と結果を返す。
 func runEntryOut(t *testing.T, d deps, name string, args ...string) (string, error) {
 	t.Helper()
 

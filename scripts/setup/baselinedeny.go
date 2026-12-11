@@ -13,13 +13,11 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// deny-baseline-stop の確かめ（account-baseline/ADR-0201 の検証方法）が、同じ値の put に読む account-baseline の宣言。
 const (
 	baselineStopPolicy = "deny-baseline-stop"
 	maxPort            = 65535
 	// denyProbeSuffix は、確かめの要求が名指す、存在しないはずの名前の末尾。
-	denyProbeSuffix = "-deny-probe"
-	// accountBaselineFromOrgBaseline は、-usecase（usecases/organization-baseline）から account-baseline への道。
+	denyProbeSuffix                = "-deny-probe"
 	accountBaselineFromOrgBaseline = "../account-baseline"
 	regionalControlsFile           = "internal/regional-controls/main.tf"
 	accountControlsFile            = "internal/account-controls/main.tf"

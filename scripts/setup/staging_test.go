@@ -250,7 +250,6 @@ const stagingAccountsTF = `locals {
 }
 `
 
-// orgEnvMainTF は、organization-baseline を呼ぶ root（env/admin/identity）の main.tf の、bootstrapping を渡す形だけを持つ fixture。
 const orgEnvMainTF = `module "organization_baseline" {
 	source = "../../../usecases/organization-baseline"
 
@@ -258,7 +257,6 @@ const orgEnvMainTF = `module "organization_baseline" {
 }
 `
 
-// orgEnvMainFile は、testUsecase から見た orgEnvMainTF の置き場。
 var orgEnvMainFile = path.Join(testUsecase, envRootsFromSectool, orgRootEnv, "main.tf")
 
 func stagingFiles(policies string) map[string]string {

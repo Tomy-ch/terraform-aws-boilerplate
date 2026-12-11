@@ -9,8 +9,7 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// errNothingToProbe は、受け持ちの SCP の文がどれも試さない理由を持つので、試す要求が無いこと。試したことにはしないので、
-// 成功として返さない。
+// errNothingToProbe は、通常の配置の SCP の一覧が宣言と合い、打つ要求が0件であること。
 var errNothingToProbe = xerrors.New("受け持ちの SCP の拒否を試す要求はありません")
 
 // scpItem は、SCP の文の、宣言された Action（NotAction の文は NotAction）の項目の1つ。iam:Delete* のような項目は、そのまま
@@ -36,8 +35,8 @@ type statementReason struct {
 	policy, sid, reason string
 }
 
-// overlapReason は、相手の文の項目 with が同じ配置で効く間だけ、項目を試さない理由。両方の文が同じ要求を拒みうるので、拒否の
-// 出どころを見分けられない。相手の policy が配置で効かなくなれば理由は効かず、相手が宣言から消えれば照合が落とす。
+// overlapReason は、with の policy が同じ配置で効き、拒否の出どころを見分けられない間だけ使う。with の項目が宣言から消えれば
+// 照合は落ちる。
 type overlapReason struct {
 	policy, sid, item string
 	with              scpItem
@@ -53,7 +52,7 @@ type scpPlan struct {
 	wildcards  []itemReason
 	statements []statementReason
 	overlaps   []overlapReason
-	// exclusions は、試す要求の Action と名前に当たりうるが、打つ前の確かめで当たらないと決まる文（Sid）と、その確かめ。
+	// exclusions は、試す要求の Action と名前に当たりうる別の文の Sid と、その文の拒否を外せる理由。
 	exclusions []stagingUntested
 	// values と exceptions の照合規則は valueProblems を参照。
 	values     []valueReason
@@ -89,9 +88,8 @@ func stagingScope(d stagingDecl) probeScope {
 	return s
 }
 
-// denyScope は、organization-baseline-deny-probe の受け持ち: 通常の配置の sandbox に効く SCP。付け先に Sandbox を含む SCP と、
-// Root に付く SCP と、sandbox が立ち上げ中でなければメンバーごとに付く SCP。Sandbox を含む SCP が無ければ、Root の SCP だけが
-// 残っても受け持ちとして読まない（errDeclShape）。sandbox が立ち上げ中なら、通常の配置の前提の外なので errPrecondition。
+// denyScope は、通常の配置の sandbox に効く SCP を受け持つ。最終の付け先に Sandbox を含む SCP が無ければ errDeclShape。
+// メンバーごとの付けが宣言され、sandbox が立ち上げ中なら errPrecondition。
 func denyScope(d stagingDecl) (probeScope, error) {
 	sandbox := scpsOf(d, d.mirrored)
 	if len(sandbox) == 0 {
@@ -117,7 +115,6 @@ func alwaysOn(d stagingDecl) []string {
 	return out
 }
 
-// scpsOf は、policies のうち SCP（service_control_policies に在る）のもの。
 func scpsOf(d stagingDecl, policies []string) []string {
 	var out []string
 
@@ -136,7 +133,6 @@ func sortedUnique(s []string) []string {
 	return slices.Compact(s)
 }
 
-// declaredItem は、要求が試す宣言の項目。書かなければ要求の Action そのもの。
 func (p stagingProbe) declaredItem() string {
 	if p.item != "" {
 		return p.item
@@ -158,7 +154,6 @@ func isWildcard(item string) bool {
 	return strings.ContainsAny(item, "*?")
 }
 
-// activeOverlap は、項目 i を、相手の項目が scope で効くので試さない理由。
 func activeOverlap(plan scpPlan, scope probeScope, i scpItem) (overlapReason, bool) {
 	for _, o := range plan.overlaps {
 		if o.policy == i.policy && o.sid == i.sid && o.item == i.item && slices.Contains(scope.effective, o.with.policy) {
@@ -261,7 +256,6 @@ func planStaleProblems(d stagingDecl, plan scpPlan) []string {
 	return problems
 }
 
-// countItem は、list の理由のうち、項目 i を名指すものの数。
 func countItem(list []itemReason, i scpItem) int {
 	count := 0
 
@@ -278,10 +272,8 @@ func countItem(list []itemReason, i scpItem) int {
 	return count
 }
 
-// checkSCPCoverage は、一覧が宣言と合うかを scope について確かめる。受け持ちの文の項目のそれぞれが、試す要求と理由（試さない
-// 理由か、効いている重なりの理由）のちょうど一方を持つこと、試すワイルドカードの項目がほかの一致する Action を打たない理由を
-// 持つこと、試す要求を持たない文が文全体の理由を持つこと、試す要求の名前が文に当たり、効いているほかの文に当たらないか当たらないと
-// 決まること、試す文の値が覆われること（valueProblems）。合わなければ errDeclShape。合っていて試す要求が0件なら scope.nothing。
+// checkSCPCoverage は、一覧の全体の参照と、scope が受け持つ文の試し方を宣言と照らす。合わなければ errDeclShape、合っていて
+// 打つ要求が0件なら scope.nothing。
 func checkSCPCoverage(d stagingDecl, plan scpPlan, scope probeScope, n stagingNames) error {
 	problems := planStaleProblems(d, plan)
 
@@ -398,7 +390,7 @@ func checkSCPCoverage(d stagingDecl, plan scpPlan, scope probeScope, n stagingNa
 	return nil
 }
 
-// otherProbedSids は、一覧が要求を持つ文のうち、sids に無いもの。ほかの入口が受け持つ文の値の理由を、この入口で古いと読まない。
+// otherProbedSids は、この照合の外の文の値の理由を、古い理由として扱わないために使う。
 func otherProbedSids(plan scpPlan, sids []string) []string {
 	var out []string
 
@@ -432,7 +424,6 @@ func scopeOverlapProblems(d stagingDecl, plan scpPlan, scope probeScope, p stagi
 	return problems
 }
 
-// printSCPUntested は、scope が受け持つ文のうち、試さない文と項目を理由を添えて出す。
 func printSCPUntested(w io.Writer, plan scpPlan, scope probeScope) {
 	fmt.Fprintln(w, "# 試さないもの")
 
@@ -467,7 +458,7 @@ func printSCPUntested(w io.Writer, plan scpPlan, scope probeScope) {
 	}
 }
 
-// runSCPProbe は、p の前提を読み、崩れていなければ要求を打って、拒否を判定した行を r に足す。前提を読めない行は打たずに ❌ にする。
+// runSCPProbe は、前提が崩れているか確かめられない要求を打たず、❌ の行を足して nil を返す。
 func runSCPProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
 	label := probeLabel(p, n)
 
@@ -502,9 +493,8 @@ func runSCPProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
 	return nil
 }
 
-// requireSandboxBreakGlass は、staging-probe の前提: 資格情報が sandbox のアカウントの break-glass の role のセッションで、管理アカウントの
-// 資格情報（o.orgAWS）で読んだ sandbox の配置が PolicyStaging の宣言と一致すること。崩れていれば、試しの要求を1つも打たずに止める。
-// 試す要求が無ければ、前提の読み取りだけを起動し、前提の行と試さないものを出して errNothingStaged で止める（reportNothingStaged）。
+// requireSandboxBreakGlass は、sandbox の break-glass のセッションと PolicyStaging の配置を確かめる。試す要求が無ければ、
+// 資格情報の前提と試さないものを出し、読み取りの失敗か errNothingStaged を返す。
 func requireSandboxBreakGlass(o options, plan scpPlan, c *client, profile string, w io.Writer) error {
 	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
 	if err != nil {
@@ -549,7 +539,6 @@ func requireSandboxBreakGlass(o options, plan scpPlan, c *client, profile string
 	return nil
 }
 
-// reportNothingStaged は、試す要求が無いときの、資格情報の前提の行と試さないもの。
 func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan scpPlan, scope probeScope, s sandboxSession) error {
 	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
 	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
@@ -587,8 +576,7 @@ func requireUsedRegion(o options, region string) error {
 	return nil
 }
 
-// probeSCP は、scope の要求を、n の名前で1つずつ打ち、拒まれたかを出す。要求はどれも拒まれたときに何も変えない形にし、その前提を
-// 読めない要求は打たない。
+// probeSCP は、拒まれなくても何も変えない要求だけを打ち、拒否を判定する。その前提を読み取りで確かめられない要求は打たない。
 func probeSCP(o options, d stagingDecl, plan scpPlan, scope probeScope, c *client, t *terminal, n stagingNames, title string) error {
 	if err := checkSCPCoverage(d, plan, scope, n); err != nil {
 		return err

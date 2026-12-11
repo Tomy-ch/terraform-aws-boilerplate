@@ -629,7 +629,6 @@ func (n stagingNames) probeName() string {
 	return n.project + n.probeSuffix()
 }
 
-// probeSuffix は、要求が名指す存在しないはずの名前の末尾。
 func (n stagingNames) probeSuffix() string {
 	if n.suffix == "" {
 		return stagingSuffix
@@ -1076,13 +1075,11 @@ func unreadable(line string, err error) string {
 	return line + "（読めない: " + err.Error() + "）"
 }
 
-// probeLabel は、試しの要求の行の見出し。
 func probeLabel(p stagingProbe, n stagingNames) string {
 	return p.policy + " / " + p.sid + ": aws " + op(p.args(n)) + " " + resourceName(p.resource(n), n.account)
 }
 
-// resourceName は、ARN の最後の / か : の後ろ（資源の名前か ID）。同じ文・同じ操作の要求を見分けるために出す。名前に account の
-// ID が含まれれば伏せる。
+// resourceName は、同じ文・同じ操作の要求を見分ける表示の名前を返し、その中のアカウント ID を伏せる。
 func resourceName(arn, account string) string {
 	name := arn[strings.LastIndexAny(arn, "/:")+1:]
 	if account == "" {
@@ -1107,7 +1104,7 @@ func readPolicyTypes(readFile func(string) ([]byte, error), dir string) ([]strin
 	return literalStrings(org.Body.Attributes["enabled_policy_types"])
 }
 
-// setDiff は、want に在って got に無いものと、got に在って want に無いものを、整列して返す。
+// setDiff は、整列した不足分と余剰分を、この順で返す。
 func setDiff(want, got []string) ([]string, []string) {
 	var missing, extra []string
 
@@ -1140,7 +1137,6 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 	return checkPlacement(o, c, w, decl, stagingOU)
 }
 
-// sandboxOU は、sandbox の通常の配置の OU。
 const sandboxOU = "Sandbox"
 
 // policiesFor は、keys（policy の key）を、直接の付けとして読む "<種類>/<project>-<key>" にする。
@@ -1193,7 +1189,6 @@ func attachedTo(c *client, target string, types []string) ([]string, error) {
 	return attached, nil
 }
 
-// checkAttached は、attached が want と一致する行を r に足し、ずれを w に出す。
 func checkAttached(r *report, w io.Writer, want, attached []string, line string) {
 	missing, extra := setDiff(want, attached)
 	r.check(len(missing) == 0 && len(extra) == 0, line)

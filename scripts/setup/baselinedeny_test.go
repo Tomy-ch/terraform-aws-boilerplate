@@ -161,7 +161,6 @@ func denyOptions(files map[string]string) options {
 	return o
 }
 
-// denyValuesOf は、fixture の account-baseline の、同じ値の put に使う値。
 func denyValuesOf(t *testing.T) baselineValues {
 	t.Helper()
 
@@ -171,7 +170,6 @@ func denyValuesOf(t *testing.T) baselineValues {
 	return v
 }
 
-// denyNamesOf は、organization-baseline-deny-probe が使う名前（末尾は denyProbeSuffix）。
 func denyNamesOf(t *testing.T) stagingNames {
 	t.Helper()
 

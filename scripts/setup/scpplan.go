@@ -6,7 +6,6 @@ import (
 	"slices"
 )
 
-// scpProbePlan の要求と理由が名指す policy と、共有する理由の文。
 const (
 	detectionPolicy  = "deny-detection-stop"
 	governancePolicy = "protect-governance-roles"
@@ -27,7 +26,6 @@ const (
 	reasonSamlRest       = "ほかの iam:Delete* の Action は SAML provider への要求にならない。SAML provider への削除は DeleteSAMLProvider だけである"
 )
 
-// governanceItems は、protect-governance-roles の文の宣言の項目。
 var governanceItems = []string{"iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"}
 
 // unusedRegionExclusions は、DenyUnusedRegions の NotAction の項目（AWS の例の SCP が要求のリージョンで拒まない Action）。
@@ -111,8 +109,7 @@ func regionEnabledByDefaultPre(c *client, n stagingNames) (string, error) {
 	return "", nil
 }
 
-// scpProbeWrites は、staging-probe と organization-baseline-deny-probe の client に許す書き込みの操作。scpProbes の書き込みの
-// 操作とちょうど一致する（main_test が照らす）。
+// scpProbeWrites は、staging-probe と organization-baseline-deny-probe の client に許す書き込みの操作。
 var scpProbeWrites = []string{
 	"guardduty update-filter", "inspector2 update-filter", "macie2 update-findings-filter", "securityhub delete-finding-aggregator",
 	configCLI + " delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail", "logs delete-retention-policy",
@@ -123,9 +120,7 @@ var scpProbeWrites = []string{
 	"iam delete-account-alias",
 }
 
-// scpProbes は、scpProbePlan の試す要求。どの入口が打つかは、要求の policy と付け先の宣言から決まる。
 var scpProbes = []stagingProbe{
-	// deny-detection-stop（security-tooling/ADR-0201）
 	{
 		policy: detectionPolicy, sid: "DenyGuardDutyChange", action: "guardduty:UpdateFilter", operation: "UpdateFilter",
 		resource: func(n stagingNames) string {
@@ -224,7 +219,6 @@ var scpProbes = []stagingProbe{
 	ruleProbe(func(n stagingNames) string { return n.decl.guardDutyNotification }),
 	ruleProbe(func(n stagingNames) string { return n.notificationName() }),
 
-	// protect-governance-roles（organization-baseline/ADR-0101）
 	withDeleteItem(deleteRolePolicyProbe(governancePolicy, "DenyBreakGlassRoleChange", func(n stagingNames) (string, string) {
 		return n.decl.breakGlassPath, n.decl.breakGlassRole
 	})),
@@ -244,7 +238,6 @@ var scpProbes = []stagingProbe{
 		return []string{"iam", "get-saml-provider", "--saml-provider-arn", identityCenterSamlARN(n)}
 	}, func(n stagingNames) string { return "SAML provider " + identityCenterSamlName(n) }),
 
-	// deny-guardduty-stop
 	{
 		policy: "deny-guardduty-stop", sid: "DenyGuardDutyStop", action: "guardduty:DeleteDetector", operation: "DeleteDetector",
 		resource: func(n stagingNames) string { return n.arn("guardduty", n.region, "detector/"+stagingDetectorID) },
@@ -254,7 +247,6 @@ var scpProbes = []stagingProbe{
 		pre: guardDutyDetectorPre,
 	},
 
-	// deny-enable-region（account-baseline/ADR-0201 決定4）
 	{
 		policy: "deny-enable-region", sid: "DenyEnableRegion", action: "account:EnableRegion", operation: "EnableRegion",
 		resource: func(n stagingNames) string { return n.arn("account", "", "account") },
@@ -262,7 +254,6 @@ var scpProbes = []stagingProbe{
 		pre:      regionEnabledByDefaultPre,
 	},
 
-	// deny-baseline-stop（account-baseline/ADR-0201）
 	configRecorderProbe("config:StopConfigurationRecorder", "StopConfigurationRecorder", "stop-configuration-recorder"),
 	configRecorderProbe("config:DeleteConfigurationRecorder", "DeleteConfigurationRecorder", "delete-configuration-recorder"),
 	{
@@ -333,18 +324,16 @@ var scpProbes = []stagingProbe{
 	},
 }
 
-// withDeleteItem は、p が試す宣言の項目を iam:Delete* にする（protect-governance-roles の文を、具体の削除の Action で試すとき）。
+// withDeleteItem は、具体の削除の要求を、protect-governance-roles のワイルドカードの項目に対応づける。
 func withDeleteItem(p stagingProbe) stagingProbe {
 	p.item = "iam:Delete*"
 
 	return p
 }
 
-// scpProbePlan は、staging-probe と organization-baseline-deny-probe が使う一覧。
 var scpProbePlan = scpPlan{
 	probes: scpProbes,
 	items: slices.Concat([]itemReason{
-		// deny-detection-stop
 		{detectionPolicy, "DenyGuardDutyChange", []string{"guardduty:CreateDetector", "guardduty:CreateFilter", "guardduty:CreateIPSet", "guardduty:CreateTrustedEntitySet"}, reasonCreate},
 		{detectionPolicy, "DenyGuardDutyChange", []string{"guardduty:DeleteMembers", "guardduty:DisassociateMembers", "guardduty:StopMonitoringMembers", "guardduty:UpdateMemberDetectors", "guardduty:UpdateOrganizationConfiguration"}, reasonMember},
 		{detectionPolicy, "DenyGuardDutyChange", []string{"guardduty:UpdateIPSet", "guardduty:UpdateMalwareScanSettings", "guardduty:UpdateTrustedEntitySet"}, reasonChange},
@@ -397,7 +386,6 @@ var scpProbePlan = scpPlan{
 		{detectionPolicy, "DenyGuardDutyNotificationKeyChange", []string{"kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"}, reasonKMSKey},
 		{detectionPolicy, "DenyGuardDutyNotificationAliasChange", []string{"kms:DeleteAlias", "kms:UpdateAlias"}, reasonAlias},
 
-		// 通常の配置の sandbox に効く SCP
 		{"deny-leave-and-close", "DenyLeaveOrganizationAndCloseAccount", []string{"account:CloseAccount", "organizations:LeaveOrganization"}, "拒まれなければアカウントを閉じるか、組織から離れる"},
 		{"deny-bootstrap-role", "DenyOrganizationAccountAccessRole", []string{"*"}, "Condition の主体（OrganizationAccountAccessRole と立ち上げの読み取りの role）にだけ当たり、試しの主体（break-glass の role）は当たらない"},
 		{"deny-state-write", "DenyStateWriteExceptCi", []string{"s3:DeleteObject*", "s3:PutObject*", "s3:Replicate*", "s3:RestoreObject"}, "例外が break-glass の role を含み、試しの主体では拒否を見られない"},

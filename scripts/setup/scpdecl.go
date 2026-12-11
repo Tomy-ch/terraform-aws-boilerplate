@@ -300,10 +300,8 @@ type exceptionReason struct {
 	reason          string
 }
 
-// valueProblems は、試す文（sids）の各値が要求か values の理由のちょうど一方で覆われるかを確かめる。others（ほかの入口が試す文）を
-// 名指す理由は、ここでは照らさない。
-// 拒否から外す主体には、その主体が拒まれないことを試さない理由も exceptions に要る。どちらの理由も宣言にある値を指す。
-// 文から外れる要求は、その文を確かめる要求として扱えない。
+// valueProblems は、試す文（sids）の値を要求か理由と照らし、主体の例外は exceptions の理由と照らす。others にだけ属する文の
+// 理由は照らさない。
 func valueProblems(statements map[string]stagingStatement, sids, others []string, claims []valueClaim, values []valueReason,
 	exceptions []exceptionReason, p probeContext, project string,
 ) []string {
@@ -412,9 +410,8 @@ type attachmentScope struct {
 	member string
 }
 
-// readAttachmentScope は、locals の attachments の merge の引数を、PolicyStaging の付け（"<policy>/policy-staging"）、写しの付け
-// （"<policy>/policy-staging-sandbox"）、最終の付け先（local.final_targets を回す for 式）、Root の付け、メンバーごとの付けに
-// 分ける。どれにも当たらない引数、Root でない固定の付け、2つ以上のメンバーごとの付けは errDeclShape（知らない付け先の形を読み飛ばさない）。
+// readAttachmentScope は、locals の attachments の merge から、Root とメンバーごとの付けを返す。PolicyStaging・写し・最終の
+// 付け先は知っている形として読み飛ばす。知らない付け方と2つ以上のメンバーごとの付けは errDeclShape。
 func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 	attr, err := singleLocal(body, "attachments")
 	if err != nil {
@@ -518,7 +515,6 @@ func memberAttachment(e *hclsyntax.ForExpr) (string, error) {
 	return policy[0], nil
 }
 
-// keyEndsWithVar は、e が "<prefix>${<v>}" の template であるか。
 func keyEndsWithVar(e hclsyntax.Expression, prefix, v string) bool {
 	t, ok := e.(*hclsyntax.TemplateExpr)
 	if !ok || len(t.Parts) != 2 {
@@ -535,7 +531,6 @@ func keyEndsWithVar(e hclsyntax.Expression, prefix, v string) bool {
 	return ok && len(ref.Traversal) == 1 && ref.Traversal.RootName() == v
 }
 
-// traversesVarAttr は、e が <v>.<attr> そのものであるか。
 func traversesVarAttr(e hclsyntax.Expression, v, attr string) bool {
 	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
 	if !ok || len(t.Traversal) != 2 || t.Traversal.RootName() != v {
@@ -547,7 +542,6 @@ func traversesVarAttr(e hclsyntax.Expression, v, attr string) bool {
 	return ok && a.Name == attr
 }
 
-// notBootstrapping は、e が !contains(var.bootstrapping, <k>) そのものであるか。
 func notBootstrapping(e hclsyntax.Expression, k string) bool {
 	not, ok := e.(*hclsyntax.UnaryOpExpr)
 	if !ok || not.Op != hclsyntax.OpLogicalNot {
@@ -573,7 +567,6 @@ func notBootstrapping(e hclsyntax.Expression, k string) bool {
 	return ok && len(key.Traversal) == 1 && key.Traversal.RootName() == k
 }
 
-// iteratesFinalTargets は、e が local.final_targets を参照するか。
 func iteratesFinalTargets(e hclsyntax.Expression) bool {
 	return slices.ContainsFunc(e.Variables(), func(tr hcl.Traversal) bool {
 		if tr.RootName() != "local" || len(tr) < 2 {
@@ -586,7 +579,6 @@ func iteratesFinalTargets(e hclsyntax.Expression) bool {
 	})
 }
 
-// orgModuleSource は、organization-baseline を呼ぶ module の source の末尾。
 const orgModuleSource = "/usecases/organization-baseline"
 
 // readBootstrapping は、organization-baseline を呼ぶ root（env/admin/identity）の main.tf の、organization-baseline の module の

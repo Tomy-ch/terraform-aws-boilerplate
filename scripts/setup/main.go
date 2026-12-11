@@ -54,14 +54,10 @@
 //	break-glass-usage-check 3.6 の忘れ: break-glass の user のサインインと role の引き受けが45日以内（-usecase）
 //	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
 //	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
-//	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
-//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る。打つ前に、-org-profile
-//	                       （管理アカウント）の資格情報で sandbox の配置を確かめる。試す文が無ければ要求を打たず、前提と
-//	                       試さない一覧を出して 2 で終わる（-usecase・-org-profile）
-//	organization-baseline-deny-probe 3.17: sandbox の break-glass の role の資格情報で、通常の配置の sandbox に効く SCP が拒むべき
-//	                       要求を1つずつ打ち、SCP の明示の拒否で拒まれたかを行ごとに出す。打つ前に、-org-profile の資格情報で
-//	                       sandbox の親が Sandbox で、Root・Sandbox・sandbox に直接付く policy が宣言と一致することを確かめる
-//	                       （-usecase・-org-profile）
+//	staging-probe          3.7 手順2: PolicyStaging の SCP の拒否を確かめる。配置の確かめに -org-profile を使う。試す要求が
+//	                       無ければ前提と試さない一覧を出して 2 で終わる（-usecase・-org-profile）
+//	organization-baseline-deny-probe 3.18: 通常の配置の sandbox で、break-glass の role への SCP の明示の拒否を行ごとに確かめる。
+//	                       配置の確かめに -org-profile を使う（-usecase・-org-profile）
 //	ec2-report             3.15 手順1: report の role の資格情報で、EC2 の account status report を始め、ReportId を出す
 //	                       （-usecase。-env か -ou のちょうど1つ）
 //	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
@@ -203,7 +199,7 @@ type deps struct {
 	gh       ghFunc
 	now      func() time.Time
 	sleep    func(time.Duration)
-	// plan は、staging-probe と organization-baseline-deny-probe の一覧。nil なら scpProbePlan。
+	// plan は、SCP の試しの一覧を差し替える。nil なら scpProbePlan を使う。
 	plan *scpPlan
 }
 
@@ -221,8 +217,7 @@ type options struct {
 	// ou は、Root の直下の OU の名前。reportID は、ec2-report が出した ReportId。
 	ou       string
 	reportID string
-	// plan は、staging-probe と organization-baseline-deny-probe の一覧（runEntry が deps から置く）。
-	plan scpPlan
+	plan     scpPlan
 	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
 	orgProfile string
 	orgAWS     *client

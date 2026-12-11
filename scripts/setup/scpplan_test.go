@@ -23,8 +23,7 @@ func Test_scpProbes(t *testing.T) {
 		}
 	})
 
-	// classifyProbe は応答の operation と Action を要求のものと比べるので、綴りを誤ると実環境でだけ ❌ になる。入口が使う一覧そのものを
-	// 見る。fixture の一覧を見ると、scpProbes から要求が落ちても通る。
+	// fixture だけを見ると、入口が使う scpProbes の要求の欠落や綴りの誤りを見逃す。
 	t.Run("要求の文・項目・Action・operation と引数は固定の値である", func(t *testing.T) {
 		t.Parallel()
 
