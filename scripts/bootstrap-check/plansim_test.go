@@ -1923,7 +1923,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 			return xerrors.Wrap(os.ErrPermission, "open /secret/ops@example.test/detail.txt: disk quota note")
 		}
 		o := opts
-		o.detail = "detail.txt"
+		o.detail = "/given/ident-xyz@example.test/detail.txt"
 
 		var out bytes.Buffer
 
@@ -1934,9 +1934,10 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.NotErrorIs(t, err, errMismatch)
 		assert.Equal(t, 2, exitCode(err))
 
-		for _, v := range []string{"/secret", "@", "quota", "arn:", testAccount} {
+		assert.Equal(t, err.Error()+"\n", out.String())
+
+		for _, v := range []string{"/secret", "@", "quota", "ident-xyz", "arn:", testAccount} {
 			assert.NotContains(t, out.String(), v)
-			assert.NotContains(t, err.Error(), v)
 		}
 	})
 

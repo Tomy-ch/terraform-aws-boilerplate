@@ -568,9 +568,11 @@ func Test_query_keep(t *testing.T) {
 		q.keep("a1\na2\n")
 		q.keep("b1\nb2")
 		q.keep("a1\na3")
+		q.keep("a1\n  a2")
 		q.keep("  a1\na2 ")
+		q.keep("a1\n  a2\n")
 
-		assert.Equal(t, "a1\na2\nb1\nb2\na1\na3\n", q.detail.String())
+		assert.Equal(t, "a1\na2\nb1\nb2\na1\na3\na1\n  a2\n", q.detail.String())
 	})
 
 	t.Run("空白だけの文は書かない", func(t *testing.T) {

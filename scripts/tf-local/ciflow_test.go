@@ -1309,7 +1309,7 @@ func Test_ciRunPermissions(t *testing.T) {
 	t.Run("子が評価できずに終わり、aws の error の文を全文へ足せなければ、両方を残して終了コード 2 で、その文をどこにも出さない", func(t *testing.T) {
 		t.Parallel()
 		body := "An error occurred (ValidationError) when calling the X operation: ContextKeyValues=secret-ctx arn:aws:iam::123456789012:role/r\n"
-		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "2", "permissions.detail": body})
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "公開の行\n", stepCIPermissions + ".rc": "2", "permissions.detail": body})
 		s := state(t)
 		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
 		var out, stderr bytes.Buffer
@@ -1317,22 +1317,26 @@ func Test_ciRunPermissions(t *testing.T) {
 		require.ErrorIs(t, err, errCIPermissionsRun)
 		require.ErrorIs(t, err, errPermissionsDetail)
 		assert.Equal(t, 2, exitCode(err))
-		for _, v := range []string{"ValidationError", "secret-ctx", "arn:", "123456789012"} {
-			assert.NotContains(t, out.String(), v)
-			assert.NotContains(t, stderr.String(), v)
-			assert.NotContains(t, err.Error(), v)
-		}
+		assert.Equal(t, "公開の行\n", out.String())
+		assert.Empty(t, stderr.String())
+		assert.Equal(t, errors.Join(xerrors.Wrapf(errCIPermissionsRun, "bootstrap-check の終了コード %d", 2), errPermissionsDetail).Error(), err.Error())
 	})
 
-	t.Run("全文だけが無ければ、作らずに errPermissionsDetail を足す", func(t *testing.T) {
+	t.Run("全文だけが無ければ、作らずに errPermissionsDetail を足し、その文をどこにも出さない", func(t *testing.T) {
 		t.Parallel()
-		tool, _ := fakeFlow(t, map[string]string{"permissions.detail": "x\n"})
+		body := "An error occurred (ValidationError) when calling the X operation: ContextKeyValues=secret-ctx arn:aws:iam::123456789012:role/r\n"
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "公開の行\n", "permissions.detail": body})
 		s := state(t)
 		s.Out = filepath.Join(t.TempDir(), "o.txt")
-		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissionsRun)
 		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
 		assert.NoFileExists(t, s.Out)
+		assert.Equal(t, "公開の行\n", out.String())
+		assert.Empty(t, stderr.String())
+		assert.Equal(t, errors.Join(errCIPermissionsRun, errPermissionsDetail).Error(), err.Error())
 	})
 
 	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {
