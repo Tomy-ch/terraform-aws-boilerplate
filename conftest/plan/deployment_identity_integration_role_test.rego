@@ -2446,6 +2446,7 @@ test_violation_ops_topic_create_condition_differs if {
 		{"Condition": {}},
 		{"Condition": object.remove(ops_request_tags, ["ForAllValues:StringEquals"])},
 		{"Condition": object.remove(ops_request_tags, ["StringEquals"])},
+		{"Condition": object.remove(ops_request_tags, ["StringLike"])},
 		{"Condition": object.union(ops_request_tags, {"StringEquals": {"aws:RequestTag/tabp:usecase": "private-aws-access"}})},
 		{"Condition": object.union(ops_request_tags, {"StringLike": {"aws:RequestTag/tabp:run": "itpa*"}})},
 		{"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:TagResource"]},
@@ -2458,8 +2459,8 @@ test_violation_ops_topic_create_condition_differs if {
 	# 作成を条件のない文へ戻す。
 	merged := set(by_sid(ops_page_1, "ManageOpsReplicaTopics"), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
 	back := messages_for(ops_input(replaced(without(ops_page_1, "CreateOpsReplicaTopics"), "ManageOpsReplicaTopics", merged), ops_page_2))
-	fixture.has(ops_page_message("07", 0), back)
-	fixture.has(ops_page_message("08", 0), back)
+	fixture.has(sprintf("%sの Allow の文（Sid ManageOpsReplicaTopics）が", [ops_page_message("07", 0)]), back)
+	fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [ops_page_message("08", 0), ["sns:createtopic", "sns:tagresource"], sort(ops_topics)]), back)
 }
 
 # ops-notification の頁の文は、宣言の接頭辞から組む。
@@ -2539,9 +2540,16 @@ test_pass_ops_pages_outside_aws_with_own_region if {
 test_violation_ops_single_east_resource_outside_aws if {
 	every c in ops_outside_cases {
 		regional := ops_without_east(ops_page_1)
-		every sid in ["CreateOpsReplicaTopics", "ManageOpsReplicaTopics", "ManageOpsReplicaKeyAliases", "ManageOpsReplicaScheduleGroups", "ManageOpsReplicaSchedules"] {
+		every sid in ["ManageOpsReplicaTopics", "ManageOpsReplicaKeyAliases", "ManageOpsReplicaScheduleGroups", "ManageOpsReplicaSchedules"] {
 			st := [x | some x in regional; x.Sid == sid][0]
 			extra := object.union(st, {"Resource": array.concat(st.Resource, [sprintf("arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-%s", [lower(sid)])])})
+			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
+		}
+		# topic の文には、us-east-1 の正規の topic の ARN を足す。
+		every sid in ["CreateOpsReplicaTopics", "ManageOpsReplicaTopics"] {
+			st := [x | some x in regional; x.Sid == sid][0]
+			extra := object.union(st, {"Resource": array.concat(st.Resource, [ops_topics[1]])})
 			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
 			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
 		}

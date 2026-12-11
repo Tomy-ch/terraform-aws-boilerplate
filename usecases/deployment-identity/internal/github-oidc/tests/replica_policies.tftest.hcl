@@ -1516,6 +1516,29 @@ run "ops_notification_in_aws_cn" {
     ]
     error_message = "aws-cn の instance の ops-notification の topic の Resource か、4つの一覧の文の region の条件が、provider のリージョンだけではありません。"
   }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement : s if contains(["CreateOpsReplicaTopics", "ManageOpsReplicaTopics"], s.Sid)] == [
+      {
+        Sid      = "CreateOpsReplicaTopics"
+        Effect   = "Allow"
+        Action   = ["sns:CreateTopic", "sns:TagResource"]
+        Resource = ["arn:aws-cn:sns:cn-north-1:111111111111:iton*-sandbox-ops-notification"]
+        Condition = {
+          StringLike                  = { "aws:RequestTag/tabp:run" = "iton*" }
+          StringEquals                = { "aws:RequestTag/tabp:usecase" = "ops-notification" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+        }
+      },
+      {
+        Sid      = "ManageOpsReplicaTopics"
+        Effect   = "Allow"
+        Action   = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"]
+        Resource = ["arn:aws-cn:sns:cn-north-1:111111111111:iton*-sandbox-ops-notification"]
+      },
+    ]
+    error_message = "aws-cn の instance の ops-notification の topic の作成の文と管理の文が、Action・Resource・Condition の分け方のとおりではありません。"
+  }
 }
 
 # ops-notification の頁の長さ（aws の partition で、名前と接頭辞が最も長い入力）。
