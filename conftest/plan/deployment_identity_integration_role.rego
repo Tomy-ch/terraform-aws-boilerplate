@@ -281,6 +281,16 @@ expected_denial_shapes := {deny_shape(x) | some x in array.concat(resident_denia
 	is_string(object.get(tags, "usecase", null))
 }
 
+# 逆向き: 一覧の Deny が inline policy に無ければ落とす（鍵の lockout の迂回の Deny は、ほかの存在の検査を持たない）。
+present_denial_shapes := {deny_shape(s) | some s in statements; object.get(s, "Effect", null) != "Allow"}
+
+deny contains msg if {
+	is_set(expected_denial_shapes)
+	some e in expected_denial_shapes
+	not e in present_denial_shapes
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy に、決定23 の Deny（Action %v、NotAction %v、Resource %v、Condition %v）がありません", [cfg.policy, sort([a | some a in e.action]), sort([a | some a in e.notaction]), sort([r | some r in e.resource]), e.condition])
+}
+
 deny_label(i, s) := sprintf("Sid %v", [s.Sid]) if "Sid" in object.keys(s)
 
 else := sprintf("Sid の無い %d 番目の文", [i + 1])

@@ -1276,3 +1276,15 @@ test_violation_cleanup_resident_denial_action_not_all if {
 		fixture.has(resident_message(c[1]), messages_for(input_with(replaced(valid, c[0].Sid, object.union(c[0], {"Action": "?"})))))
 	}
 }
+
+# 検証の role にだけ置く鍵の lockout の迂回の Deny を、両 role に同じ形で置くと、掃除の role の一覧の外として落ちる。
+test_violation_lockout_denial_in_cleanup if {
+	x := {"Sid": "DenyLockoutSafetyBypass", "Effect": "Deny", "Action": ["kms:CreateKey", "kms:PutKeyPolicy"], "Resource": "*", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}}
+	msgs := messages_for(with_both(array.concat(valid, [x]), array.concat(resident_denials, [x])))
+	fixture.has(cleanup_closed_set_message("Sid DenyLockoutSafetyBypass"), msgs)
+	not fixture.has(differs_message_exact(x), msgs)
+}
+
+test_violation_cleanup_denial_missing if {
+	fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy に、決定24 の Deny（Action [\"*\"]、NotAction []、Resource [\"arn:aws:sqs:*:111111111111:tabp-*\"]", [policy_address]), messages_for(input_with(without(valid, "DenyResidentQueues"))))
+}

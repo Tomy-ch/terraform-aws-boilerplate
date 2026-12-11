@@ -2745,7 +2745,7 @@ test_violation_custom_bus_denial_missing_or_weakened if {
 
 closed_set_message(label) := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（%s）が、決定23 の Deny の一覧のどの文とも", [policy_address, label])
 
-outside_closed_set(msgs) := {m | some m in msgs; not startswith(m, sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（", [policy_address]))}
+outside_closed_set(msgs) := {m | some m in msgs; not startswith(m, sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy", [policy_address]))}
 
 # 常駐 ARN の有無だけを検査すると、同じ Deny に複製 ARN を足しても通る。
 test_violation_denial_widened_to_replica if {
@@ -2806,4 +2806,25 @@ test_violation_custom_bus_denial_widened_to_default_bus if {
 	msgs := messages_for(input_with(replaced(valid, "DenyCustomBusRules", x)))
 	fixture.has(custom_bus_message, msgs)
 	fixture.has(closed_set_message("Sid DenyCustomBusRules"), msgs)
+}
+
+lockout_missing_message := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy に、決定23 の Deny（Action [\"kms:createkey\", \"kms:putkeypolicy\"]", [policy_address])
+
+test_violation_lockout_denial_missing if {
+	fixture.has(lockout_missing_message, messages_for(input_with(without(valid, "DenyLockoutSafetyBypass"))))
+	not fixture.has(lockout_missing_message, messages_for(input_with(valid)))
+}
+
+# 条件だけを外した同じ Action・Resource の文は、無条件に鍵の作成を拒むので一覧の外。
+test_violation_lockout_copy_without_condition if {
+	x := object.union(object.remove(lockout_denial, ["Condition"]), {"Sid": "DenyKeyCreation"})
+	msgs := messages_for(input_with(array.concat(valid, [x])))
+	fixture.has(closed_set_message("Sid DenyKeyCreation"), msgs)
+	not fixture.has(closed_set_message("Sid DenyLockoutSafetyBypass"), msgs)
+}
+
+# 一覧の文に NotResource だけを足すと一覧の外。
+test_violation_canonical_denial_with_not_resource if {
+	x := object.union(sqs_denial, {"NotResource": "arn:aws:sqs:*:111111111111:tabp-keep"})
+	fixture.has(closed_set_message("Sid DenyResidentQueues"), messages_for(input_with(replaced(valid, "DenyResidentQueues", x))))
 }

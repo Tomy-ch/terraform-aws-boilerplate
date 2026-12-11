@@ -342,6 +342,14 @@ deny contains msg if {
 	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy の Deny（%s）が、決定24 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません（検証の role にだけ置く Deny を含む）", [cfg.policy, integration.deny_label(i, s)])
 }
 
+deny contains msg if {
+	is_set(expected_denial_shapes)
+	present := {integration.deny_shape(s) | some s in statements; object.get(s, "Effect", null) != "Allow"}
+	some e in expected_denial_shapes
+	not e in present
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy に、決定24 の Deny（Action %v、NotAction %v、Resource %v、Condition %v）がありません", [cfg.policy, sort([a | some a in e.action]), sort([a | some a in e.notaction]), sort([r | some r in e.resource]), e.condition])
+}
+
 # EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
 # （Action・型・条件の形は検証の role の 01 と同じ表。Action と Resource は表とちょうど同じ集合）。
 ec2_everywhere := integration.ec2_everywhere_in(partition, account)
