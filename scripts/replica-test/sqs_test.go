@@ -14,14 +14,20 @@ import (
 func Test_listQueues(t *testing.T) {
 	t.Parallel()
 
-	list := func(t *testing.T, out string) ([]string, error) {
+	listRaw := func(t *testing.T, out string) ([]string, error) {
 		t.Helper()
 
 		return listQueues(replicatest.NewFakeAWS(t, map[string]replicatest.Result{queuesCall: {Out: out}}).Run, "itst", region)
 	}
 
+	list := func(t *testing.T, out string) ([]string, error) {
+		t.Helper()
+
+		return listRaw(t, wrapped(out))
+	}
+
 	urls := func(list ...string) string {
-		return `{"QueueUrls":["` + strings.Join(list, `","`) + `"],"NextToken":null}`
+		return `{"QueueUrls":["` + strings.Join(list, `","`) + `"]}`
 	}
 	own := queueURL(region, "111111111111", ownQueue)
 
@@ -36,17 +42,29 @@ func Test_listQueues(t *testing.T) {
 		require.Len(t, f.CallArgs, 1)
 		assert.Equal(t, []string{
 			"sqs", "list-queues", "--queue-name-prefix", "itst", "--page-size", "1000",
-			"--query", "{QueueUrls: QueueUrls || `[]`, NextToken: NextToken}", "--region", region, "--output", "json",
+			"--query", "{Response: @}", "--region", region, "--output", "json",
 		}, f.CallArgs[0])
 	})
 
-	t.Run("queue が無い応答（空の配列と null の NextToken）は、空の一覧と読む", func(t *testing.T) {
-		t.Parallel()
+	// queue が無ければ、SQS は QueueUrls を返さない。
+	for name, out := range map[string]string{"QueueUrls の欄が無い": `{}`, "空の配列": `{"QueueUrls":[]}`, "空の配列と null の NextToken": `{"QueueUrls":[],"NextToken":null}`} {
+		t.Run("queue が無い応答（"+name+"）は、空の一覧と読む", func(t *testing.T) {
+			t.Parallel()
 
-		got, err := list(t, `{"QueueUrls":[],"NextToken":null}`)
-		require.NoError(t, err)
-		assert.Empty(t, got)
-	})
+			got, err := list(t, out)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	}
+
+	for name, out := range map[string]string{"空の出力": "", "改行だけの出力": "\n", "JSON でない": `<html>`, "包んでいない応答": `{"QueueUrls":[]}`} {
+		t.Run(name+"は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := listRaw(t, out)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
 
 	for name, n := range map[string]string{
 		"80 文字":            "itst" + strings.Repeat("a", 76),
@@ -63,28 +81,27 @@ func Test_listQueues(t *testing.T) {
 	}
 
 	for name, out := range map[string]string{
-		"空の出力":                      "",
-		"改行だけの出力":                   "\n",
-		"JSON でない":                  `<html>`,
-		"NextToken の欄が無い":           `{"QueueUrls":[]}`,
-		"QueueUrls も NextToken も無い": `{}`,
-		"QueueUrls が null":          `{"QueueUrls":null,"NextToken":null}`,
-		"QueueUrls が配列でない":          `{"QueueUrls":{},"NextToken":null}`,
-		"要素が null":                  `{"QueueUrls":[null],"NextToken":null}`,
-		"続きの頁":                      `{"QueueUrls":[],"NextToken":"t"}`,
-		"続きの頁の欄が空文字":                `{"QueueUrls":[],"NextToken":""}`,
-		"別の region の Queue URL":     urls(queueURL("us-east-1", "111111111111", ownQueue)),
-		"アカウントの形の外の Queue URL":      urls(queueURL(region, "1111", ownQueue)),
-		"アカウントが揃っていない Queue URL":    urls(own, queueURL(region, "222222222222", pastQueue)),
-		"要求した接頭辞の外の常駐の queue":       urls(queueURL(region, "111111111111", "tabp-security-sec-guardduty-dlq"), own),
-		"http の Queue URL":          urls(strings.Replace(own, "https://", "http://", 1)),
-		"旧い形の Queue URL":            urls("https://" + region + ".queue.amazonaws.com/111111111111/" + ownQueue),
-		"名前の後ろに path が続く":           urls(own + "/x"),
-		"名前が文法の外":                   urls(queueURL(region, "111111111111", "itst.b")),
-		"名前が 81 文字":                 urls(queueURL(region, "111111111111", "itst"+strings.Repeat("a", 77))),
-		"FIFO で本体が 76 文字":           urls(queueURL(region, "111111111111", "itst"+strings.Repeat("a", 72)+".fifo")),
-		"同じ Queue URL の要素が2つ":       urls(own, own),
-		"同じ key が2回":                `{"QueueUrls":[],"QueueUrls":["` + own + `"],"NextToken":null}`,
+		"Response の値が JSON でない":  `<html>`,
+		"QueueUrls が null":       `{"QueueUrls":null}`,
+		"QueueUrls が object":     `{"QueueUrls":{}}`,
+		"QueueUrls が false":      `{"QueueUrls":false}`,
+		"QueueUrls が空文字":         `{"QueueUrls":""}`,
+		"要素が null":               `{"QueueUrls":[null]}`,
+		"続きの頁":                   `{"QueueUrls":[],"NextToken":"t"}`,
+		"続きの頁の欄が空文字":             `{"QueueUrls":[],"NextToken":""}`,
+		"IsTruncated が true":     `{"QueueUrls":[],"NextToken":null,"IsTruncated":true}`,
+		"別の region の Queue URL":  urls(queueURL("us-east-1", "111111111111", ownQueue)),
+		"アカウントの形の外の Queue URL":   urls(queueURL(region, "1111", ownQueue)),
+		"アカウントが揃っていない Queue URL": urls(own, queueURL(region, "222222222222", pastQueue)),
+		"要求した接頭辞の外の常駐の queue":    urls(queueURL(region, "111111111111", "tabp-security-sec-guardduty-dlq"), own),
+		"http の Queue URL":       urls(strings.Replace(own, "https://", "http://", 1)),
+		"旧い形の Queue URL":         urls("https://" + region + ".queue.amazonaws.com/111111111111/" + ownQueue),
+		"名前の後ろに path が続く":        urls(own + "/x"),
+		"名前が文法の外":                urls(queueURL(region, "111111111111", "itst.b")),
+		"名前が 81 文字":              urls(queueURL(region, "111111111111", "itst"+strings.Repeat("a", 77))),
+		"FIFO で本体が 76 文字":        urls(queueURL(region, "111111111111", "itst"+strings.Repeat("a", 72)+".fifo")),
+		"同じ Queue URL の要素が2つ":    urls(own, own),
+		"同じ key が2回":             `{"QueueUrls":[],"QueueUrls":["` + own + `"]}`,
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()

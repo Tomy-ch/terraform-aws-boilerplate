@@ -39,8 +39,8 @@ const (
 	ownQueue  = ownRule + "-dlq"
 	pastQueue = pastRule + "-dlq"
 
-	rulesCall  = "events list-rules --event-bus-name default --name-prefix itst --query " + rulesQuery + " --region " + region + " --output json"
-	queuesCall = "sqs list-queues --queue-name-prefix itst --page-size 1000 --query " + queuesQuery + " --region " + region + " --output json"
+	rulesCall  = "events list-rules --event-bus-name default --name-prefix itst --query " + responseQuery + " --region " + region + " --output json"
+	queuesCall = "sqs list-queues --queue-name-prefix itst --page-size 1000 --query " + responseQuery + " --region " + region + " --output json"
 )
 
 func eventsDecl(t *testing.T) declaration {
@@ -53,7 +53,7 @@ func eventsDecl(t *testing.T) declaration {
 }
 
 func targetsCall(rule string) string {
-	return "events list-targets-by-rule --rule=" + rule + " --event-bus-name default --query " + targetsQuery + " --region " + region + " --output json"
+	return "events list-targets-by-rule --rule=" + rule + " --event-bus-name default --query " + responseQuery + " --region " + region + " --output json"
 }
 
 func ruleARNOf(r, name string) string { return "arn:aws:events:" + r + ":111111111111:rule/" + name }
@@ -66,7 +66,7 @@ func rulesOut(t *testing.T, names ...string) replicatest.Result {
 		list = append(list, map[string]string{"Name": n, "Arn": ruleARNOf(region, n), "EventBusName": "default", "State": "ENABLED"})
 	}
 
-	return replicatest.Result{Out: toJSON(t, map[string]any{"Rules": list, "NextToken": nil})}
+	return replicatest.Result{Out: toJSON(t, map[string]any{"Response": map[string]any{"Rules": list}})}
 }
 
 func targetsOut(t *testing.T, ids ...string) replicatest.Result {
@@ -77,14 +77,14 @@ func targetsOut(t *testing.T, ids ...string) replicatest.Result {
 		list = append(list, map[string]string{"Id": id, "Arn": "arn:aws:sns:" + region + ":111111111111:" + id})
 	}
 
-	return replicatest.Result{Out: toJSON(t, map[string]any{"Targets": list, "NextToken": nil})}
+	return replicatest.Result{Out: toJSON(t, map[string]any{"Response": map[string]any{"Targets": list}})}
 }
 
 func queueURL(r, account, name string) string {
 	return "https://sqs." + r + ".amazonaws.com/" + account + "/" + name
 }
 
-// queuesOut は、queuesQuery を通した aws CLI の出力（queue が無くても、空の配列と null の NextToken を持つ）。
+// queuesOut は、responseQuery を通した aws CLI の出力。
 func queuesOut(t *testing.T, names ...string) replicatest.Result {
 	t.Helper()
 
@@ -93,34 +93,53 @@ func queuesOut(t *testing.T, names ...string) replicatest.Result {
 		list = append(list, queueURL(region, "111111111111", n))
 	}
 
-	return replicatest.Result{Out: toJSON(t, map[string]any{"QueueUrls": list, "NextToken": nil})}
+	return replicatest.Result{Out: toJSON(t, map[string]any{"Response": map[string]any{"QueueUrls": list}})}
 }
 
-func Test_eventsPage(t *testing.T) {
+// wrapped は、responseQuery を通した aws CLI の出力（応答を Response の欄に包む）。
+func wrapped(inner string) string { return `{"Response":` + inner + `}` }
+
+func Test_wrappedList(t *testing.T) {
 	t.Parallel()
 
-	t.Run("NextToken が null の object を返す", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct{ raw, want string }{
+		"一覧の欄が在れば、その配列":             {wrapped(`{"Rules":[{"Name":"a"}]}`), `[{"Name":"a"}]`},
+		"一覧の欄が無い応答（0件）は、空の配列":       {wrapped(`{}`), `[]`},
+		"NextToken が null でも受ける":    {wrapped(`{"Rules":[],"NextToken":null}`), `[]`},
+		"NextToken だけの応答も、0件として受ける": {wrapped(`{"NextToken":null}`), `[]`},
+	} {
+		t.Run(name+"を返す", func(t *testing.T) {
+			t.Parallel()
 
-		body, err := eventsPage([]byte(`{"Rules":[],"NextToken":null}`), "events list-rules")
-		require.NoError(t, err)
-		assert.Contains(t, body, "Rules")
-	})
+			got, err := wrappedList([]byte(c.raw), "events list-rules", "Rules")
+			require.NoError(t, err)
+			assert.JSONEq(t, c.want, string(got))
+		})
+	}
 
 	for name, raw := range map[string]string{
-		"空の出力":            ``,
-		"JSON でない":        `<html>`,
-		"NextToken が空でない": `{"Rules":[],"NextToken":"t"}`,
-		"NextToken が空文字":  `{"Rules":[],"NextToken":""}`,
-		"改行だけの出力":         "\n",
-		"NextToken の欄が無い": `{"Rules":[]}`,
-		"ほかの続きの頁の欄":       `{"Rules":[],"NextToken":null,"nextToken":"t"}`,
-		"同じ key が2回":      `{"Rules":[],"Rules":[],"NextToken":null}`,
+		"空の出力":                "",
+		"改行だけの出力":             "\n",
+		"JSON でない":            `<html>`,
+		"包んでいない応答":            `{"Rules":[]}`,
+		"Response のほかの欄を持つ":   `{"Response":{},"x":1}`,
+		"Response が null":     `{"Response":null}`,
+		"Response が配列":        `{"Response":[]}`,
+		"一覧の欄が null":          wrapped(`{"Rules":null}`),
+		"一覧の欄が object":        wrapped(`{"Rules":{}}`),
+		"一覧の欄が false":         wrapped(`{"Rules":false}`),
+		"一覧の欄が空文字":            wrapped(`{"Rules":""}`),
+		"NextToken が空でない":     wrapped(`{"Rules":[],"NextToken":"t"}`),
+		"NextToken が空文字":      wrapped(`{"Rules":[],"NextToken":""}`),
+		"IsTruncated が true":  wrapped(`{"Rules":[],"NextToken":null,"IsTruncated":true}`),
+		"ほかの続きの頁の欄（Marker）":   wrapped(`{"Rules":[],"Marker":"m"}`),
+		"同じ key が2回":          wrapped(`{"Rules":[],"Rules":[]}`),
+		"大文字小文字だけが違う key が2回": wrapped(`{"Rules":[],"rules":[]}`),
 	} {
 		t.Run(name+"なら replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := eventsPage([]byte(raw), "events list-rules")
+			_, err := wrappedList([]byte(raw), "events list-rules", "Rules")
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
@@ -132,9 +151,9 @@ func Test_listRules(t *testing.T) {
 	listWith := func(t *testing.T, prefix, out string) ([]string, error) {
 		t.Helper()
 
-		call := "events list-rules --event-bus-name default --name-prefix " + prefix + " --query " + rulesQuery + " --region " + region + " --output json"
+		call := "events list-rules --event-bus-name default --name-prefix " + prefix + " --query " + responseQuery + " --region " + region + " --output json"
 
-		return listRules(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Out: out}}).Run, prefix, region)
+		return listRules(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Out: wrapped(out)}}).Run, prefix, region)
 	}
 
 	list := func(t *testing.T, out string) ([]string, error) {
@@ -147,7 +166,7 @@ func Test_listRules(t *testing.T) {
 		return `{"Name":"` + name + `","Arn":"` + arn + `","EventBusName":"default"}`
 	}
 	rule := func(name string) string { return ruleIn(ruleARNOf(region, name), name) }
-	rules := func(items ...string) string { return `{"Rules":[` + strings.Join(items, ",") + `],"NextToken":null}` }
+	rules := func(items ...string) string { return `{"Rules":[` + strings.Join(items, ",") + `]}` }
 
 	t.Run("既定の event bus の、接頭辞で始まる名前の rule を、過去の run のものも返す", func(t *testing.T) {
 		t.Parallel()
@@ -157,24 +176,29 @@ func Test_listRules(t *testing.T) {
 		got, err := listRules(f.Run, "itst", region)
 		require.NoError(t, err)
 		assert.Equal(t, []string{ownRule, pastRule}, got)
-		assert.Equal(t, []string{rulesCall}, f.Calls)
+		require.Len(t, f.CallArgs, 1)
+		assert.Equal(t, []string{
+			"events", "list-rules", "--event-bus-name", "default", "--name-prefix", "itst", "--query", "{Response: @}", "--region", region, "--output", "json",
+		}, f.CallArgs[0])
 	})
 
 	t.Run("EventBusName を持たない要素も、ARN が既定の event bus の rule なら受ける", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := list(t, `{"Rules":[{"Name":"`+ownRule+`","Arn":"`+ruleARNOf(region, ownRule)+`"}],"NextToken":null}`)
+		got, err := list(t, `{"Rules":[{"Name":"`+ownRule+`","Arn":"`+ruleARNOf(region, ownRule)+`"}]}`)
 		require.NoError(t, err)
 		assert.Equal(t, []string{ownRule}, got)
 	})
 
-	t.Run("0件の応答（空の配列と null の NextToken）は、空で返す", func(t *testing.T) {
-		t.Parallel()
+	for name, out := range map[string]string{"一覧の欄が無い": `{}`, "空の配列": `{"Rules":[]}`, "空の配列と null の NextToken": `{"Rules":[],"NextToken":null}`} {
+		t.Run("0件の応答（"+name+"）は、空で返す", func(t *testing.T) {
+			t.Parallel()
 
-		got, err := list(t, `{"Rules":[],"NextToken":null}`)
-		require.NoError(t, err)
-		assert.Empty(t, got)
-	})
+			got, err := list(t, out)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	}
 
 	for name, c := range map[string]struct{ prefix, rule string }{
 		"1 文字":  {"a", "a"},
@@ -190,33 +214,31 @@ func Test_listRules(t *testing.T) {
 	}
 
 	for name, out := range map[string]string{
-		"空の出力":                  ``,
-		"JSON でない":              `<html>`,
-		"Rules が無い":             `{}`,
-		"Rules が null":          `{"Rules":null,"NextToken":null}`,
-		"Rules が配列でない":          `{"Rules":{},"NextToken":null}`,
+		"Response の値が JSON でない": `<html>`,
+		"Rules が null":          `{"Rules":null}`,
+		"Rules が object":        `{"Rules":{}}`,
+		"Rules が false":         `{"Rules":false}`,
+		"Rules が空文字":            `{"Rules":""}`,
 		"続きの頁":                  `{"Rules":[],"NextToken":"t"}`,
 		"続きの頁の欄が空文字":            `{"Rules":[],"NextToken":""}`,
-		"続きの頁の欄が無い":             `{"Rules":[]}`,
-		"改行だけの出力":               "\n",
-		"Rules の欄だけが無い":         `{"NextToken":null}`,
-		"Name が無い":              `{"Rules":[{"Arn":"` + ruleARNOf(region, ownRule) + `"}],"NextToken":null}`,
+		"IsTruncated が true":    `{"Rules":[],"NextToken":null,"IsTruncated":true}`,
+		"Name が無い":              `{"Rules":[{"Arn":"` + ruleARNOf(region, ownRule) + `"}]}`,
 		"Name が空":               rules(rule("")),
 		"Name が 65 文字":          rules(rule("itst" + strings.Repeat("a", 61))),
 		"Name が文法の外":            rules(rule("itst/b")),
-		"Arn が無い":               `{"Rules":[{"Name":"` + ownRule + `"}],"NextToken":null}`,
+		"Arn が無い":               `{"Rules":[{"Name":"` + ownRule + `"}]}`,
 		"Arn の名前が違う":            rules(ruleIn(ruleARNOf(region, pastRule), ownRule)),
 		"Arn が別の region":        rules(ruleIn(ruleARNOf("us-east-1", ownRule), ownRule)),
 		"Arn が既定でない bus の rule": rules(ruleIn("arn:aws:events:"+region+":111111111111:rule/bus/"+ownRule, ownRule)),
-		"EventBusName が既定でない":   `{"Rules":[{"Name":"` + ownRule + `","Arn":"` + ruleARNOf(region, ownRule) + `","EventBusName":"bus"}],"NextToken":null}`,
+		"EventBusName が既定でない":   `{"Rules":[{"Name":"` + ownRule + `","Arn":"` + ruleARNOf(region, ownRule) + `","EventBusName":"bus"}]}`,
 		"rule のアカウントが揃っていない":    rules(rule(ownRule), ruleIn("arn:aws:events:"+region+":222222222222:rule/"+pastRule, pastRule)),
 		"rule の partition が揃っていない": rules(rule(ownRule),
 			ruleIn("arn:aws-us-gov:events:"+region+":111111111111:rule/"+pastRule, pastRule)),
 		"同じ Name の要素が2つ":     rules(rule(ownRule), rule(ownRule)),
 		"要求した接頭辞の外の常駐の rule": rules(rule("tabp-security-sec-guardduty"), rule(ownRule)),
-		"接頭辞の外の、形の外の要素":      `{"Rules":[{"Name":"tabp-x","Arn":"arn:aws:events:` + region + `:1111:rule/tabp-x"}],"NextToken":null}`,
-		"同じ key が2回":         `{"Rules":[],"Rules":[` + rule(ownRule) + `],"NextToken":null}`,
-		"要素の中の Name が2回":     `{"Rules":[{"Name":"tabp-x","Name":"` + ownRule + `","Arn":"` + ruleARNOf(region, ownRule) + `"}],"NextToken":null}`,
+		"接頭辞の外の、形の外の要素":      `{"Rules":[{"Name":"tabp-x","Arn":"arn:aws:events:` + region + `:1111:rule/tabp-x"}]}`,
+		"同じ key が2回":         `{"Rules":[],"Rules":[` + rule(ownRule) + `]}`,
+		"要素の中の Name が2回":     `{"Rules":[{"Name":"tabp-x","Name":"` + ownRule + `","Arn":"` + ruleARNOf(region, ownRule) + `"}]}`,
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -321,12 +343,12 @@ func Test_listTargets(t *testing.T) {
 	list := func(t *testing.T, out string) ([]child, error) {
 		t.Helper()
 
-		return listTargets(replicatest.NewFakeAWS(t, map[string]replicatest.Result{targetsCall(ownRule): {Out: out}}).Run, []string{ownRule}, region)
+		return listTargets(replicatest.NewFakeAWS(t, map[string]replicatest.Result{targetsCall(ownRule): {Out: wrapped(out)}}).Run, []string{ownRule}, region)
 	}
 
 	targetIn := func(id, arn string) string { return `{"Id":"` + id + `","Arn":"` + arn + `"}` }
 	target := func(id string) string { return targetIn(id, "arn:aws:sns:"+region+":111111111111:x") }
-	targets := func(items ...string) string { return `{"Targets":[` + strings.Join(items, ",") + `],"NextToken":null}` }
+	targets := func(items ...string) string { return `{"Targets":[` + strings.Join(items, ",") + `]}` }
 
 	t.Run("rule の1つずつの target を読み、1件ごとに rule の名前と Id を返す（0件・1件・2件）", func(t *testing.T) {
 		t.Parallel()
@@ -375,7 +397,7 @@ func Test_listTargets(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, f.CallArgs, 1)
 		assert.Equal(t, []string{"events", "list-targets-by-rule", "--rule=--debug", "--event-bus-name", "default",
-			"--query", "{Targets: Targets || `[]`, NextToken: NextToken}", "--region", region, "--output", "json",
+			"--query", "{Response: @}", "--region", region, "--output", "json",
 		}, f.CallArgs[0])
 	})
 
@@ -390,28 +412,26 @@ func Test_listTargets(t *testing.T) {
 	}
 
 	for name, out := range map[string]string{
-		"空の出力":              ``,
-		"JSON でない":          `<html>`,
-		"Targets が無い":       `{}`,
-		"Targets が null":    `{"Targets":null,"NextToken":null}`,
-		"Targets が配列でない":    `{"Targets":{},"NextToken":null}`,
-		"続きの頁":              `{"Targets":[],"NextToken":"t"}`,
-		"続きの頁の欄が空文字":        `{"Targets":[],"NextToken":""}`,
-		"続きの頁の欄が無い":         `{"Targets":[]}`,
-		"改行だけの出力":           "\n",
-		"Targets の欄だけが無い":   `{"NextToken":null}`,
-		"Id が無い":            `{"Targets":[{"Arn":"arn:aws:sns:` + region + `:111111111111:x"}],"NextToken":null}`,
-		"Id が空":             targets(target("")),
-		"Id が 65 文字":        targets(target(strings.Repeat("a", 65))),
-		"Id が文法の外":          targets(target("a b")),
-		"Arn が無い":           `{"Targets":[{"Id":"ops-notification"}],"NextToken":null}`,
-		"Arn が空":            targets(targetIn("ops-notification", "")),
-		"Arn が ARN でない":     targets(targetIn("ops-notification", "not-an-arn")),
-		"Arn の service が空":  targets(targetIn("ops-notification", "arn:aws::"+region+":111111111111:x")),
-		"Arn の resource が空": targets(targetIn("ops-notification", "arn:aws:sns:"+region+":111111111111:")),
-		"同じ Id の要素が2つ":      targets(target("ops-notification"), target("ops-notification")),
-		"同じ key が2回":        `{"Targets":[],"Targets":[` + target("ops-notification") + `],"NextToken":null}`,
-		"要素の中の Id が2回":      `{"Targets":[{"Id":"a","Id":"b","Arn":"arn:aws:sns:` + region + `:111111111111:x"}],"NextToken":null}`,
+		"Response の値が JSON でない": `<html>`,
+		"Targets が null":        `{"Targets":null}`,
+		"Targets が object":      `{"Targets":{}}`,
+		"Targets が false":       `{"Targets":false}`,
+		"Targets が空文字":          `{"Targets":""}`,
+		"続きの頁":                  `{"Targets":[],"NextToken":"t"}`,
+		"続きの頁の欄が空文字":            `{"Targets":[],"NextToken":""}`,
+		"IsTruncated が true":    `{"Targets":[],"NextToken":null,"IsTruncated":true}`,
+		"Id が無い":                `{"Targets":[{"Arn":"arn:aws:sns:` + region + `:111111111111:x"}]}`,
+		"Id が空":                 targets(target("")),
+		"Id が 65 文字":            targets(target(strings.Repeat("a", 65))),
+		"Id が文法の外":              targets(target("a b")),
+		"Arn が無い":               `{"Targets":[{"Id":"ops-notification"}]}`,
+		"Arn が空":                targets(targetIn("ops-notification", "")),
+		"Arn が ARN でない":         targets(targetIn("ops-notification", "not-an-arn")),
+		"Arn の service が空":      targets(targetIn("ops-notification", "arn:aws::"+region+":111111111111:x")),
+		"Arn の resource が空":     targets(targetIn("ops-notification", "arn:aws:sns:"+region+":111111111111:")),
+		"同じ Id の要素が2つ":          targets(target("ops-notification"), target("ops-notification")),
+		"同じ key が2回":            `{"Targets":[],"Targets":[` + target("ops-notification") + `]}`,
+		"要素の中の Id が2回":          `{"Targets":[{"Id":"a","Id":"b","Arn":"arn:aws:sns:` + region + `:111111111111:x"}]}`,
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()

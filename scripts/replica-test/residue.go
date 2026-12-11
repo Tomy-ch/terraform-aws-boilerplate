@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -570,6 +571,47 @@ func truncated(body map[string]json.RawMessage, strict bool) bool {
 	}
 
 	return false
+}
+
+// responseQuery は、aws CLI に、応答を Response の欄に包んで出させる。一覧の欄の無い応答（0件）も `{"Response":{}}` になり、
+// 空の stdout は、該当が無いとは読まない。
+const responseQuery = "{Response: @}"
+
+// wrappedList は、responseQuery を通した aws の応答から、list の欄の配列を返します。欄が無ければ空の配列。JSON でないか、
+// Response だけを持つ object でないか、どの object でも同じ key の重なりが在るか、list の欄が配列でない（null も）か、
+// NextToken が無いか null でないか、ほかの続きの頁の欄（truncated）を持てば replica.ErrResponse。
+func wrappedList(raw []byte, call, list string) (json.RawMessage, error) {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &outer); err != nil || len(outer) != 1 {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 応答を Response に包んだ object でない")
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 同じ object に、同じ key が2回在る")
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(outer["Response"], &body); err != nil || body == nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": Response が object でない")
+	}
+
+	token, ok := body["NextToken"]
+	delete(body, "NextToken")
+
+	if (ok && string(token) != "null") || truncated(body, true) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 続きの頁が在るか、頁の欄を読めない")
+	}
+
+	items, ok := body[list]
+	if !ok {
+		return json.RawMessage("[]"), nil
+	}
+
+	if !bytes.HasPrefix(bytes.TrimSpace(items), []byte("[")) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": "+list+" が配列でない")
+	}
+
+	return items, nil
 }
 
 // readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag を持つものを返します。run の tag が複製の project の
