@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Scope: security-tooling
-- Related: repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0401, ops-notification/ADR-0101, organization-baseline/ADR-0202, organization-baseline/ADR-0204, security-tooling/ADR-0001, security-tooling/ADR-0102, security-tooling/ADR-0201, deployment-identity/ADR-0201
+- Related: repository-wide/ADR-0102, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0401, ops-notification/ADR-0101, organization-baseline/ADR-0202, organization-baseline/ADR-0204, security-tooling/ADR-0001, security-tooling/ADR-0102, security-tooling/ADR-0201, deployment-identity/ADR-0201
 
 ## Context
 
@@ -82,7 +82,7 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 
 ### 実環境テストの範囲
 
-複製の経路に試しの finding を流して配送まで見る形は、常駐の detector に試しの finding を書かせ、本物の通知へ流れうる操作を、定期の CI の合否に使うことになる。複製は、作成・在ること・drift 0・配線の読み取り・破棄・残存の照合までを見て、配送を見ない。配送は、人の毎月の確かめ（決定7）が見る。複製の fixture は `internal/finding-notification` だけを呼び（ADR-0102 (use-case-centric-scope) 決定12 のただし書き。security-tooling は Macie の型の `singletons` の持ち主である）、通知先の Topic とその鍵、dead-letter queue の鍵と alias を前提の resource として持つ。
+複製の経路に試しの finding を流して配送まで見る形は、常駐の detector に試しの finding を書かせ、本物の通知へ流れうる操作を、定期の CI の合否に使うことになる。複製は、作成・在ること・drift 0・配線の読み取り・破棄・残存の照合までを見て、配送を見ない。配送は、人の毎月の確かめ（決定7）が見る。複製の fixture は `internal/finding-notification` だけを呼び（repository-wide/ADR-0102 (use-case-centric-scope) 決定12 のただし書き。security-tooling は Macie の型の `singletons` の持ち主である）、通知先の Topic とその鍵、dead-letter queue の鍵と alias を前提の resource として持つ。
 
 ## 意図的に捨てるもの
 
@@ -100,7 +100,7 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
   - Key Policy の文が決定4 のとおりで、読み手の文が、入力を渡したときにだけ在ること
   - alarm が4つで、metric・式・閾値・周期・評価・欠測・action が決定5 のとおりであること
   - 名前が、security-tooling/ADR-0201 (detection-stop-denied-by-scp) 決定1 の表の名前と接頭辞に入ること（Unit Test が名前を固定する。SCP の側の名前は、organization-baseline の `PLAN-ORG-12` が見る。2つの対応は、名前の文字列の一致である）
-  - sandbox の複製で、経路の作成・drift 0・破棄が実際の Provider と AWS の API で通り、rule・target・dead-letter queue・Topic・alarm が互いを指し、決定1-3・5 の値を持つこと、破棄の後の残りが2つの鍵の削除の待ちだけであること（実環境テスト。security の実体の保証ではない）
+  - sandbox の複製で、経路の作成・drift 0・破棄が実際の Provider と AWS の API で通り、破棄の後の残りが2つの鍵の削除の待ちだけであること。複製の配線が、検証方法の実環境テストの項に挙げた形であること（rule の状態と event pattern、target が1つで複製の Topic と dead-letter queue と再試行の値を持つこと、queue の鍵の alias とその参照先と queue policy、Topic の鍵、4つの alarm の3つの action）。queue の保持期間と visibility timeout、alarm の metric・式・閾値・周期・評価・欠測は、上の Unit Test と Policy Test の保証であり、複製は読まない（実環境テスト。security の実体の保証ではない）
 - 保証しないこと
   - GuardDuty が有効であること。この ADR は有効化を決めず、detector が無ければ rule に当たる event は無い
   - provider の region のほかのリージョンの finding の通知（公式推奨からの逸脱）。global のサービスに由来する finding が provider の region で生成されること
@@ -140,7 +140,7 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 - 実環境テスト（Integration Test）は、repository-wide/ADR-0401 (testing-policy) 決定14 の表の第1行の形（実行ごとに複製を作成・破棄する）を採る。`terraform-test-sandbox.yaml` の `test-sandbox-security-tooling`（`make ci-test-sandbox-security-tooling`）が、検証の fixture（`tests/integration/replica/`）を sandbox の検証の role で apply し、在ることと drift 0 を見て、検証の中身（`scripts/replica-probe-security-tooling` の `wiring`）で次を読み取りで確かめ、destroy し、残りを期待残存の宣言（`scripts/replica-test/expected/security-tooling.json`）と照らす。
   - rule が default の event bus で有効で、event pattern が決定1 の形ちょうどで、role と時刻の式を持たないこと
   - target が1つで、複製の Topic を向き、dead-letter queue が複製の queue で、再試行が決定2 の値で、role と event の加工を持たないこと
-  - queue が複製の alias の鍵で暗号化され、queue policy が決定3 の2つの文だけであること。Topic が複製の Topic の鍵で暗号化されていること
+  - queue が複製の alias で鍵を指し、その alias の参照先が複製の DLQ の鍵で、queue policy が決定3 の2つの文だけであること。Topic が複製の Topic の鍵で暗号化されていること
   - 4つの alarm の3つの action が、どれも複製の Topic 1つだけであること
 
   複製は GuardDuty を呼ばず、finding も試しの event も作らず、Topic に購読を置かず、dead-letter queue の message を送りも受けもしない。前提の Topic Policy と2つの Key Policy は `modules/sns`・`modules/kms` の写しで、写しが元の module に同じ入力を渡したときの文書と同じことは、fixture の `tests/policies.tftest.hcl`（mock）が見る。
@@ -174,7 +174,7 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 - provider の region のほかのリージョンで finding が出たと分かったとき
 - 常駐の detector と本物の通知を刺激せずに、複製の rule にだけ当たる event を作れると分かったとき（実環境テストを配送まで広げる）
 - `ops-notification` の Topic か、dead-letter queue の鍵の入力の形が変わり、複製の前提の写しが security の実体の形から離れたとき
-- security-tooling が `singletons` の持ち主でなくなり、fixture が `internal/finding-notification` を呼べなくなったとき（ADR-0102 (use-case-centric-scope) 決定12）
+- security-tooling が `singletons` の持ち主でなくなり、fixture が `internal/finding-notification` を呼べなくなったとき（repository-wide/ADR-0102 (use-case-centric-scope) 決定12）
 - dead-letter queue への書き込みか、Topic への publish が、実環境で失敗したと分かったとき
 - AWS が、EventBridge が dead-letter queue への書き込みに載せる要求元のキーを文書にしたとき
 - 通知がほかの警報を埋もれさせたとき
