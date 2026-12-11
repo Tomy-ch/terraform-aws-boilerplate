@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -96,6 +97,58 @@ func Test_resolveFrom(t *testing.T) {
 	})
 }
 
+func Test_resolveScanRev(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	base := f.head()
+	f.write("a", "a\n")
+	f.commit("a")
+	unborn := t.TempDir()
+	(&fixture{t: t, dir: unborn}).git("init", "-q")
+	at := func(dir string) runner {
+		return runner{git: command, root: dir}
+	}
+
+	t.Run("範囲: 起点を解決する", func(t *testing.T) {
+		t.Parallel()
+		from := "HEAD~1"
+		got, err := resolveScanRev(at(f.dir), os.Environ(), modeRange, &from)
+		require.NoError(t, err)
+		assert.Equal(t, base, got)
+	})
+
+	t.Run("線: 起点ではなく HEAD を解決する", func(t *testing.T) {
+		t.Parallel()
+		got, err := resolveScanRev(at(f.dir), os.Environ(), modeLine, nil)
+		require.NoError(t, err)
+		assert.Equal(t, f.head(), got)
+	})
+
+	t.Run("線: commit の無いリポジトリでは errFromUnresolved で、push した commit を名指す", func(t *testing.T) {
+		t.Parallel()
+		_, err := resolveScanRev(at(unborn), os.Environ(), modeLine, nil)
+		require.ErrorIs(t, err, errFromUnresolved)
+		assert.Contains(t, err.Error(), "push した commit（HEAD）")
+	})
+
+	t.Run("線: HEAD を解決する git が異常終了したら errInput のままで、errFromUnresolved にしない", func(t *testing.T) {
+		t.Parallel()
+		r := runner{git: failingGit(stepResolve, ""), root: f.dir}
+		_, err := resolveScanRev(r, os.Environ(), modeLine, nil)
+		require.ErrorIs(t, err, errInput)
+		assert.NotErrorIs(t, err, errFromUnresolved)
+	})
+
+	t.Run("全履歴: git を起動せずに空を返す", func(t *testing.T) {
+		t.Parallel()
+		r := runner{git: func(string, []string, string, string) *exec.Cmd { panic("git を起動した") }, root: unborn}
+		got, err := resolveScanRev(r, os.Environ(), modeHistory, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
 func Test_numstat(t *testing.T) {
 	t.Parallel()
 
@@ -103,30 +156,51 @@ func Test_numstat(t *testing.T) {
 	from := f.head()
 	f.write("a", "a\n")
 	f.commit("a")
+	f.write("b", "b\n")
+	f.commit("b")
 
 	t.Run("範囲", func(t *testing.T) {
 		t.Parallel()
-		out, err := numstat(gitRunner(), os.Environ(), f.dir, from)
+		out, err := numstat(gitRunner(), os.Environ(), f.dir, modeRange, from)
 		require.NoError(t, err)
 		must, maybe, err := expected(out)
 		require.NoError(t, err)
-		assert.Equal(t, [2]int{1, 0}, [2]int{must, maybe})
+		assert.Equal(t, [2]int{2, 0}, [2]int{must, maybe})
+	})
+
+	t.Run("線: 解決した sha から届く履歴", func(t *testing.T) {
+		t.Parallel()
+		out, err := numstat(gitRunner(), os.Environ(), f.dir, modeLine, from)
+		require.NoError(t, err)
+		must, maybe, err := expected(out)
+		require.NoError(t, err)
+		assert.Equal(t, [2]int{1, 0}, [2]int{must, maybe}, "渡した sha より後の2つの commit を数えない")
 	})
 
 	t.Run("全履歴", func(t *testing.T) {
 		t.Parallel()
-		out, err := numstat(gitRunner(), os.Environ(), f.dir, "")
+		out, err := numstat(gitRunner(), os.Environ(), f.dir, modeHistory, "")
 		require.NoError(t, err)
 		must, _, err := expected(out)
 		require.NoError(t, err)
-		assert.Equal(t, 2, must)
+		assert.Equal(t, 3, must)
 	})
 
-	t.Run("sha でない rev は git を起動せずに落ちる", func(t *testing.T) {
-		t.Parallel()
-		_, err := numstat(gitRunner(), os.Environ(), f.dir, "HEAD~1")
-		require.ErrorIs(t, err, errInput)
-	})
+	for name, mode := range map[string]scanMode{"範囲": modeRange, "線": modeLine} {
+		t.Run(name+": sha でない rev は git を起動せずに落ちる", func(t *testing.T) {
+			t.Parallel()
+			var started []string
+			r := runner{git: func(d string, env []string, st, rev string) *exec.Cmd {
+				c := command(d, env, st, rev)
+				started = append(started, c.Args[0])
+
+				return c
+			}}
+			_, err := numstat(r, os.Environ(), f.dir, mode, "HEAD~1")
+			require.ErrorIs(t, err, errInput)
+			assert.Equal(t, []string{"false"}, started, "git の代わりに false を起動する")
+		})
+	}
 }
 
 func Test_buildCanaryRepo(t *testing.T) {
