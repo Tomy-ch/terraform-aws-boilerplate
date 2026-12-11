@@ -1774,6 +1774,19 @@ detection_statements := [
 		"Sid": "NotificationAlias", "Effect": "Deny", "Action": ["kms:DeleteAlias", "kms:UpdateAlias"],
 		"Resource": notification_alias, "Condition": detection_exception,
 	},
+	{
+		"Sid": "Macie", "Effect": "Deny", "Action": [
+			"macie2:BatchUpdateAutomatedDiscoveryAccounts", "macie2:CreateAllowList", "macie2:CreateFindingsFilter",
+			"macie2:DeleteMember", "macie2:DisableMacie", "macie2:DisassociateFromAdministratorAccount",
+			"macie2:DisassociateFromMasterAccount", "macie2:DisassociateMember", "macie2:EnableMacie",
+			"macie2:PutClassificationExportConfiguration", "macie2:PutFindingsPublicationConfiguration",
+			"macie2:UpdateAllowList", "macie2:UpdateAutomatedDiscoveryConfiguration", "macie2:UpdateClassificationScope",
+			"macie2:UpdateFindingsFilter", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession",
+			"macie2:UpdateOrganizationConfiguration", "macie2:UpdateResourceProfile",
+			"macie2:UpdateResourceProfileDetections", "macie2:UpdateSensitivityInspectionTemplate",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
 ]
 
 notification_key_alias := "alias/tabp-security-sec-guardduty-*"
@@ -1888,6 +1901,23 @@ test_violation_detection_extra_operator_narrows if {
 		c := object.union(s.Condition, {"Null": {"aws:AssumedRoot": "true"}})
 		detection_has(detection_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-12] deny-detection-stop が")
 	}
+}
+
+macie_index := count(detection_statements) - 1
+
+# Macie の Action を1つずつ外し、外した Action だけが名指されることを見る（1つでも残れば黙る回帰を落とす）。
+test_violation_detection_each_macie_action_missing if {
+	s := detection_statements[macie_index]
+	s.Sid == "Macie"
+	every a in s.Action {
+		stmts := detection_with(macie_index, with_key(s, "Action", [x | some x in s.Action; x != a]))
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を any について拒んでいません", [lower(a)]))
+	}
+}
+
+test_violation_detection_wildcard_outside_detection_services_in_macie if {
+	s := detection_statements[macie_index]
+	detection_has(detection_with(macie_index, with_key(s, "Action", array.concat(s.Action, ["s3:DeleteBucket"]))), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
 }
 
 test_violation_detection_wildcard_outside_detection_services if {
@@ -2392,6 +2422,11 @@ test_violation_inspector_document_shape if {
 	] {
 		only(inspector_msgs(inspector_input(doc), decl), "[PLAN-ORG-13]")
 	}
+}
+
+# 空の文書でも、enablement の形の誤りを名指す（enablement が未定義のまま not で黙らない）。
+test_violation_inspector_empty_document if {
+	fixture.has("[PLAN-ORG-13] inspector-scans の文書の enablement が object ではありません", inspector_msgs(inspector_input({}), decl))
 }
 
 test_violation_inspector_scan_types if {
