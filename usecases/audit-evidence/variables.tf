@@ -123,3 +123,14 @@ variable "permissions_boundary_arn" {
     error_message = "permissions_boundary_arn は customer managed policy の ARN（arn:<partition>:iam::<account>:policy/<name>）にしてください。AWS managed policy は受けません。"
   }
 }
+
+variable "audit_reader_account_id" {
+  description = "証跡を読む調査用の role（<project>-security-sec-audit-reader。security-tooling の公開契約）を持つ security のアカウントの ID。その role の ARN を名前から組み、保管庫の Bucket Policy と証跡の鍵の Key Policy に完全一致で名指して、保管庫の一覧と AWSLogs/ の下の読み取りと、S3 を経た復号だけを許す。null なら読み手を置かない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_reader_account_id == null || can(regex("^[0-9]{12}$", var.audit_reader_account_id))
+    error_message = "audit_reader_account_id は null か、12 桁のアカウントの ID にしてください。"
+  }
+}
