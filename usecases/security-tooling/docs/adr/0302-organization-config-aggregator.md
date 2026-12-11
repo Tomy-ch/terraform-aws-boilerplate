@@ -83,7 +83,7 @@ SRA の checklist の MUST と、本文の SHOULD から外れる。Security Hub
   - 集まるアカウントとリージョンの範囲。recorder の無いアカウント（sandbox）の状態。sandbox の検証の一時の recorder のデータが、いつ現れて、いつ消えるか
   - 集めたデータが残ること。role が7日を超えて無効なら、Config は組織のデータを消す
   - SCP が、security のアカウントで role と aggregator を守ること。`deny-detection-stop` の付け先は、いまは PolicyStaging だけである（security-tooling/ADR-0201 (detection-stop-denied-by-scp) の「保証しないこと」）。広げるまで、security のアカウントのほかの主体が、role の信頼・inline policy・boundary と、aggregator を変えうる
-  - SCP `deny-detection-stop` の `DenyTrailRoleChange` が、Config が引き受ける role への操作を実際に拒むこと。実環境で試していない。PolicyStaging の試しは文（Sid）ごとに1つで、CloudTrail が引き受ける role の名前で見る。Config の role が Resource に在ることは、名前の文字列の一致を Policy Test と Unit Test が見る
+  - SCP `deny-detection-stop` の `DenyTrailRoleChange` が、Config が引き受ける role への操作を実際に拒むこと。PolicyStaging では、sandbox の break-glass の role から、拒まれなくても何も変えない要求で試す（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定11）。staging-probe は、Config の role 名と存在しない inline policy 名を指定して `iam:DeleteRolePolicy` を呼ぶ。応答が SCP による明示的な拒否を示した場合に限り、その要求の拒否を確認できる。資源が存在しないという応答だけでは判定できない。Policy Test と Unit Test は、`DenyTrailRoleChange` の `Resource` に Config の role 名が含まれることを文字列の一致で確かめる。
   - AWS が aggregator に要る Action を増やしたときに、role がそれを持つこと。role の権限は列挙した4つに固定で、AWS の managed policy の改訂を追わない。足りなくなれば、aggregator の source の状態が失敗になるか、集まる範囲が欠ける。知る手段は、人の確かめだけである
   - security の CI の apply の role が、provider の region のほかの aggregator を作らないこと。その role は、provider の region のどの aggregator も作成・更新できる（deployment-identity/ADR-0201 (enumerated-permissions) 決定13）。宣言の外の aggregator は、Policy Test が plan で落とす
 

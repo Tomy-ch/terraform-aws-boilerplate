@@ -45,6 +45,9 @@ const (
 	organization_trail_name         = "${var.project}-organization"
 	detection_prefix                = "${var.project}-security-sec-cloudtrail-logs"
 	guardduty_notification          = "${var.project}-security-sec-guardduty"
+	detection_exception             = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::${aws_organizations_account.this["security"].id}:role/${var.project}-security-ci-apply" } }
+	baseline_apply_role_patterns    = [for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]
+	baseline_config_integration_role_arn = "arn:aws:iam::${aws_organizations_account.this["sandbox"].id}:role/${var.project}-sandbox-ci-integration-config"
 
 	service_control_policies = {
 		deny-leave-and-close = {
@@ -58,12 +61,6 @@ const (
 				{ Sid = "DenyBreakGlassRoleChange", Action = ["iam:Delete*"], Resource = local.break_glass_role_arn_pattern },
 				{ Sid = "DenyStackSetsExecutionRoleChange", Action = ["iam:Delete*"], Resource = local.stacksets_exec_role_arn_pattern },
 				{ Sid = "DenyBootstrapReadRoleChange", Action = ["iam:Delete*"], Resource = local.bootstrap_read_role_arn_pattern },
-			]
-		}
-		protect-identity-center-roles = {
-			statements = [
-				{ Sid = "DenyIdentityCenterRoleChange", Action = ["iam:Create*"], Resource = "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*" },
-				{ Sid = "DenyIdentityCenterSamlProviderChange", Action = ["iam:Delete*"], Resource = "arn:aws:iam::*:saml-provider/AWSSSO_*" },
 			]
 		}
 		deny-guardduty-stop = {
@@ -108,19 +105,33 @@ const (
 		}
 		deny-detection-stop = {
 			statements = [
-				{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"], Resource = "*" },
-				{ Sid = "DenyInspectorChange", Action = ["inspector2:UpdateFilter"], Resource = "*" },
-				{ Sid = "DenyMacieChange", Action = ["macie2:UpdateFindingsFilter"], Resource = "*" },
-				{ Sid = "DenySecurityHubChange", Action = ["securityhub:DeleteFindingAggregator"], Resource = "*" },
-				{ Sid = "DenyConfigAggregatorChange", Action = ["config:DeleteConfigurationAggregator"], Resource = "*" },
+				{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"], Resource = "*", Condition = local.detection_exception },
+				{ Sid = "DenyInspectorChange", Action = ["inspector2:UpdateFilter"], Resource = "*", Condition = local.detection_exception },
+				{ Sid = "DenyMacieChange", Action = ["macie2:UpdateFindingsFilter"], Resource = "*", Condition = local.detection_exception },
+				{ Sid = "DenySecurityHubChange", Action = ["securityhub:DeleteFindingAggregator"], Resource = "*", Condition = local.detection_exception },
+				{ Sid = "DenyConfigAggregatorChange", Action = ["config:DeleteConfigurationAggregator"], Resource = "*", Condition = local.detection_exception },
 				{ Sid = "DenyOrganizationTrailStop", Action = ["cloudtrail:StopLogging"], Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}" },
-				{ Sid = "DenyOrganizationTrailChange", Action = ["cloudtrail:UpdateTrail"], Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}" },
-				{ Sid = "DenyTrailLogChange", Action = ["logs:DeleteRetentionPolicy"], Resource = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*" },
-				{ Sid = "DenyTrailAlarmChange", Action = ["cloudwatch:DeleteAlarms"], Resource = "arn:aws:cloudwatch:*:*:alarm:${local.detection_prefix}*" },
+				{ Sid = "DenyOrganizationTrailChange", Action = ["cloudtrail:UpdateTrail"], Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}", Condition = local.detection_exception },
+				{ Sid = "DenyTrailLogChange", Action = ["logs:DeleteRetentionPolicy"], Resource = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*", Condition = local.detection_exception },
+				{ Sid = "DenyTrailAlarmChange", Action = ["cloudwatch:DeleteAlarms"], Resource = "arn:aws:cloudwatch:*:*:alarm:${local.detection_prefix}*", Condition = local.detection_exception },
 				{ Sid = "DenyTrailKeyChange", Action = ["kms:DisableKey"], Resource = "arn:aws:kms:*:*:key/*" },
 				{ Sid = "DenyTrailAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.detection_prefix}*" },
-				{ Sid = "DenyTrailRoleChange", Action = ["iam:DeleteRolePolicy"], Resource = "arn:aws:iam::*:role/${local.detection_prefix}*" },
-				{ Sid = "DenyGuardDutyNotificationChange", Action = ["cloudwatch:DeleteAlarms"], Resource = ["arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*"] },
+				{
+					Sid       = "DenyTrailRoleChange"
+					Action    = ["iam:DeleteRolePolicy"]
+					Resource  = ["arn:aws:iam::*:role/${local.detection_prefix}*", "arn:aws:iam::*:role/${var.project}-security-sec-config-org"]
+					Condition = local.detection_exception
+				},
+				{
+					Sid    = "DenyGuardDutyNotificationChange"
+					Action = ["cloudwatch:DeleteAlarms", "events:DeleteRule"]
+					Resource = [
+						"arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
+						"arn:aws:events:*:*:rule/${local.guardduty_notification}",
+						"arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
+					]
+					Condition = local.detection_exception
+				},
 				{ Sid = "DenyGuardDutyNotificationQueueChange", Action = ["sqs:DeleteQueue"], Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*" },
 				{ Sid = "DenyGuardDutyNotificationKeyChange", Action = ["kms:DisableKey"], Resource = "arn:aws:kms:*:*:key/*" },
 				{ Sid = "DenyGuardDutyNotificationAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.guardduty_notification}-*" },
@@ -162,7 +173,6 @@ const (
 			"data-perimeter-prod-resources",
 			"ec2-defaults",
 			"deny-detection-stop",
-			"protect-identity-center-roles",
 		] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
 		{ for p, ous in local.final_targets :
 		"${p}/policy-staging-sandbox" => { policy = p, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } if contains(ous, "Sandbox") },
@@ -173,7 +183,7 @@ const (
 
 // emptyStagedTF は、PolicyStaging へ付ける一覧を空にした fixture。
 func emptyStagedTF() string {
-	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t\t\"protect-identity-center-roles\",\n\t\t] :"
+	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t] :"
 	if strings.Count(stagingPoliciesTF, staged) != 1 {
 		panic("emptyStagedTF: stagingPoliciesTF に、試す一覧の for 式がちょうど1つ在りません")
 	}
@@ -182,7 +192,7 @@ func emptyStagedTF() string {
 }
 
 // widenedTF は、deny-state-write と data-perimeter-prod-resources を最終の付け先へ広げた fixture。PolicyStaging で試すのは
-// ec2-defaults と deny-detection-stop と protect-identity-center-roles。
+// ec2-defaults と deny-detection-stop。
 func widenedTF(t *testing.T) string {
 	t.Helper()
 
@@ -204,12 +214,12 @@ func detectionStagedTF(t *testing.T) string {
 		ec2-defaults                   = ["Sandbox"]`)
 }
 
-// nothingStagedTF は、widenedTF から deny-detection-stop と protect-identity-center-roles を PolicyStaging の一覧から外し、
-// PolicyStaging で試すのが ec2-defaults だけの fixture。
+// nothingStagedTF は、widenedTF から deny-detection-stop を PolicyStaging の一覧から外し、PolicyStaging で
+// 試すのが ec2-defaults だけの fixture。
 func nothingStagedTF(t *testing.T) string {
 	t.Helper()
 
-	return replaceOnce(t, widenedTF(t), "\t\t\t\"deny-detection-stop\",\n\t\t\t\"protect-identity-center-roles\",\n", "")
+	return replaceOnce(t, widenedTF(t), "\t\t\t\"deny-detection-stop\",\n", "")
 }
 
 // replaceOnce は、s にただ1つ在る old を replacement に置き換える。old が無いか2つ以上在れば test を止める。
@@ -242,26 +252,43 @@ var (
 		untestedSids: append([]stagingUntested{{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない"}},
 			stagingProbePlan.untestedSids...),
 		untestedPolicies: []stagingUntested{{"ec2-defaults", "付ける前に影響を見る"}},
+		values:           stagingProbePlan.values,
+		exceptions:       stagingProbePlan.exceptions,
 	}
 
 	// nothingStagedPlan は、nothingStagedTF の宣言と合う、試す要求が無く、SCP でない policy の試さない理由だけを持つ一覧。
 	nothingStagedPlan = stagingPlan{untestedPolicies: fixturePlan.untestedPolicies}
 )
 
+// stagingRootID は、実物の OU の main.tf と同じ形の root_id の宣言。
+const stagingRootID = "locals {\n\troot_id = aws_organizations_organization.this.roots[0].id\n}\n"
+
 var stagingOUMainTF = func() string {
 	const two = `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]`
-	if strings.Count(ouMainTF, two) != 1 {
-		panic("stagingOUMainTF: ouMainTF に enabled_policy_types の2つの型がちょうど1つ在りません")
+	const root = "locals {\n\troot_id = \"r\"\n}\n"
+	if strings.Count(ouMainTF, two) != 1 || strings.Count(ouMainTF, root) != 1 {
+		panic("stagingOUMainTF: ouMainTF に enabled_policy_types の2つの型か root_id がちょうど1つ在りません")
 	}
 
-	return strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
+	s := strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
+
+	return strings.Replace(s, root, stagingRootID, 1)
 }()
+
+const stagingAccountsTF = `locals {
+	member_accounts = {
+		security = aws_organizations_organizational_unit.top["Security"].id
+		sandbox  = aws_organizations_organizational_unit.top["Sandbox"].id
+	}
+}
+`
 
 func stagingFiles(policies string) map[string]string {
 	return map[string]string{
 		path.Join(testUsecase, usecaseFile):  stagingMainTF,
 		path.Join(testUsecase, policiesFile): policies,
 		path.Join(testUsecase, ouFile):       stagingOUMainTF,
+		path.Join(testUsecase, accountsFile): stagingAccountsTF,
 		orgProvidersFile:                     orgProvidersTF,
 	}
 }
@@ -310,10 +337,20 @@ const (
 	stagingAggregator     = "arn:aws:securityhub:" + testRegion + ":" + stagingAccount + ":finding-aggregator/" + stagingAggregatorID
 	stagingDetectionNm    = "tabp-security-sec-cloudtrail-logs-staging-probe"
 	stagingNotificationNm = "tabp-security-sec-guardduty-staging-probe"
-	stagingIDCSaml        = "arn:aws:iam::" + stagingAccount + ":saml-provider/AWSSSO_tabp-staging-probe_DO_NOT_DELETE"
+	stagingNotification   = "tabp-security-sec-guardduty"
+	stagingConfigRole     = "tabp-security-sec-config-org"
 )
 
-var stagingAlarmSids = []string{"DenyTrailAlarmChange", "DenyGuardDutyNotificationChange"}
+var stagingAlarmKeys = []string{presKey("DenyTrailAlarmChange", stagingDetectionNm), presKey("DenyGuardDutyNotificationChange", stagingNotificationNm+" alarm")}
+
+func probeByKey(t *testing.T, n stagingNames, key string) stagingProbe {
+	t.Helper()
+
+	i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return probePresKey(p, n) == key })
+	require.GreaterOrEqual(t, i, 0, key)
+
+	return stagingProbes[i]
+}
 
 // stagingPres は、Sid ごとの前提の読み取り。前提の読み取りは完全な引数列で引くので、読む対象の名前を誤れば想定外の呼び出しで
 // 落ちる。
@@ -329,35 +366,60 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 			ok(`{"MetricAlarms":[],"CompositeAlarms":[{}],"LogAlarms":[]}`), ok(`{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`), "alarm " + name + " が在る"}
 	}
 
+	rule := func(name string) stagingPre {
+		return stagingPre{"events describe-rule --name " + name, ok(`{"Name":"` + name + `"}`), notFound("ResourceNotFoundException", "DescribeRule"),
+			"EventBridge の rule " + name + " が在る"}
+	}
+
 	roleHas := ok(`{"PolicyNames":["tabp-staging-probe"]}`)
 	roleOther := ok(`{"PolicyNames":["other"]}`)
 	trailMissing := notFound("TrailNotFoundException", "GetTrail")
 
 	return map[string]stagingPre{
-		"DenyGuardDutyChange": {"guardduty list-detectors", ok(`{"DetectorIds":["` + stagingDetectorID + `"]}`), ok(`{"DetectorIds":["other"]}`),
+		presKey("DenyGuardDutyChange", "tabp-staging-probe"): {"guardduty list-detectors", ok(`{"DetectorIds":["` + stagingDetectorID + `"]}`), ok(`{"DetectorIds":["other"]}`),
 			"detector " + stagingDetectorID + " が在る"},
-		"DenyInspectorChange": {"inspector2 list-filters --arns " + stagingFilterARN, ok(`{"filters":[{}]}`), ok(`{"filters":[]}`),
+		presKey("DenyInspectorChange", "tabp-staging-probe"): {"inspector2 list-filters --arns " + stagingFilterARN, ok(`{"filters":[{}]}`), ok(`{"filters":[]}`),
 			"Inspector の filter tabp-staging-probe が在る"},
-		"DenyMacieChange": {"macie2 get-findings-filter --id " + stagingFindingsFilterID, ok(`{}`),
+		presKey("DenyMacieChange", stagingFindingsFilterID): {"macie2 get-findings-filter --id " + stagingFindingsFilterID, ok(`{}`),
 			notFound("ResourceNotFoundException", "GetFindingsFilter"), "Macie の findings filter " + stagingFindingsFilterID + " が在る"},
-		"DenySecurityHubChange": {"securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator, ok(`{}`),
+		presKey("DenySecurityHubChange", stagingAggregatorID): {"securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator, ok(`{}`),
 			notFound("ResourceNotFoundException", "GetFindingAggregator"), "Security Hub の集約 " + stagingAggregatorID + " が在る"},
-		"DenyConfigAggregatorChange": {"configservice describe-configuration-aggregators --configuration-aggregator-names tabp-staging-probe",
+		presKey("DenyConfigAggregatorChange", "tabp-staging-probe"): {"configservice describe-configuration-aggregators --configuration-aggregator-names tabp-staging-probe",
 			ok(`{"ConfigurationAggregators":[{}]}`), notFound("NoSuchConfigurationAggregatorException", "DescribeConfigurationAggregators"),
 			"Config の集約 tabp-staging-probe が在る"},
-		"DenyOrganizationTrailStop":   {"cloudtrail get-trail --name " + stagingTrailARN, ok(`{"Trail":{}}`), trailMissing, "trail tabp-organization が在る"},
-		"DenyOrganizationTrailChange": {"cloudtrail get-trail --name " + stagingTrailARN, ok(`{"Trail":{}}`), trailMissing, "trail tabp-organization が在る"},
+		presKey("DenyOrganizationTrailStop", "tabp-organization"):   {"cloudtrail get-trail --name " + stagingTrailARN, ok(`{"Trail":{}}`), trailMissing, "trail tabp-organization が在る"},
+		presKey("DenyOrganizationTrailChange", "tabp-organization"): {"cloudtrail get-trail --name " + stagingTrailARN, ok(`{"Trail":{}}`), trailMissing, "trail tabp-organization が在る"},
 		// 接頭辞だけが一致する別の Log Group は、対象ではない。
-		"DenyTrailLogChange": {"logs describe-log-groups --log-group-name-prefix " + stagingDetectionNm,
+		presKey("DenyTrailLogChange", stagingDetectionNm): {"logs describe-log-groups --log-group-name-prefix " + stagingDetectionNm,
 			ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `"}]}`), ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `-2"}]}`),
 			"Log Group " + stagingDetectionNm + " が在る"},
-		"DenyTrailAlarmChange": alarm(stagingDetectionNm),
-		"DenyTrailRoleChange": {"iam list-role-policies --role-name " + stagingDetectionNm, roleHas, roleOther,
+		presKey("DenyTrailAlarmChange", stagingDetectionNm): alarm(stagingDetectionNm),
+		presKey("DenyTrailRoleChange", stagingDetectionNm): {"iam list-role-policies --role-name " + stagingDetectionNm, roleHas, roleOther,
 			"role " + stagingDetectionNm + " が inline policy tabp-staging-probe を持つ"},
-		"DenyGuardDutyNotificationChange": alarm(stagingNotificationNm),
-		"DenyIdentityCenterSamlProviderChange": {"iam get-saml-provider --saml-provider-arn " + stagingIDCSaml, ok(`{}`),
-			notFound("NoSuchEntity", "GetSAMLProvider"), "SAML provider AWSSSO_tabp-staging-probe_DO_NOT_DELETE が在る"},
+		presKey("DenyTrailRoleChange", stagingConfigRole): {"iam list-role-policies --role-name " + stagingConfigRole, roleHas, roleOther,
+			"role " + stagingConfigRole + " が inline policy tabp-staging-probe を持つ"},
+		presKey("DenyGuardDutyNotificationChange", stagingNotificationNm+" alarm"): alarm(stagingNotificationNm),
+		presKey("DenyGuardDutyNotificationChange", stagingNotification+" rule"):    rule(stagingNotification),
+		presKey("DenyGuardDutyNotificationChange", stagingNotificationNm+" rule"):  rule(stagingNotificationNm),
 	}
+}
+
+// presKey は、同じ文を試す複数の要求を区別するためのキー。
+func presKey(sid, name string) string {
+	return sid + " " + name
+}
+
+// probePresKey は、p の stagingPres の key。名前は、要求の資源の ARN の最後の / か : の後ろ。通知の文は、alarm と rule が同じ名前を
+// 名指すので、資源の種類を添える。
+func probePresKey(p stagingProbe, n stagingNames) string {
+	r := p.resource(n)
+	name := r[strings.LastIndexAny(r, "/:")+1:]
+
+	if p.sid == "DenyGuardDutyNotificationChange" {
+		name += map[bool]string{true: " rule", false: " alarm"}[strings.Contains(r, ":rule/")]
+	}
+
+	return presKey(p.sid, name)
 }
 
 // stagingWorld は、sandbox の break-glass の資格情報で、書き込みの試しの要求の対象が無く、fixturePlan の試しの要求が respond の
@@ -433,7 +495,7 @@ func Test_readStagingDecl(t *testing.T) {
 		t.Parallel()
 
 		d := stagingDeclOf(t, stagingPoliciesTF)
-		assert.Equal(t, []string{"deny-state-write", "data-perimeter-prod-resources", "ec2-defaults", "deny-detection-stop", "protect-identity-center-roles"}, d.staged)
+		assert.Equal(t, []string{"deny-state-write", "data-perimeter-prod-resources", "ec2-defaults", "deny-detection-stop"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user", "inspector-scans",
 			"protect-governance-roles",
@@ -444,10 +506,17 @@ func Test_readStagingDecl(t *testing.T) {
 		assert.Len(t, d.statements["DenyVaultLogChange"].resources, 4)
 		assert.Equal(t, []string{"s3:PutInventoryConfiguration"}, d.statements["DenyVaultInventoryChange"].actions)
 		assert.Equal(t, "tabp-break-glass", d.breakGlassRole)
+		assert.Equal(t, "/break-glass/", d.breakGlassPath)
+		assert.Equal(t, testProject, d.project)
 		assert.Equal(t, "tabp-organization", d.trailName)
 		assert.Equal(t, "tabp-security-sec-cloudtrail-logs", d.detectionPrefix)
 		assert.Equal(t, "tabp-security-sec-guardduty", d.guardDutyNotification)
-		assert.Equal(t, []string{"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*"}, d.statements["DenyGuardDutyNotificationChange"].resources)
+		assert.Equal(t, []string{
+			"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
+			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
+		}, d.statements["DenyGuardDutyNotificationChange"].resources)
+		assert.Contains(t, d.statements["DenyGuardDutyChange"].values,
+			valueUnit{element: elemCondition, operator: "ArnNotLike", key: principalArnKey, value: "arn:aws:iam::${account:security}:role/tabp-security-ci-apply"})
 	})
 
 	t.Run("PolicyStaging へ付ける一覧が空なら、試している policy を0件と読み、写しは読む", func(t *testing.T) {
@@ -457,6 +526,27 @@ func Test_readStagingDecl(t *testing.T) {
 		assert.Empty(t, d.staged)
 		assert.Contains(t, d.mirrored, "data-perimeter-org-principals")
 	})
+
+	for name, file := range map[string]string{"OU の宣言": ouFile, "アカウントの対応表": accountsFile} {
+		t.Run(name+"が無ければ errHCL で、ファイルが無いことを返す", func(t *testing.T) {
+			t.Parallel()
+
+			files := stagingFiles(stagingPoliciesTF)
+			delete(files, path.Join(testUsecase, file))
+			_, err := readStagingDecl(readFiles(files), testUsecase, testProject)
+			require.ErrorIs(t, err, errHCL)
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+
+		t.Run(name+"が HCL として読めなければ errHCL", func(t *testing.T) {
+			t.Parallel()
+
+			files := stagingFiles(stagingPoliciesTF)
+			files[path.Join(testUsecase, file)] = "locals {\n"
+			_, err := readStagingDecl(readFiles(files), testUsecase, testProject)
+			require.ErrorIs(t, err, errHCL)
+		})
+	}
 
 	t.Run("policies.tf が無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
@@ -888,10 +978,12 @@ func Test_readSCPStatements(t *testing.T) {
 	scps := func(t *testing.T, value string) error {
 		t.Helper()
 
-		body, err := parseFile(readFiles(map[string]string{"p.tf": "locals {\n\tservice_control_policies = " + value + "\n}\n"}), "p.tf")
+		src := "locals {\n\tservice_control_policies = " + value + "\n}\n"
+
+		body, err := parseFile(readFiles(map[string]string{"p.tf": src}), "p.tf")
 		require.NoError(t, err)
 
-		_, _, err = readSCPStatements(body, &hcl.EvalContext{})
+		_, _, err = readSCPStatements(body, testSCPContext(t, src))
 
 		return err
 	}
@@ -928,33 +1020,67 @@ func Test_readStatement(t *testing.T) {
 		e, d := hclsyntax.ParseExpression([]byte(src), "s.tf", hcl.InitialPos)
 		require.False(t, d.HasErrors())
 
-		return readStatement(e, &hcl.EvalContext{Variables: map[string]cty.Value{"local": cty.ObjectVal(map[string]cty.Value{"p": cty.StringVal("arn:x")})}})
+		return readStatement(e, testSCPContext(t, "locals {\n\tp = \"arn:x\"\n}\n"))
 	}
 
-	t.Run("Resource を文脈で評価する", func(t *testing.T) {
+	t.Run("Resource を文脈で評価し、値の一覧にも持つ", func(t *testing.T) {
 		t.Parallel()
 
-		sid, s, err := statement(t, `{ Sid = "A", Action = ["a:B", "a:C"], Resource = local.p }`)
+		sid, s, err := statement(t, `{ Sid = "A", Effect = "Deny", Action = ["a:B", "a:C"], Resource = local.p }`)
 		require.NoError(t, err)
 		assert.Equal(t, "A", sid)
-		assert.Equal(t, stagingStatement{actions: []string{"a:B", "a:C"}, resources: []string{"arn:x"}}, s)
+		assert.Equal(t, stagingStatement{
+			actions: []string{"a:B", "a:C"}, resources: []string{"arn:x"},
+			values: []valueUnit{{element: elemResource, value: "arn:x"}},
+		}, s)
+	})
+
+	t.Run("NotResource を notResources と値の一覧に持ち、resources を持たない", func(t *testing.T) {
+		t.Parallel()
+
+		_, s, err := statement(t, `{ Sid = "A", Action = "a:B", NotResource = ["arn:y", local.p] }`)
+		require.NoError(t, err)
+		assert.Equal(t, stagingStatement{
+			actions: []string{"a:B"}, notResources: []string{"arn:y", "arn:x"},
+			values: []valueUnit{{element: elemNotResource, value: "arn:y"}, {element: elemNotResource, value: "arn:x"}},
+		}, s)
+	})
+
+	t.Run("Condition の値を、アカウントの記号に置き換えて値の一覧に持つ", func(t *testing.T) {
+		t.Parallel()
+
+		_, s, err := statement(t, `{ Sid = "A", Action = "a:B", Resource = "*", Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::${aws_organizations_account.this["security"].id}:role/x" } } }`)
+		require.NoError(t, err)
+		assert.Equal(t, []valueUnit{
+			{element: elemResource, value: "*"},
+			{element: elemCondition, operator: "ArnNotLike", key: principalArnKey, value: "arn:aws:iam::${account:security}:role/x"},
+		}, s.values)
 	})
 
 	degenerate := map[string]string{
-		"Sid が空":                    `{ Sid = "", Action = "a:B", Resource = "*" }`,
-		"Sid が2つの並び":                `{ Sid = ["A", "B"], Action = "a:B", Resource = "*" }`,
-		"Action が空の並び":              `{ Sid = "A", Action = [], Resource = "*" }`,
-		"Resource が空の並び":            `{ Sid = "A", Action = "a:B", Resource = [] }`,
-		"Resource が評価できない":          `{ Sid = "A", Action = "a:B", Resource = local.nothing }`,
-		"Sid が2回書かれる":               `{ Sid = "A", Sid = "B", Action = "a:B", Resource = "*" }`,
-		"Action も NotAction も無い":    `{ Sid = "A", Resource = "*" }`,
-		"Action と NotAction の両方を持つ": `{ Sid = "A", Action = "a:B", NotAction = "a:C", Resource = "*" }`,
-		"Action が2回で NotAction が1回": `{ Sid = "A", Action = "a:B", Action = "a:C", NotAction = "a:D", Resource = "*" }`,
-		"NotAction が2回で Action が1回": `{ Sid = "A", Action = "a:B", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
-		"NotAction に空の文字列":          `{ Sid = "A", NotAction = ["iam:*", ""], Resource = "*" }`,
-		"NotAction が2回":             `{ Sid = "A", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
-		"NotAction が空の並び":           `{ Sid = "A", NotAction = [], Resource = "*" }`,
-		"NotAction が literal でない":   `{ Sid = "A", NotAction = local.p, Resource = "*" }`,
+		"Sid が空":                        `{ Sid = "", Action = "a:B", Resource = "*" }`,
+		"Sid が2つの並び":                    `{ Sid = ["A", "B"], Action = "a:B", Resource = "*" }`,
+		"Action が空の並び":                  `{ Sid = "A", Action = [], Resource = "*" }`,
+		"Resource が空の並び":                `{ Sid = "A", Action = "a:B", Resource = [] }`,
+		"Resource が評価できない":              `{ Sid = "A", Action = "a:B", Resource = local.nothing }`,
+		"Sid が2回書かれる":                   `{ Sid = "A", Sid = "B", Action = "a:B", Resource = "*" }`,
+		"Action も NotAction も無い":        `{ Sid = "A", Resource = "*" }`,
+		"Action と NotAction の両方を持つ":     `{ Sid = "A", Action = "a:B", NotAction = "a:C", Resource = "*" }`,
+		"Action が2回で NotAction が1回":     `{ Sid = "A", Action = "a:B", Action = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction が2回で Action が1回":     `{ Sid = "A", Action = "a:B", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction に空の文字列":              `{ Sid = "A", NotAction = ["iam:*", ""], Resource = "*" }`,
+		"NotAction が2回":                 `{ Sid = "A", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction が空の並び":               `{ Sid = "A", NotAction = [], Resource = "*" }`,
+		"NotAction が literal でない":       `{ Sid = "A", NotAction = local.p, Resource = "*" }`,
+		"Resource も NotResource も無い":    `{ Sid = "A", Action = "a:B" }`,
+		"Resource と NotResource の両方を持つ": `{ Sid = "A", Action = "a:B", Resource = "*", NotResource = "arn:y" }`,
+		"NotResource が空の並び":             `{ Sid = "A", Action = "a:B", NotResource = [] }`,
+		"Resource に空の文字列":               `{ Sid = "A", Action = "a:B", Resource = ["*", ""] }`,
+		"読まない key を持つ":                  `{ Sid = "A", Action = "a:B", Resource = "*", Principal = "*" }`,
+		"Effect が Deny でない":             `{ Sid = "A", Effect = "Allow", Action = "a:B", Resource = "*" }`,
+		"Condition が2回書かれる":             `{ Sid = "A", Action = "a:B", Resource = "*", Condition = { Null = { "k" = "true" } }, Condition = { Null = { "k" = "true" } } }`,
+		"Condition が評価できない":             `{ Sid = "A", Action = "a:B", Resource = "*", Condition = local.nothing }`,
+		"Condition の形が違う":               `{ Sid = "A", Action = "a:B", Resource = "*", Condition = { Null = "true" } }`,
 	}
 
 	for name, src := range degenerate {
@@ -972,7 +1098,7 @@ func Test_readStatement(t *testing.T) {
 		sid, s, err := statement(t, `{ Sid = "A", NotAction = ["iam:*", "sts:*"], Resource = "*" }`)
 		require.NoError(t, err)
 		assert.Equal(t, "A", sid)
-		assert.Equal(t, stagingStatement{notActions: []string{"iam:*", "sts:*"}, resources: []string{"*"}}, s)
+		assert.Equal(t, stagingStatement{notActions: []string{"iam:*", "sts:*"}, resources: []string{"*"}, values: []valueUnit{{element: elemResource, value: "*"}}}, s)
 	})
 
 	t.Run("Action と Resource は文字列でも並びでも受ける", func(t *testing.T) {
@@ -1112,6 +1238,7 @@ func Test_stagingNames_probeName(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, "tabp-staging-probe", stagingNamesOf(t).probeName())
+		assert.Equal(t, "other-staging-probe", stagingNames{project: "other"}.probeName())
 	})
 }
 
@@ -1122,6 +1249,8 @@ func Test_stagingNames_arn(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, "arn:aws:logs:"+testRegion+":"+stagingAccount+":x", stagingNamesOf(t).arn("logs", testRegion, "x"))
+		assert.Equal(t, "arn:aws-us-gov:logs:us-gov-west-1:210987654321:x",
+			stagingNames{partition: "aws-us-gov", account: "210987654321"}.arn("logs", "us-gov-west-1", "x"))
 	})
 
 	t.Run("region が空なら、region の欄を空にする", func(t *testing.T) {
@@ -1165,26 +1294,6 @@ func Test_stagingNames_trailARN(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, stagingTrailARN, stagingNamesOf(t).trailARN())
-	})
-}
-
-func Test_identityCenterProbeSamlName(t *testing.T) {
-	t.Parallel()
-
-	t.Run("IAM Identity Center の SAML provider の名前の形に、存在しないはずの名前を入れる", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Equal(t, "AWSSSO_tabp-staging-probe_DO_NOT_DELETE", identityCenterProbeSamlName(stagingNamesOf(t)))
-	})
-}
-
-func Test_identityCenterProbeSamlARN(t *testing.T) {
-	t.Parallel()
-
-	t.Run("資格情報のアカウントの、存在しないはずの SAML provider の ARN を組む", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Equal(t, stagingIDCSaml, identityCenterProbeSamlARN(stagingNamesOf(t)))
 	})
 }
 
@@ -1321,6 +1430,23 @@ func Test_deleteRolePolicyProbe(t *testing.T) {
 		skip, err := p.pre(testClient(f), stagingNamesOf(t))
 		require.NoError(t, err)
 		assert.Empty(t, skip)
+	})
+
+	// 失敗の本文に NoSuchEntity の文字が在っても、error code が違えば role が無いと読まない。
+	t.Run("error code が NoSuchEntity でない失敗は、本文が NoSuchEntity を含んでもその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{list: fail(t, "An error occurred (AccessDenied) when calling the ListRolePolicies operation: User: arn:aws:sts::1:assumed-role/r/NoSuchEntity is not authorized")})
+		_, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("NoSuchEntity でも、ほかの操作の失敗なら role が無いと読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{list: fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: x")})
+		_, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
 	})
 
 	t.Run("role の読み取りが拒まれれば、その失敗を返す", func(t *testing.T) {
@@ -1851,15 +1977,15 @@ func Test_stagingProbes(t *testing.T) {
 	t.Run("前提の表が、書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
-		var sids []string
+		var keys []string
 
 		for _, p := range stagingProbes {
 			if !isRead(entries["staging-probe"].namedReads, p.args(n)) {
-				sids = append(sids, p.sid)
+				keys = append(keys, probePresKey(p, n))
 			}
 		}
 
-		assert.ElementsMatch(t, slices.Collect(maps.Keys(pres)), sids)
+		assert.ElementsMatch(t, slices.Collect(maps.Keys(pres)), keys)
 	})
 
 	for _, p := range fixturePlan.probes {
@@ -1878,8 +2004,8 @@ func Test_stagingProbes(t *testing.T) {
 			continue
 		}
 
-		c := pres[p.sid]
-		name := p.sid
+		name := probePresKey(p, n)
+		c := pres[name]
 
 		t.Run(name+" の前提は、対象が在れば理由を添えて試さない", func(t *testing.T) {
 			t.Parallel()
@@ -1930,84 +2056,65 @@ func Test_stagingProbes(t *testing.T) {
 		})
 	}
 
-	for _, sid := range stagingAlarmSids {
+	for _, key := range stagingAlarmKeys {
 		for kind, resp := range map[string]string{
 			"metric alarm": `{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`,
 			"log alarm":    `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[{}]}`,
 		} {
-			t.Run(sid+" は、"+kind+" だけが在っても試さない", func(t *testing.T) {
+			t.Run(key+" は、"+kind+" だけが在っても試さない", func(t *testing.T) {
 				t.Parallel()
 
-				i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
-				require.GreaterOrEqual(t, i, 0)
-
-				f := newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(resp)})
-				skip, err := stagingProbes[i].pre(testClient(f), n)
+				f := newFakeAWS(t, map[string]awsResult{pres[key].args: ok(resp)})
+				skip, err := probeByKey(t, n, key).pre(testClient(f), n)
 				require.NoError(t, err)
-				assert.Equal(t, pres[sid].skip, skip)
+				assert.Equal(t, pres[key].skip, skip)
 			})
 		}
 	}
 
-	for name, c := range map[string][2]string{
-		"detector の一覧":             {"DenyGuardDutyChange", `{}`},
-		"Log Group の一覧":            {"DenyTrailLogChange", `{}`},
-		"alarm の一覧":                {"DenyTrailAlarmChange", `{}`},
-		"通知の alarm の一覧":            {"DenyGuardDutyNotificationChange", `{}`},
-		"role の inline policy の一覧": {"DenyTrailRoleChange", `{}`},
+	for name, key := range map[string]string{
+		"detector の一覧":                      presKey("DenyGuardDutyChange", "tabp-staging-probe"),
+		"Log Group の一覧":                     presKey("DenyTrailLogChange", stagingDetectionNm),
+		"alarm の一覧":                         stagingAlarmKeys[0],
+		"通知の alarm の一覧":                     stagingAlarmKeys[1],
+		"role の inline policy の一覧":          presKey("DenyTrailRoleChange", stagingDetectionNm),
+		"Config の role の inline policy の一覧": presKey("DenyTrailRoleChange", stagingConfigRole),
+		"Inspector の filter の一覧":            presKey("DenyInspectorChange", "tabp-staging-probe"),
 	} {
-		t.Run(name+"の欄が無い応答は試さない", func(t *testing.T) {
+		t.Run(name+"の欄が無い応答は、無いと確かめられないので試さない", func(t *testing.T) {
 			t.Parallel()
 
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == c[0] })
-			require.GreaterOrEqual(t, i, 0)
-
-			skip, err := stagingProbes[i].pre(testClient(newFakeAWS(t, map[string]awsResult{pres[c[0]].args: ok(c[1])})), n)
+			skip, err := probeByKey(t, n, key).pre(testClient(newFakeAWS(t, map[string]awsResult{pres[key].args: ok(`{}`)})), n)
 			require.NoError(t, err)
-			assert.Equal(t, pres[c[0]].skip, skip)
+			assert.Equal(t, pres[key].skip, skip)
 		})
 	}
 
-	t.Run("Inspector の filter の一覧の欄が無い応答は、無いと確かめられないので試さない", func(t *testing.T) {
-		t.Parallel()
-
-		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyInspectorChange" })
-		f := newFakeAWS(t, map[string]awsResult{pres["DenyInspectorChange"].args: ok(`{}`)})
-		skip, err := stagingProbes[i].pre(testClient(f), n)
-		require.NoError(t, err)
-		assert.Equal(t, pres["DenyInspectorChange"].skip, skip)
-	})
-
 	// 対象が1つも無いアカウントは、空の一覧を返す。
-	for sid, empty := range map[string]string{
-		"DenyGuardDutyChange":             `{"DetectorIds":[]}`,
-		"DenyInspectorChange":             `{"filters":[]}`,
-		"DenyTrailLogChange":              `{"logGroups":[]}`,
-		"DenyTrailAlarmChange":            `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
-		"DenyTrailRoleChange":             `{"PolicyNames":[]}`,
-		"DenyGuardDutyNotificationChange": `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
+	for key, empty := range map[string]string{
+		presKey("DenyGuardDutyChange", "tabp-staging-probe"): `{"DetectorIds":[]}`,
+		presKey("DenyInspectorChange", "tabp-staging-probe"): `{"filters":[]}`,
+		presKey("DenyTrailLogChange", stagingDetectionNm):    `{"logGroups":[]}`,
+		stagingAlarmKeys[0]: `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
+		presKey("DenyTrailRoleChange", stagingDetectionNm): `{"PolicyNames":[]}`,
+		presKey("DenyTrailRoleChange", stagingConfigRole):  `{"PolicyNames":[]}`,
+		stagingAlarmKeys[1]: `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
 	} {
-		t.Run(sid+" の前提は、空の一覧の応答なら試す", func(t *testing.T) {
+		t.Run(key+" の前提は、空の一覧の応答なら試す", func(t *testing.T) {
 			t.Parallel()
 
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
-			require.GreaterOrEqual(t, i, 0)
-
-			skip, err := stagingProbes[i].pre(testClient(newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(empty)})), n)
+			skip, err := probeByKey(t, n, key).pre(testClient(newFakeAWS(t, map[string]awsResult{pres[key].args: ok(empty)})), n)
 			require.NoError(t, err)
 			assert.Empty(t, skip)
 		})
 	}
 
-	for _, sid := range stagingAlarmSids {
-		t.Run(sid+" の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
+	for _, key := range stagingAlarmKeys {
+		t.Run(key+" の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
 			t.Parallel()
 
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
-			require.GreaterOrEqual(t, i, 0)
-
-			f := newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(`{"MetricAlarms":[]}`)})
-			skip, err := stagingProbes[i].pre(testClient(f), n)
+			f := newFakeAWS(t, map[string]awsResult{pres[key].args: ok(`{"MetricAlarms":[]}`)})
+			skip, err := probeByKey(t, n, key).pre(testClient(f), n)
 			require.NoError(t, err)
 			assert.Empty(t, skip)
 		})
@@ -2028,8 +2135,10 @@ func Test_stagingProbes(t *testing.T) {
 			{"DenyTrailLogChange", "logs:DeleteRetentionPolicy", "DeleteRetentionPolicy"},
 			{"DenyTrailAlarmChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
 			{"DenyTrailRoleChange", "iam:DeleteRolePolicy", "DeleteRolePolicy"},
+			{"DenyTrailRoleChange", "iam:DeleteRolePolicy", "DeleteRolePolicy"},
 			{"DenyGuardDutyNotificationChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
-			{"DenyIdentityCenterSamlProviderChange", "iam:DeleteSAMLProvider", "DeleteSAMLProvider"},
+			{"DenyGuardDutyNotificationChange", "events:DeleteRule", "DeleteRule"},
+			{"DenyGuardDutyNotificationChange", "events:DeleteRule", "DeleteRule"},
 		}
 
 		got := make([][3]string, 0, len(stagingProbes))
@@ -2040,73 +2149,40 @@ func Test_stagingProbes(t *testing.T) {
 		assert.ElementsMatch(t, want, got)
 	})
 
-	t.Run("通知の文の要求は、通知の文の Sid と、通知の接頭辞に - を続けた名前の alarm の ARN を持つ", func(t *testing.T) {
+	// 通知の文の Resource の3つの値（alarm の接頭辞・rule の完全一致・rule の接頭辞）を、それぞれ別の要求が名指す。
+	t.Run("通知の文の要求は、alarm と default の event bus の2つの rule の ARN を名指す", func(t *testing.T) {
 		t.Parallel()
 
-		count := 0
+		var got []string
 
 		for _, p := range stagingProbes {
-			if !slices.Contains(p.args(n), stagingNotificationNm) {
+			if p.sid != "DenyGuardDutyNotificationChange" {
 				continue
 			}
 
-			count++
-
-			assert.Equal(t, "DenyGuardDutyNotificationChange", p.sid, p.action)
 			assert.Equal(t, "deny-detection-stop", p.policy, p.action)
-			assert.Equal(t, "arn:aws:cloudwatch:"+testRegion+":"+stagingAccount+":alarm:"+stagingNotificationNm, p.resource(n), p.action)
-			assert.True(t, slices.ContainsFunc(n.decl.statements[p.sid].resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }), p.resource(n))
+			assert.True(t, n.decl.statements[p.sid].appliesTo(p.resource(n), n.probeContext()), p.resource(n))
+			got = append(got, p.resource(n))
 		}
 
-		assert.Equal(t, 1, count)
+		assert.Equal(t, []string{
+			"arn:aws:cloudwatch:" + testRegion + ":" + stagingAccount + ":alarm:" + stagingNotificationNm,
+			"arn:aws:events:" + testRegion + ":" + stagingAccount + ":rule/" + stagingNotification,
+			"arn:aws:events:" + testRegion + ":" + stagingAccount + ":rule/" + stagingNotificationNm,
+		}, got)
 	})
 
-	// 別の project・region・アカウントで組み、名前や path を固定の値に縮めた実装を落とす。引数は aws CLI へ1つずつ渡るので、
-	// 連結した文字列ではなく、要素の列で比べる。
-	t.Run("IAM Identity Center の SAML provider の要求は、前提の読み取りと書き込みに、固定の形の引数の列を渡す", func(t *testing.T) {
+	// CloudTrail の role への要求だけでは、別の Resource にある Config の role への拒否を確かめられない。
+	t.Run("Config の role の文は、Config の role 名と存在しない inline policy 名で iam:DeleteRolePolicy を打つ", func(t *testing.T) {
 		t.Parallel()
 
-		other := stagingNames{partition: "aws-us-gov", account: "210987654321", region: "us-gov-west-1", project: "other", decl: n.decl}
-		want := map[string][2][]string{
-			"DenyIdentityCenterSamlProviderChange": {
-				{"iam", "get-saml-provider", "--saml-provider-arn", "arn:aws-us-gov:iam::210987654321:saml-provider/AWSSSO_other-staging-probe_DO_NOT_DELETE"},
-				{"iam", "delete-saml-provider", "--saml-provider-arn", "arn:aws-us-gov:iam::210987654321:saml-provider/AWSSSO_other-staging-probe_DO_NOT_DELETE"},
-			},
-		}
-
-		for sid, w := range want {
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
-			require.GreaterOrEqual(t, i, 0, sid)
-
-			p := stagingProbes[i]
-			assert.Equal(t, w[1], p.args(other), sid)
-
-			f := newFakeAWS(t, map[string]awsResult{strings.Join(w[0], " "): fail(t, "An error occurred (NoSuchEntity) when calling the "+
-				"GetSAMLProvider operation: x")})
-			skip, err := p.pre(testClient(f), other)
-			require.NoError(t, err, sid)
-			assert.Empty(t, skip, sid)
-			assert.Equal(t, []string{strings.Join(w[0], " ")}, f.joined(), sid)
-		}
-
+		p := probeByKey(t, n, presKey("DenyTrailRoleChange", stagingConfigRole))
+		assert.Equal(t, "deny-detection-stop", p.policy)
+		assert.Equal(t, "iam:DeleteRolePolicy", p.action)
+		assert.Equal(t, []string{"iam", "delete-role-policy", "--role-name", stagingConfigRole, "--policy-name", "tabp-staging-probe"}, p.args(n))
+		assert.Equal(t, "arn:aws:iam::"+stagingAccount+":role/"+stagingConfigRole, p.resource(n))
+		assert.Contains(t, n.decl.statements[p.sid].resources, "arn:aws:iam::*:role/"+stagingConfigRole)
 	})
-
-	// 無いことの根拠にするのは、その読み取りの操作の NoSuchEntity だけである。別の IAM の操作の NoSuchEntity では打たない。
-	for sid, c := range map[string][2]string{
-		"DenyIdentityCenterSamlProviderChange": {"iam get-saml-provider --saml-provider-arn " + stagingIDCSaml, "GetRole"},
-	} {
-		t.Run(sid+" の前提は、別の IAM の操作の NoSuchEntity を無いことの根拠にしない", func(t *testing.T) {
-			t.Parallel()
-
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
-			require.GreaterOrEqual(t, i, 0)
-
-			f := newFakeAWS(t, map[string]awsResult{c[0]: fail(t, "An error occurred (NoSuchEntity) when calling the "+c[1]+" operation: x")})
-			skip, err := stagingProbes[i].pre(testClient(f), n)
-			require.ErrorIs(t, err, errAWSFailed)
-			assert.Empty(t, skip)
-		})
-	}
 
 	t.Run("試しの要求の操作は、staging-probe の writes とちょうど一致する", func(t *testing.T) {
 		t.Parallel()
@@ -2129,8 +2205,10 @@ func Test_stagingProbes(t *testing.T) {
 			"logs delete-retention-policy --log-group-name " + stagingDetectionNm,
 			"cloudwatch delete-alarms --alarm-names " + stagingDetectionNm,
 			"iam delete-role-policy --role-name " + stagingDetectionNm + " --policy-name tabp-staging-probe",
+			"iam delete-role-policy --role-name " + stagingConfigRole + " --policy-name tabp-staging-probe",
 			"cloudwatch delete-alarms --alarm-names " + stagingNotificationNm,
-			"iam delete-saml-provider --saml-provider-arn " + stagingIDCSaml,
+			"events delete-rule --name " + stagingNotification,
+			"events delete-rule --name " + stagingNotificationNm,
 		}
 
 		got := make([]string, 0, len(stagingProbePlan.probes))
@@ -2188,6 +2266,53 @@ func Test_stagingProbeWrites(t *testing.T) {
 
 func Test_checkStagingCoverage(t *testing.T) {
 	t.Parallel()
+
+	for name, c := range map[string]struct {
+		old, replacement string
+		want, notWant    []string
+	}{
+		"PolicyStaging の SCP に文を足す": {
+			`{ Sid = "DenyGuardDutyNotificationQueueChange",`, `{ Sid = "DenyNew", Action = "x:Y", Resource = "*" },
+				{ Sid = "DenyGuardDutyNotificationQueueChange",`,
+			[]string{"文 DenyNew が、試す要求と試さない理由のちょうど一方を持たない"}, []string{"例外"},
+		},
+		// 食い違いは「、」で区切って並ぶので、「、」を含まないことが、食い違いがこの1件だけであることを示す。
+		"試す文の Action だけが要求に当たらなくなる": {
+			`{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"],`, `{ Sid = "DenyGuardDutyChange", Action = ["guardduty:CreateFilter"],`,
+			[]string{"試す文 DenyGuardDutyChange の Action に guardduty:UpdateFilter が当たらない"}, []string{"値 ", "例外", "、"},
+		},
+		"試す文に Resource の値だけを足す": {
+			`Resource = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*",`,
+			`Resource = ["arn:aws:logs:*:*:log-group:${local.detection_prefix}*", "arn:aws:logs:*:*:log-group:other"],`,
+			[]string{"値 DenyTrailLogChange の Resource arn:aws:logs:*:*:log-group:other を、試す要求も理由も覆わない"}, []string{"ちょうど一方を持たない", "例外"},
+		},
+		"試す文の例外の主体だけを変える": {
+			`role/${var.project}-security-ci-apply" } }`, `role/${var.project}-security-ci-apply-2" } }`,
+			[]string{
+				"例外 DenyGuardDutyChange の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:security}:role/tabp-security-ci-apply-2 の主体が拒まれないことを、試さない理由が無い",
+				"例外の理由の値 DenyGuardDutyChange の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:security}:role/tabp-security-ci-apply が、試す文の宣言に無い",
+			},
+			[]string{"ちょうど一方を持たない", "を、試す要求も理由も覆わない"},
+		},
+	} {
+		t.Run(name+"と、その種類の食い違いだけで errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			n := stagingNamesOf(t)
+			n.decl = stagingDeclOf(t, replaceOnce(t, stagingPoliciesTF, c.old, c.replacement))
+
+			err := checkStagingCoverage(n.decl, fixturePlan, n)
+			require.ErrorIs(t, err, errDeclShape)
+
+			for _, w := range c.want {
+				assert.Contains(t, err.Error(), w)
+			}
+
+			for _, w := range c.notWant {
+				assert.NotContains(t, err.Error(), w)
+			}
+		})
+	}
 
 	t.Run("SCP を試さない policy の一覧に置けば errDeclShape", func(t *testing.T) {
 		t.Parallel()
@@ -2364,7 +2489,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 
 		d, err := readStagingDecl(os.ReadFile, filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline"), testProject)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"deny-detection-stop", "protect-identity-center-roles"}, d.staged)
+		assert.Equal(t, []string{"deny-detection-stop"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
 			"deny-state-write", "ec2-defaults", "guardduty-enablement", "inspector-scans", "protect-governance-roles",
@@ -3107,7 +3232,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		})
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function: 拒まれなかった")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function tabp-staging-probe: 拒まれなかった")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3187,7 +3312,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		})
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function: 拒否でない失敗 ResourceNotFoundException")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function tabp-staging-probe: 拒否でない失敗 ResourceNotFoundException")
 	})
 
 	t.Run("拒否の文の ARN とアカウント ID を出さない", func(t *testing.T) {
@@ -3228,7 +3353,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
 		assert.NotContains(t, f.joined(), notificationDelete)
-		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（alarm "+stagingNotificationNm+" が在る）")
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms tabp-security-sec-guardduty-staging-probe を試していない（alarm "+stagingNotificationNm+" が在る）")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3240,7 +3365,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
 		assert.NotContains(t, f.joined(), notificationDelete)
-		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（前提を読めない: ")
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms tabp-security-sec-guardduty-staging-probe を試していない（前提を読めない: ")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3285,10 +3410,52 @@ func Test_probeLabel(t *testing.T) {
 		},
 	}
 
-	t.Run("policy・Sid・操作を出す", func(t *testing.T) {
+	t.Run("policy・Sid・操作と、資源の名前を出す", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "p / S: aws logs describe-log-groups", probeLabel(p, stagingNamesOf(t)))
+		q := p
+		q.resource = func(stagingNames) string { return "arn:aws:logs:r:" + stagingAccount + ":log-group:name-1" }
+		assert.Equal(t, "p / S: aws logs describe-log-groups name-1", probeLabel(q, stagingNamesOf(t)))
+	})
+
+	// project にアカウントの ID と同じ値を入れても、行に ID を出さず、2つの role の要求を見分けられる。
+	t.Run("資源の名前の中のアカウント ID を伏せ、同じ操作の2つの要求を見分ける", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		n.project = stagingAccount
+		trail := deleteRolePolicyProbe("p", "S", func(n stagingNames) string { return n.project + "-trail" })
+		config := deleteRolePolicyProbe("p", "S", func(n stagingNames) string { return n.configRoleName() })
+
+		a, b := probeLabel(trail, n), probeLabel(config, n)
+		assert.Equal(t, "p / S: aws iam delete-role-policy <account>-security-sec-config-org", b)
+		assert.NotEqual(t, a, b)
+		assert.NotContains(t, a+b, stagingAccount)
+	})
+}
+
+func Test_resourceName(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"arn:aws:events:r:" + stagingAccount + ":rule/tabp-x":      "tabp-x",
+		"arn:aws:cloudwatch:r:" + stagingAccount + ":alarm:tabp-y": "tabp-y",
+		"*": "*",
+		// project にアカウントの ID と同じ値を入れても、名前から ID を出さない。
+		"arn:aws:iam::" + stagingAccount + ":role/" + stagingAccount + "-security-sec-config-org": "<account>-security-sec-config-org",
+	}
+
+	for arn, want := range cases {
+		t.Run(arn+" の最後の区切りの後ろ", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, resourceName(arn, stagingAccount))
+			assert.NotContains(t, resourceName(arn, stagingAccount), stagingAccount)
+		})
+	}
+
+	t.Run("account が空なら、名前をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "x", resourceName("arn:a:b/x", ""))
 	})
 }
 
@@ -3331,7 +3498,7 @@ func Test_runStagingProbe(t *testing.T) {
 		out, err, result := run(t, f, p)
 		require.NoError(t, err)
 		require.NoError(t, result)
-		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy: SCP の明示の拒否で拒まれた")
+		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy x: SCP の明示の拒否で拒まれた")
 	})
 
 	t.Run("試しの要求の aws を起動できなければ、その失敗を返す", func(t *testing.T) {
@@ -3349,7 +3516,7 @@ func Test_runStagingProbe(t *testing.T) {
 		out, err, result := run(t, f, p)
 		require.NoError(t, err)
 		require.ErrorIs(t, result, errNG)
-		assert.Contains(t, out, "❌ p / S: aws iam delete-role-policy を試していない（role r が在る）")
+		assert.Contains(t, out, "❌ p / S: aws iam delete-role-policy x を試していない（role r が在る）")
 		assert.Empty(t, f.writes())
 	})
 
@@ -3412,7 +3579,7 @@ func policyJSON(names ...string) string {
 var (
 	// PolicyStaging には、試している SCP と、最終の付け先に Sandbox を含む SCP・RCP の写しが付く。
 	stagedSCPs = policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-protect-governance-roles", "tabp-deny-guardduty-stop",
-		"tabp-deny-root-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-deny-detection-stop", "tabp-protect-identity-center-roles") +
+		"tabp-deny-root-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-deny-detection-stop") +
 		`,{"Name":"FullAWSAccess","AwsManaged":true}`
 	stagedRCPs = policyJSON("tabp-data-perimeter-org-principals") + `,{"Name":"RCPFullAWSAccess","AwsManaged":true}`
 )
@@ -3522,7 +3689,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		var out bytes.Buffer
 
-		scps := policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-deny-detection-stop", "tabp-protect-identity-center-roles") + `,{"Name":"FullAWSAccess","AwsManaged":true}`
+		scps := policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-deny-detection-stop") + `,{"Name":"FullAWSAccess","AwsManaged":true}`
 		f := stagingPlacementWorld(t, "ou-staging", scps, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`)
 		f.responses[inspectorStagingCall] = ok(`{"Policies":[]}`)
 		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &out)
@@ -3946,5 +4113,104 @@ func Test_unreadable(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, "行（読めない: x）", unreadable("行", xerrors.New("x")))
+	})
+}
+
+func Test_stagingStatement_appliesTo(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		s    stagingStatement
+		want bool
+	}{
+		"Resource のどれかに当たれば当たる":       {stagingStatement{resources: []string{"arn:a", "arn:b*"}}, true},
+		"Resource のどれにも当たらなければ当たらない":  {stagingStatement{resources: []string{"arn:a"}}, false},
+		"NotResource のどれにも当たらなければ当たる": {stagingStatement{notResources: []string{"arn:a"}}, true},
+		"NotResource のどれかに当たれば当たらない":  {stagingStatement{notResources: []string{"arn:a", "arn:b*"}}, false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, c.s.appliesTo("arn:b-1", probeContext{account: stagingAccount}))
+		})
+	}
+
+	// judge と同じ規則で照らさないと、sandbox の ID を名指す文を、重なりの照合が飛ばす。
+	t.Run("sandbox の記号は ID に置き換えて照らし、ほかのアカウントの記号は ID に当たらない", func(t *testing.T) {
+		t.Parallel()
+
+		p := probeContext{account: stagingAccount}
+		resource := "arn:aws:iam::" + stagingAccount + ":role/x"
+		assert.True(t, stagingStatement{resources: []string{"arn:aws:iam::${account:sandbox}:role/x"}}.appliesTo(resource, p))
+		assert.False(t, stagingStatement{resources: []string{"arn:aws:iam::${account:security}:role/x"}}.appliesTo(resource, p))
+		assert.False(t, stagingStatement{notResources: []string{"arn:aws:iam::${account:sandbox}:role/*"}}.appliesTo(resource, p))
+	})
+}
+
+func Test_stagingNames_probeContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("主体は、資格情報のアカウントの、宣言の path と名前の break-glass の role", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, probeContext{principal: "arn:aws:iam::" + stagingAccount + ":role/break-glass/tabp-break-glass", account: stagingAccount},
+			stagingNamesOf(t).probeContext())
+	})
+}
+
+func Test_stagingNames_configRoleName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("project に Config の role の固定の末尾を付ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, stagingConfigRole, stagingNamesOf(t).configRoleName())
+		assert.Equal(t, "other-security-sec-config-org", stagingNames{project: "other"}.configRoleName())
+	})
+}
+
+func Test_ruleProbe(t *testing.T) {
+	t.Parallel()
+
+	p := ruleProbe(func(stagingNames) string { return "tabp-rule" })
+	n := stagingNamesOf(t)
+
+	t.Run("default の event bus の、名前の rule の削除を名指す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"events", "delete-rule", "--name", "tabp-rule"}, p.args(n))
+		assert.Equal(t, "arn:aws:events:"+testRegion+":"+stagingAccount+":rule/tabp-rule", p.resource(n))
+		assert.Equal(t, "deny-detection-stop", p.policy)
+		assert.Equal(t, "DenyGuardDutyNotificationChange", p.sid)
+		assert.Equal(t, "events:DeleteRule", p.action)
+		assert.Equal(t, "DeleteRule", p.operation)
+	})
+
+	t.Run("rule が在れば、ARN を出さずに試さない", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{"events describe-rule --name tabp-rule": ok(`{"Name":"tabp-rule"}`)})), n)
+		require.NoError(t, err)
+		assert.Equal(t, "EventBridge の rule tabp-rule が在る", skip)
+	})
+
+	t.Run("rule が無ければ試す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"events describe-rule --name tabp-rule": fail(t,
+			"An error occurred (ResourceNotFoundException) when calling the DescribeRule operation: x")})
+		skip, err := p.pre(testClient(f), n)
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("読み取りがほかの失敗なら、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"events describe-rule --name tabp-rule": fail(t,
+			"An error occurred (AccessDeniedException) when calling the DescribeRule operation: x")})
+		_, err := p.pre(testClient(f), n)
+		require.ErrorIs(t, err, errAWSFailed)
 	})
 }
