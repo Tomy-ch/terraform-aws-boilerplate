@@ -204,14 +204,19 @@ func conditionUnits(v cty.Value) ([]valueUnit, error) {
 	var out []valueUnit
 
 	for op, keys := range v.AsValueMap() {
-		if !keys.Type().IsObjectType() && !keys.Type().IsMapType() || keys.LengthInt() == 0 {
+		if op == "" || !keys.Type().IsObjectType() && !keys.Type().IsMapType() || keys.LengthInt() == 0 {
 			return nil, xerrors.Wrap(errDeclShape, "Condition の "+op+" が、空でない key の object ではありません")
 		}
 
 		for key, vals := range keys.AsValueMap() {
 			list, err := stringList(vals)
-			if err != nil || len(list) == 0 || slices.Contains(list, "") {
+			if key == "" || err != nil || len(list) == 0 || slices.Contains(list, "") {
 				return nil, xerrors.Wrap(errDeclShape, "Condition の "+op+" の "+key+" が、空でない文字列か、その並びではありません")
+			}
+
+			// key は大文字と小文字を区別しないので、主体の ARN の key は理由と同じ綴りにそろえる。
+			if strings.EqualFold(key, principalArnKey) {
+				key = principalArnKey
 			}
 
 			for _, s := range list {

@@ -233,6 +233,14 @@ func Test_conditionUnits(t *testing.T) {
 		return v
 	}
 
+	t.Run("主体の ARN の key は、大文字と小文字の違いを理由と同じ綴りにそろえる", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := conditionUnits(value(t, `{ ArnNotLike = { "aws:principalarn" = "a" } }`))
+		require.NoError(t, err)
+		assert.Equal(t, []valueUnit{{element: elemCondition, operator: "ArnNotLike", key: principalArnKey, value: "a"}}, got)
+	})
+
 	t.Run("演算子・key・値のそれぞれを1つの値にする", func(t *testing.T) {
 		t.Parallel()
 
@@ -246,13 +254,15 @@ func Test_conditionUnits(t *testing.T) {
 	})
 
 	degenerate := map[string]string{
-		"演算子の無い object": `{}`,
-		"object でない":    `["a"]`,
-		"key の無い演算子":    `{ Null = {} }`,
-		"演算子の値が文字列":     `{ Null = "true" }`,
-		"値が空の並び":        `{ Null = { k = [] } }`,
-		"値に空の文字列":       `{ Null = { k = ["a", ""] } }`,
-		"値が数":           `{ Null = { k = 1 } }`,
+		"演算子の無い object":       `{}`,
+		"object でない":          `["a"]`,
+		"key の無い演算子":          `{ Null = {} }`,
+		"演算子の値が文字列":           `{ Null = "true" }`,
+		"値が空の並び":              `{ Null = { k = [] } }`,
+		"値に空の文字列":             `{ Null = { k = ["a", ""] } }`,
+		"値が数":                 `{ Null = { k = 1 } }`,
+		"演算子名が空":              `{ "" = { k = "v" } }`,
+		"Condition の key 名が空": `{ Null = { "" = "v" } }`,
 	}
 
 	for name, src := range degenerate {
@@ -268,8 +278,12 @@ func Test_conditionUnits(t *testing.T) {
 func Test_probeContext_resolve(t *testing.T) {
 	t.Parallel()
 
-	p := probeContext{account: stagingAccount}
-	assert.Equal(t, "arn:aws:iam::"+stagingAccount+":role/x ${account:security}", p.resolve("arn:aws:iam::${account:sandbox}:role/x ${account:security}"))
+	t.Run("sandbox の記号だけをアカウント ID に置き換える", func(t *testing.T) {
+		t.Parallel()
+
+		p := probeContext{account: stagingAccount}
+		assert.Equal(t, "arn:aws:iam::"+stagingAccount+":role/x ${account:security}", p.resolve("arn:aws:iam::${account:sandbox}:role/x ${account:security}"))
+	})
 }
 
 func Test_probeContext_judge(t *testing.T) {
@@ -346,9 +360,12 @@ func Test_valueProblems(t *testing.T) {
 		assert.Empty(t, valueProblems(statements, []string{"A"}, claims, nil, exceptions, p, testProject))
 	})
 
+	// U の NotResource は要求の名前に当たるので、誤って照らせば「要求が文に外される」が出る。
 	t.Run("試す文でない文の値は照らさない", func(t *testing.T) {
 		t.Parallel()
-		assert.Empty(t, valueProblems(statements, []string{"A"}, append(claims, valueClaim{sid: "U", label: "u", resource: "x"}), nil, exceptions, p, testProject))
+
+		with := map[string]stagingStatement{"A": statements["A"], "U": {values: []valueUnit{{element: elemNotResource, value: "x"}}}}
+		assert.Empty(t, valueProblems(with, []string{"A"}, append(claims, valueClaim{sid: "U", label: "u", resource: "x"}), nil, exceptions, p, testProject))
 	})
 
 	t.Run("理由が覆う値は、要求が確かめなくてよい", func(t *testing.T) {
@@ -445,10 +462,10 @@ func Test_valueProblems(t *testing.T) {
 func Test_localCount(t *testing.T) {
 	t.Parallel()
 
-	b, err := parseFile(readFiles(map[string]string{"x.tf": "locals {\n\ta = 1\n}\nlocals {\n\ta = 2\n\tb = 3\n}\nvariable \"a\" {}\n"}), "x.tf")
+	b, err := parseFile(readFiles(map[string]string{"x.tf": "locals {\n\ta = 1\n}\nlocals {\n\ta = 2\n\tb = 3\n}\nterraform {\n\ta = 3\n}\n"}), "x.tf")
 	require.NoError(t, err)
 
-	t.Run("locals の block をまたいで数え、ほかの block は数えない", func(t *testing.T) {
+	t.Run("locals の block をまたいで数え、ほかの block の本体の同じ名前は数えない", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, 2, localCount(b, "a"))
 		assert.Equal(t, 1, localCount(b, "b"))

@@ -521,6 +521,27 @@ func Test_readStagingDecl(t *testing.T) {
 		assert.Contains(t, d.mirrored, "data-perimeter-org-principals")
 	})
 
+	for name, file := range map[string]string{"OU の宣言": ouFile, "アカウントの対応表": accountsFile} {
+		t.Run(name+"が無ければ errHCL で、ファイルが無いことを返す", func(t *testing.T) {
+			t.Parallel()
+
+			files := stagingFiles(stagingPoliciesTF)
+			delete(files, path.Join(testUsecase, file))
+			_, err := readStagingDecl(readFiles(files), testUsecase, testProject)
+			require.ErrorIs(t, err, errHCL)
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+
+		t.Run(name+"が HCL として読めなければ errHCL", func(t *testing.T) {
+			t.Parallel()
+
+			files := stagingFiles(stagingPoliciesTF)
+			files[path.Join(testUsecase, file)] = "locals {\n"
+			_, err := readStagingDecl(readFiles(files), testUsecase, testProject)
+			require.ErrorIs(t, err, errHCL)
+		})
+	}
+
 	t.Run("policies.tf が無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
 
@@ -2248,6 +2269,10 @@ func Test_checkStagingCoverage(t *testing.T) {
 			`{ Sid = "DenyGuardDutyNotificationQueueChange",`, `{ Sid = "DenyNew", Action = "x:Y", Resource = "*" },
 				{ Sid = "DenyGuardDutyNotificationQueueChange",`,
 			[]string{"文 DenyNew が、試す要求と試さない理由のちょうど一方を持たない"}, []string{"例外"},
+		},
+		"試す文の Action だけが要求に当たらなくなる": {
+			`{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"],`, `{ Sid = "DenyGuardDutyChange", Action = ["guardduty:CreateFilter"],`,
+			[]string{"試す文 DenyGuardDutyChange の Action に guardduty:UpdateFilter が当たらない"}, []string{"値 ", "例外"},
 		},
 		"試す文に Resource の値だけを足す": {
 			`Resource = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*",`,

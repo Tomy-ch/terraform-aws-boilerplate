@@ -659,7 +659,7 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 		require.NoError(t, err)
 
 		n := denyNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: d}
-		assert.NoError(t, checkBaselineDenyCoverage(d, baselineDenyPlan, n))
+		require.NoError(t, checkBaselineDenyCoverage(d, baselineDenyPlan, n))
 	})
 
 	t.Run("Action だけの変更と値だけの変更を、別の食い違いとして落とす", func(t *testing.T) {
