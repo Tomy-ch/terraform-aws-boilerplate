@@ -114,10 +114,21 @@ attachment_changes contains c if {
 	c.rc.type == "aws_organizations_policy_attachment"
 }
 
-attachments contains {"address": c.rc.address, "policy": policy_ids[pid], "target": object.get(target_names, tid, tid)} if {
+attachments contains {"address": c.rc.address, "policy": policy_ids[pid], "target": object.get(target_names, tid, unresolved_target(tid))} if {
 	some c in attachment_changes
 	pid := c.rc.change.after.policy_id
 	tid := c.rc.change.after.target_id
+}
+
+# 名前へ戻せない付け先の ID は、その文字列のまま読む。宣言の付け先の名前と同じ文字列（Root・Management・OU・env の名前）は、
+# plan の値から解けた名前と取り違えないよう印を付ける。Management は master_account_id との一致からだけ生まれる。
+unresolved_target(tid) := sprintf("%s（付け先の ID として解けない）", [tid]) if declared_target_name(tid)
+
+unresolved_target(tid) := tid if not declared_target_name(tid)
+
+declared_target_name(n) if {
+	some _, names in declared_targets
+	n in names
 }
 
 attached_targets(key) := {a.target | some a in attachments; a.policy == key}

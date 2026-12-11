@@ -40,7 +40,7 @@
 //	                       宣言の OU の直下に在り、範囲の外に実効の policy が無いことを確かめる。アカウントは組織が共有する
 //	                       アカウントの ID の対応表で env へ解く（-usecase）
 //	guardduty-member-check -env のメンバーアカウント（対応表の -env の ID と比べる）か管理アカウント（-env admin。組織の管理
-//	                       アカウントと比べる）の資格情報で、宣言のリージョンのそれぞれに
+//	                       アカウントと比べ、その対応表を読めることを求める）の資格情報で、宣言のリージョンのそれぞれに
 //	                       detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、
 //	                       GuardDuty の service-linked role が在ることを確かめる。ManagedBy と宣言の外の保護プランは判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
