@@ -290,6 +290,12 @@
         "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
       },
       {
+        "module": "usecases/organization-baseline/internal/organization",
+        "resource": "aws_organizations_policy_attachment.this",
+        "after": "aws_guardduty_organization_admin_account.this",
+        "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
+      },
+      {
         "module": "usecases/security-tooling/internal/finding-notification",
         "resource": "aws_cloudwatch_event_target.this",
         "after": "aws_sqs_queue_policy.dlq",
@@ -312,6 +318,12 @@
         "resource": "aws_config_configuration_aggregator.this",
         "after": "aws_iam_role_policy_attachments_exclusive.this",
         "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/archive-bucket",
+        "resource": "aws_s3_bucket_policy.this",
+        "after": "aws_s3_bucket_object_lock_configuration.this",
+        "adr": "usecases/audit-evidence/docs/adr/0101-object-lock-retention.md"
       }
     ]
   }
