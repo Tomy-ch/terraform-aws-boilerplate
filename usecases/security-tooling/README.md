@@ -111,6 +111,7 @@ unsupported:
 - `modules/default-regions` の `used_by_partition` が持たない partition（`aws` のほか）。Macie を置くリージョンが決まらないので、plan を止める（[security-tooling/ADR-0403](docs/adr/0403-macie-organization-configuration.md)）
 - Macie の session を、このユースケースから作ること・止めること・設定を変えること（`status`・`finding_publishing_frequency`）。CI の role は `EnableMacie`・`DisableMacie`・`UpdateMacieSession` を持たない。session の削除の plan は `PLAN-STATE-01` が落とす
 - Macie の自動の機微データ検出の状態と設定（分類の範囲・感度の検査の template）を変えること。委任管理者の指定の後に在る `ENABLED`・`ALL` を受け入れ、確かめの入口が判定する（[security-tooling/ADR-0403](docs/adr/0403-macie-organization-configuration.md) 決定6・8）
+- 証跡の鍵で暗号化した Config の受けの object の本文を、Macie で分類すること。Macie はその object のメタデータだけを読む（[security-tooling/ADR-0403](docs/adr/0403-macie-organization-configuration.md) の「公式推奨からの逸脱」の1つ目）
 - Macie の分類のジョブ、custom data identifier、findings filter、allow list、分類の結果の書き出し先、findings の発行の設定。管理アカウントを Macie のメンバーにすること（[security-tooling/ADR-0403](docs/adr/0403-macie-organization-configuration.md) の「公式推奨からの逸脱」）
 - Macie のメンバーを外すこと（`DisassociateMember`・`DeleteMember`）と、メンバーの session を止めること（`UpdateMemberSession`）。CI の role はその権限を持たない
 
