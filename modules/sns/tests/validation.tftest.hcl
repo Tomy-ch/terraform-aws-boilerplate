@@ -15,7 +15,7 @@ variables {
   kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   publishers  = ["cloudwatch"]
 
-  alarm_name_prefix = "tabp-"
+  publisher_name_prefix = "tabp-"
 }
 
 run "name_accepts_256_characters" {
@@ -130,8 +130,8 @@ run "publishers_accepts_empty" {
   command = plan
 
   variables {
-    publishers        = []
-    alarm_name_prefix = null
+    publishers            = []
+    publisher_name_prefix = null
   }
 }
 
@@ -179,102 +179,102 @@ run "publishers_accepts_costalerts" {
   command = plan
 
   variables {
-    publishers        = ["costalerts"]
-    alarm_name_prefix = null
+    publishers            = ["costalerts"]
+    publisher_name_prefix = null
   }
 }
 
-run "alarm_name_prefix_accepts_dash_only" {
+run "publisher_name_prefix_accepts_dash_only" {
   command = plan
 
   variables {
-    alarm_name_prefix = "-"
+    publisher_name_prefix = "-"
   }
 }
 
-run "alarm_name_prefix_accepts_255_characters" {
+run "publisher_name_prefix_accepts_63_characters" {
   command = plan
 
   variables {
-    alarm_name_prefix = "${format("%0254d", 0)}-"
+    publisher_name_prefix = "${format("%062d", 0)}-"
   }
 }
 
-run "alarm_name_prefix_rejects_256_characters" {
+run "publisher_name_prefix_rejects_64_characters" {
   command = plan
 
   variables {
-    alarm_name_prefix = "${format("%0255d", 0)}-"
+    publisher_name_prefix = "${format("%063d", 0)}-"
   }
 
-  expect_failures = [var.alarm_name_prefix]
+  expect_failures = [var.publisher_name_prefix]
 }
 
-run "alarm_name_prefix_rejects_without_trailing_dash" {
+run "publisher_name_prefix_rejects_without_trailing_dash" {
   command = plan
 
   variables {
-    alarm_name_prefix = "tabp"
+    publisher_name_prefix = "tabp"
   }
 
-  expect_failures = [var.alarm_name_prefix]
+  expect_failures = [var.publisher_name_prefix]
 }
 
-run "alarm_name_prefix_rejects_empty" {
+run "publisher_name_prefix_rejects_empty" {
   command = plan
 
   variables {
-    alarm_name_prefix = ""
+    publisher_name_prefix = ""
   }
 
-  expect_failures = [var.alarm_name_prefix]
+  expect_failures = [var.publisher_name_prefix]
 }
 
-run "alarm_name_prefix_rejects_wildcard" {
+run "publisher_name_prefix_rejects_wildcard" {
   command = plan
 
   variables {
-    alarm_name_prefix = "tabp*-"
+    publisher_name_prefix = "tabp*-"
   }
 
-  expect_failures = [var.alarm_name_prefix]
+  expect_failures = [var.publisher_name_prefix]
 }
 
-run "alarm_name_prefix_rejects_non_ascii" {
+run "publisher_name_prefix_rejects_non_ascii" {
   command = plan
 
   variables {
-    alarm_name_prefix = "タブ-"
+    publisher_name_prefix = "タブ-"
   }
 
-  expect_failures = [var.alarm_name_prefix]
+  expect_failures = [var.publisher_name_prefix]
 }
 
-run "rejects_cloudwatch_without_alarm_name_prefix" {
+run "rejects_cloudwatch_without_publisher_name_prefix" {
   command = plan
 
   variables {
-    alarm_name_prefix = null
-  }
-
-  expect_failures = [aws_sns_topic_policy.this]
-}
-
-run "rejects_alarm_name_prefix_without_cloudwatch" {
-  command = plan
-
-  variables {
-    publishers = ["events"]
+    publisher_name_prefix = null
   }
 
   expect_failures = [aws_sns_topic_policy.this]
 }
 
-run "accepts_no_alarm_name_prefix_without_cloudwatch" {
+run "rejects_publisher_name_prefix_without_named_publisher" {
   command = plan
 
   variables {
-    publishers        = ["events"]
-    alarm_name_prefix = null
+    publishers = ["costalerts"]
+  }
+
+  expect_failures = [aws_sns_topic_policy.this]
+}
+
+run "accepts_no_publisher_name_prefix_without_named_publisher" {
+  command = plan
+
+  variables {
+    publishers            = ["costalerts"]
+    publisher_name_prefix = null
   }
 }

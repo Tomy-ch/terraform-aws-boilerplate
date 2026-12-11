@@ -234,7 +234,7 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
     } if length(local.sns_publishers[p]) > 0],
-    # EventBridge から暗号化した Topic へ送る経路は aws:Source* の条件を受けない（Amazon SNS Developer Guide「Managing Amazon SNS encryption keys and costs」）。
+    # EventBridge から暗号化した Topic へ送る経路では、Key Policy に aws:Source* の条件を置けない（Amazon SNS Developer Guide「Managing Amazon SNS encryption keys and costs」）。
     length(local.sns_publishers.events) == 0 ? [] : [{
       Sid       = "SnsPublisherEvents"
       Effect    = "Allow"

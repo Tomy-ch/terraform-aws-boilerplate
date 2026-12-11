@@ -76,11 +76,14 @@ created_topic_arn := "arn:aws:sns:ap-northeast-1:111111111111:tabp-log-archive-o
 created_policy := {
 	"address": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
 	"type": "aws_sns_topic_policy",
-	"change": {"actions": ["create"], "after": {"policy": json.marshal({"Version": "2012-10-17", "Statement": [
-		{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
-		{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-*"}}},
-		{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"StringEquals": {"aws:SourceAccount": "111111111111"}}},
-	]})}, "after_unknown": {"arn": true, "id": true}},
+	"change": {
+		"actions": ["create"], "after": {"policy": json.marshal({"Version": "2012-10-17", "Statement": [
+			{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+			{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-*"}}},
+			{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": created_topic_arn, "Condition": {"StringEquals": {"aws:SourceAccount": "111111111111"}}},
+		]})},
+		"after_unknown": {"arn": true, "id": true},
+	},
 }
 
 test_pass_created_with_topic_arn_from_name if {
@@ -109,11 +112,14 @@ test_violation_created_with_topic_arn_attribute if {
 topic_policy_with_alarm_deny := {
 	"address": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
 	"type": "aws_sns_topic_policy",
-	"change": {"actions": ["create"], "after": {"arn": topic, "policy": json.marshal({"Version": "2012-10-17", "Statement": [
-		{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": topic, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
-		{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}}},
-		{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}},
-	]})}, "after_unknown": {}},
+	"change": {
+		"actions": ["create"], "after": {"arn": topic, "policy": json.marshal({"Version": "2012-10-17", "Statement": [
+			{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": topic, "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+			{"Sid": "DenyCloudWatchPublishFromOtherAlarms", "Effect": "Deny", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}}},
+			{"Sid": "AllowCloudWatchPublish", "Effect": "Allow", "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": topic, "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}},
+		]})},
+		"after_unknown": {},
+	},
 }
 
 named(name) := object.union(actions([topic], [topic], [topic]), {"alarm_name": name})

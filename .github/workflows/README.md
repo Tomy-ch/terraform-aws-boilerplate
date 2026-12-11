@@ -197,8 +197,10 @@ identity root と workload root を plan する。置き場は2つある。
   失敗の診断（AWS の service・operation・error code・拒否された Action、条件の失敗のファイルと行）、変わる
   resource の address、Policy の違反の規則の ID と件数がそれに当たり、違反の文は全文へ置く。全文は、
   init・plan・apply の `-json` の stream と、plan の人の読む差分（`terraform show`）を順に持つ。identity root の plan の、CI の role の policy の
-  文書の評価（`scripts/bootstrap-check` の `plan-permissions`）も、区分ごとの件数と期待と違う行の要約だけを出す
-- **失敗の診断は、ログと job summary の診断の行、`make ci-trail`（CloudTrail）の順に読む。** `make ci-trail` は
+  文書の評価（`scripts/bootstrap-check` の `plan-permissions`）も、区分ごとの件数と期待と違う行の要約だけを出し、aws の
+  失敗は許可の文法に当たる欄だけを出して、aws の error の文は全文へ置く
+- **失敗の診断は、ログと job summary の診断の行から読む。** 原因が AWS の message にだけ在る失敗は全文を、拒否と
+  権限の反映の遅れは `make ci-trail`（CloudTrail）を読む（類型ごとの手段は `docs/setup/bootstrap.md` の表）。`make ci-trail` は
   人の手元の入口で、主体は CloudTrail を読むだけの IAM Identity Center の permission set である。permission set が
   配線されるまでは、CloudTrail を読むだけの IAM user で走らせ、root の資格情報では走らせない
   （`docs/setup/bootstrap.md` の「CloudTrail で拒否を引く」）
