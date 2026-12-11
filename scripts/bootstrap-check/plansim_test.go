@@ -171,6 +171,15 @@ func Test_parsePlanPermArgs(t *testing.T) {
 		assert.Equal(t, planPermOptions{plan: "p.json", decl: "d.json", project: "tabp", region: "ap-northeast-1"}, got)
 	})
 
+	t.Run("-detail を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := parsePlanPermArgs([]string{"-plan", "p.json", "-decl", "d.json", "-project", "tabp", "-region", "ap-northeast-1", "-detail", "detail.txt"})
+
+		require.NoError(t, err)
+		assert.Equal(t, "detail.txt", got.detail)
+	})
+
 	for name, args := range map[string][]string{
 		"plan が無い":    {"-decl", "d", "-project", "tabp", "-region", "r"},
 		"decl が無い":    {"-plan", "p", "-project", "tabp", "-region", "r"},
@@ -1383,7 +1392,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.Equal(t, "# 結果: "+strconv.Itoa(governance4Total)+" 件のうち NG 1 件", lines(out)[len(lines(out))-1])
 	})
 
-	t.Run("simulate の失敗の理由はエラーコードと ARN を伏せた本文で、stderr の ARN を出さない", func(t *testing.T) {
+	t.Run("simulate の失敗の理由は許可の文法に当たる欄だけで、stderr の ARN を出さない", func(t *testing.T) {
 		t.Parallel()
 
 		f, d := setup(t, identityPlanChanges(), nil)
@@ -1400,12 +1409,12 @@ func Test_checkPlanPermissions(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
-		assert.Contains(t, lines(out), "NG  plan: iam:SimulateCustomPolicy が allowed（呼び出しが失敗: AccessDenied: User: <arn> is not authorized to perform: iam:SimulateCustomPolicy）")
+		assert.Contains(t, lines(out), "NG  plan: iam:SimulateCustomPolicy が allowed（呼び出しが失敗: kind=cli; operation=SimulateCustomPolicy; code=AccessDenied; action=iam:SimulateCustomPolicy）")
 		assert.NotContains(t, out.String(), "arn:")
 		assert.NotContains(t, out.String(), "assumed-role")
 	})
 
-	t.Run("state の鍵を読めない理由も、エラーコードと ARN を伏せた本文だけを出す", func(t *testing.T) {
+	t.Run("state の鍵を読めない理由も、許可の文法に当たる欄だけを出す", func(t *testing.T) {
 		t.Parallel()
 
 		f, d := setup(t, identityPlanChanges(), nil)
@@ -1414,7 +1423,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
-		assert.Contains(t, lines(out), "NG  state の鍵の ARN（alias/tabp-admin-tfstate）を読めない（呼び出しが失敗: NotFoundException: Alias <arn> is not found.）")
+		assert.Contains(t, lines(out), "NG  state の鍵の ARN（alias/tabp-admin-tfstate）を読めない（呼び出しが失敗: kind=cli; operation=DescribeKey; code=NotFoundException）")
 		assert.Contains(t, lines(out), "NG  apply-identity: kms:DescribeKey kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListResourceTags kms:EnableKeyRotation kms:PutKeyPolicy が allowed（state の鍵の ARN を読めない）")
 		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal+1)+" 件のうち NG 9 件", lines(out)[len(lines(out))-1])
 		assert.NotContains(t, out.String(), "arn:")
@@ -1780,7 +1789,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal)+" 件のうち NG 2 件", lines(out)[len(lines(out))-1])
 	})
 
-	t.Run("context の行の ValidationError は、本文を出しても ARN・ID・context の値を出さない", func(t *testing.T) {
+	t.Run("context の行の ValidationError は、本文を出さず、ARN・ID・context の値を出さない", func(t *testing.T) {
 		t.Parallel()
 
 		f, d := setup(t, identityPlanChanges(), nil)
@@ -1799,11 +1808,110 @@ func Test_checkPlanPermissions(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
-		assert.Contains(t, lines(out), "NG  apply-identity: iam:AttachRolePolicy が allowed（呼び出しが失敗: ValidationError: Invalid context entry <context> for resource <arn> in account <account>）")
+		assert.Contains(t, lines(out), "NG  apply-identity: iam:AttachRolePolicy が allowed（呼び出しが失敗: kind=cli; operation=SimulateCustomPolicy; code=ValidationError）")
 
-		for _, v := range []string{"arn:", "ContextKey", testAccount, "tabp-admin-ci-apply-identity-governance", "AdministratorAccess"} {
+		for _, v := range []string{"arn:", "ContextKey", testAccount, "tabp-admin-ci-apply-identity-governance", "AdministratorAccess", "Invalid context entry"} {
 			assert.NotContains(t, out.String(), v)
 		}
+	})
+
+	deniedSimulate := func(f *fakeAWS) {
+		inner := f.handler
+		f.handler = func(args []string) (awsResult, bool) {
+			if slices.Contains(args, "--action-names") && slices.Contains(args, "iam:SimulateCustomPolicy") {
+				return failed("\nAn error occurred (AccessDenied) when calling the SimulateCustomPolicy operation: User: arn:aws:sts::" + testAccount +
+					":assumed-role/tabp-admin-ci-plan/s is not authorized to perform: iam:SimulateCustomPolicy\n"), true
+			}
+
+			return inner(args)
+		}
+	}
+	type written struct {
+		path string
+		body string
+		mode os.FileMode
+	}
+	recordWrites := func(d *deps) *[]written {
+		var got []written
+		d.writeFile = func(path string, body []byte, mode os.FileMode) error {
+			got = append(got, written{path, string(body), mode})
+
+			return nil
+		}
+
+		return &got
+	}
+
+	t.Run("-detail が在れば、aws の error の文そのものを、同じ文を1度だけ、所有者だけが読める権限でそのファイルへ書く", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		deniedSimulate(f)
+		writes := recordWrites(&d)
+		o := opts
+		o.detail = "detail.txt"
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlanPermissions(o, &out, d), errMismatch)
+		require.Len(t, *writes, 1)
+		assert.Equal(t, "detail.txt", (*writes)[0].path)
+		assert.Equal(t, os.FileMode(0o600), (*writes)[0].mode)
+		assert.Equal(t, "An error occurred (AccessDenied) when calling the SimulateCustomPolicy operation: User: arn:aws:sts::"+testAccount+
+			":assumed-role/tabp-admin-ci-plan/s is not authorized to perform: iam:SimulateCustomPolicy\n", (*writes)[0].body)
+		assert.NotContains(t, out.String(), "arn:")
+	})
+
+	t.Run("-detail が無ければ、aws が失敗してもファイルを書かない", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		deniedSimulate(f)
+		writes := recordWrites(&d)
+
+		require.ErrorIs(t, checkPlanPermissions(opts, &bytes.Buffer{}, d), errMismatch)
+		assert.Empty(t, *writes)
+	})
+
+	t.Run("aws の失敗が無ければ、-detail が在ってもファイルを書かない", func(t *testing.T) {
+		t.Parallel()
+
+		_, d := setup(t, identityPlanChanges(), nil)
+		writes := recordWrites(&d)
+		o := opts
+		o.detail = "detail.txt"
+
+		require.NoError(t, checkPlanPermissions(o, &bytes.Buffer{}, d))
+		assert.Empty(t, *writes)
+	})
+
+	t.Run("-detail のファイルを書けなければ errPlanPermDetail を足し、評価の結果の error と終了コードは残す", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		deniedSimulate(f)
+		d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+		o := opts
+		o.detail = "detail.txt"
+
+		err := checkPlanPermissions(o, &bytes.Buffer{}, d)
+
+		require.ErrorIs(t, err, errPlanPermDetail)
+		require.ErrorIs(t, err, errMismatch)
+		assert.Equal(t, 1, exitCode(err))
+	})
+
+	t.Run("sts の Account が12桁の数字でなければ errNoAccount で、その値を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		f.responses[stsAccountKey] = okResult("arn:aws:iam::" + testAccount + ":user/x")
+
+		err := checkPlanPermissions(opts, &bytes.Buffer{}, d)
+
+		require.ErrorIs(t, err, errNoAccount)
+		assert.NotContains(t, err.Error(), "arn:")
+		assert.NotContains(t, err.Error(), testAccount)
 	})
 
 	t.Run("CI の role の1つだけ文書が決まらなければ、その role の行を NG にし、ほかの行は評価して errMismatch", func(t *testing.T) {

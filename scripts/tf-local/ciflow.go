@@ -67,6 +67,8 @@ const (
 	stepCIPermissions = "bootstrap-check-plan-permissions"
 	// bootstrapCheckBin は、make が build する bootstrap-check の置き場（リポジトリ直下からの相対パス）。
 	bootstrapCheckBin = "tmp/bin/bootstrap-check"
+	// permissionsDetail は、bootstrap-check が aws の error の文そのものを書く、作業ディレクトリの中のファイル。
+	permissionsDetail = "detail.txt"
 	// permissionsEnv は、権限の段が要る env。bootstrap-check の名前は <project>-admin を前提にし、admin を表す共有の宣言は無い。
 	permissionsEnv = "admin"
 
@@ -743,7 +745,7 @@ func ciRunPolicy(s ciState, d deps, stdout io.Writer, parent, policy, decl, laye
 	entries, parseErr := policyresult.Parse(result.Bytes())
 	// conftest の stderr と違反の文は plan の値を含みうるので、全文へ置く。ログへは規則の ID と件数、stderr の行数だけを
 	// 出す（ADR-0602 決定13）。
-	if err := appendPolicyOut(s, conftestErr.String()+policyMessages(entries)); err != nil {
+	if err := appendHidden(s, conftestErr.String()+policyMessages(entries)); err != nil {
 		return err
 	}
 	if trimmed := strings.TrimSpace(conftestErr.String()); trimmed != "" {
@@ -892,7 +894,8 @@ func ciPermissionsStep(args []string, d deps, stdout io.Writer) (string, error) 
 // ciRunPermissions は、plan の JSON と Policy Test の宣言（出力の鍵の作成の宣言を bootstrap-check が読む）を作業ディレクトリへ
 // 写し、bootstrap-check を project と region の operand で
 // 1回だけ起動します。bootstrap-check の出力（区分ごとの件数と NG の行だけ）は、12桁の数字を伏せてから stdout と stderr へ
-// 出します（bootstrap-check も伏せる。二重の守り）。起動できない・シグナルで終わったときは評価できなかったとします。
+// 出します（bootstrap-check も伏せる。二重の守り）。bootstrap-check が書いた aws の error の文は全文へ足し、ログには
+// 在ることだけを出します（ADR-0602 決定13）。起動できない・シグナルで終わったときは評価できなかったとします。
 func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) error {
 	if !tokenPattern.MatchString(s.Project) {
 		return xerrors.Wrapf(errToken, "project %q", s.Project)
@@ -919,6 +922,9 @@ func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) 
 	}
 	if _, werr := io.WriteString(d.stderr, maskDigits(errOut.String())); werr != nil {
 		return werr
+	}
+	if derr := appendPermissionsDetail(s, filepath.Join(work, permissionsDetail), stdout); derr != nil {
+		return errors.Join(errCIPermissionsRun, derr)
 	}
 	if err != nil {
 		return errors.Join(errCIPermissionsRun, xerrors.Wrap(err, "bootstrap-check"))
