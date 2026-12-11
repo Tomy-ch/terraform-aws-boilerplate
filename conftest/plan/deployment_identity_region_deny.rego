@@ -342,7 +342,7 @@ oa_resource_matches(res) if {
 	parts := split(pattern, ":")
 	some region in oa_candidate_regions(pattern)
 	some partition in oa_candidate_fields(parts, 1, oa_partition)
-	some account in oa_candidate_fields(parts, 4, oa_account)
+	some account in oa_candidate_accounts(parts)
 	lib.iam_match(pattern, sprintf("arn:%s:access-analyzer:%s:%s:analyzer/%s", [partition, region, account, oa_name]))
 }
 
@@ -350,6 +350,30 @@ oa_resource_matches(res) if {
 oa_candidate_fields(parts, i, own) := {own} | {parts[i] |
 	count(parts) > i
 	parts[i] != ""
+}
+
+# アカウントの欄の候補: この instance のアカウントと、Resource の欄が当たりうる12桁の数字の1つ。12桁の数字に当たりえない欄
+# （? 1文字など）は候補にしない。
+oa_candidate_accounts(parts) := {oa_account} | {c |
+	count(parts) > 4
+	c := oa_account_example(parts[4])
+	lib.iam_match(parts[4], c)
+}
+
+oa_account_example(f) := c if {
+	not contains(f, "*")
+	c := replace(f, "?", "0")
+	regex.match(`^[0-9]{12}$`, c)
+}
+
+# * を含む欄は、最初の * を足りない桁の 0 に、残りの * を空にした値で試す。
+oa_account_example(f) := c if {
+	contains(f, "*")
+	pieces := split(replace(f, "?", "0"), "*")
+	n := 12 - count(concat("", pieces))
+	n >= 0
+	c := concat("", array.concat([pieces[0], substring("000000000000", 0, n)], array.slice(pieces, 1, count(pieces))))
+	regex.match(`^[0-9]{12}$`, c)
 }
 
 # 同じ文が2つ在っても数え分けるよう、文の位置を持つ。
@@ -420,16 +444,11 @@ deny contains msg if {
 
 # 使うリージョンの集合を持たない partition では、Terraform は2つの文を置かない。宣言の Sid の文と、この名前の analyzer に
 # 当たりうる Allow のどちらも無いことを求める。
-oa_unsupported_hit(t) if {
+oa_declared_sid_hit(t) if {
 	some x in oa.statements
 	object.get(t.statement, "Sid", null) == x.sid
 	some p in oa_policy_changes
 	p.rc.address == t.address
-}
-
-oa_unsupported_hit(t) if {
-	t.statement.Effect == "Allow"
-	oa_grants(t.statement)
 }
 
 deny contains msg if {
@@ -437,8 +456,19 @@ deny contains msg if {
 	oa_readable
 	not oa_supported
 	some t in oa_role_statements
-	oa_unsupported_hit(t)
-	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の文 %v が、使うリージョンの集合を持たない partition %s で、組織の analyzer %s の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_partition, oa_name])
+	oa_declared_sid_hit(t)
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s で、使うリージョンの集合を持たない partition %s に、組織の analyzer %s の宣言した Sid の文 %v が残っています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, oa_partition, oa_name, object.get(t.statement, "Sid", null)])
+}
+
+deny contains msg if {
+	well_formed_oa
+	oa_readable
+	not oa_supported
+	some t in oa_role_statements
+	not oa_declared_sid_hit(t)
+	t.statement.Effect == "Allow"
+	oa_grants(t.statement)
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition %s で、組織の analyzer %s の作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_partition, oa_name])
 }
 
 deny contains msg if {
