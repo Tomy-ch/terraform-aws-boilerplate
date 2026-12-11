@@ -678,10 +678,22 @@ create_st(resources) := {"Sid": "CreateOrganizationAnalyzers", "Effect": "Allow"
 
 read_st(resources) := {"Sid": "ReadOrganizationAnalyzers", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": resources}
 
-oa_world(create, read) := array.concat(valid_world, [
-	named_policy(st_address, "tabp-security-ci-apply-security-tooling", create),
+workload_address := "module.x.aws_iam_policy.workload"
+
+# 組織の analyzer の partition とアカウントは、その instance の workload の policy の ARN から読む。
+workload_with_arn(arn) := {
+	"address": workload_address,
+	"type": "aws_iam_policy",
+	"change": {"actions": ["create"], "after": {"arn": arn, "name": "tabp-security-ci-apply-workload", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "sns:GetTopicAttributes", "Resource": "arn:aws:sns:ap-northeast-1:123456789012:t"}]})}, "after_unknown": {}},
+}
+
+oa_world_named(create, read, st_name, workload_arn) := array.concat([r | some r in valid_world; r.address != workload_address], [
+	workload_with_arn(workload_arn),
+	named_policy(st_address, st_name, create),
 	named_policy(st_read_address, "tabp-security-ci-apply-security-tooling-read", read),
 ])
+
+oa_world(create, read) := oa_world_named(create, read, "tabp-security-ci-apply-security-tooling", "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload")
 
 oa_msgs(create, read) := messages_for(oa_world(create, read), di_oa, regions)
 
@@ -850,5 +862,55 @@ test_violation_organization_analyzer_mixed_account_or_partition if {
 	] {
 		oa_only(oa_msgs([create_st(mixed)], [read_st(oa_arns(regions))])) == {create_shape, oa_extra_msg("apply", st_address, "CreateOrganizationAnalyzers")}
 		oa_only(oa_msgs([create_st(oa_arns(regions))], [read_st(mixed)])) == {read_shape, oa_extra_msg("plan", st_read_address, "ReadOrganizationAnalyzers"), oa_extra_msg("apply", st_read_address, "ReadOrganizationAnalyzers")}
+	}
+}
+
+# --- PLAN-REGION-09（project・partition・アカウント、policy 変数、Condition）---
+
+oa_unreadable_msg := sprintf("[PLAN-REGION-09] p.json: %s の名前（接尾辞 -security-ci-apply-security-tooling）か、%s の ARN から、組織の analyzer の project・partition・アカウントを読めません（security-tooling/ADR-0303 決定3）", [st_address, workload_address])
+
+# 管理の policy の名前が宣言の接尾辞で終わらなければ、文の有無を見ずに通さない。
+test_violation_organization_analyzer_project_unreadable if {
+	oa_only(messages_for(oa_world_named([], [], "tabp-security-ci-apply-security-toolingx", "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload"), di_oa, regions)) == {oa_unreadable_msg}
+}
+
+# workload の policy の ARN が IAM の policy の ARN でなければ、アカウントを読めない。
+test_violation_organization_analyzer_account_unreadable if {
+	oa_only(messages_for(oa_world_named([create_st(oa_arns(regions))], [read_st(oa_arns(regions))], "tabp-security-ci-apply-security-tooling", "x"), di_oa, regions)) == {oa_unreadable_msg}
+}
+
+# 作成と読み取りの ARN が、そろって別のアカウントを指せば落ちる。
+test_violation_organization_analyzer_other_account if {
+	other := [sprintf("arn:aws:access-analyzer:%s:210987654321:analyzer/tabp-organization-external", [r]) | some r in regions]
+	oa_only(oa_msgs([create_st(other)], [read_st(other)])) == {create_shape, read_shape}
+}
+
+# policy 変数は任意の文字列と読む。region が * でこの名前に当たりうる Allow は落ちる。
+test_violation_organization_analyzer_policy_variable if {
+	extra := {"Sid": "Var", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": "arn:aws:access-analyzer:*:123456789012:analyzer/${aws:PrincipalTag/AnalyzerName}"}
+	oa_only(oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])) == {oa_extra_msg("apply", st_address, "Var")}
+}
+
+# 宣言の Sid の文の Condition は、使うリージョンを外しうるので持たせない。
+test_violation_organization_analyzer_condition if {
+	cond := object.union(create_st(oa_arns(regions)), {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}})
+	oa_only(oa_msgs([cond], [read_st(oa_arns(regions))])) == {create_shape}
+}
+
+oa_unsupported_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition aws-cn で、組織の analyzer tabp-organization-external の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
+
+cn_workload := "arn:aws-cn:iam::123456789012:policy/tabp-security-ci-apply-workload"
+
+# 使うリージョンの集合を持たない partition では、2つの文が無いことを求める。
+test_pass_organization_analyzer_absent_without_region_set if {
+	oa_only(messages_for(oa_world_named([], [], "tabp-security-ci-apply-security-tooling", cn_workload), di_oa, regions)) == set()
+}
+
+test_violation_organization_analyzer_present_without_region_set if {
+	cn := [sprintf("arn:aws-cn:access-analyzer:%s:123456789012:analyzer/tabp-organization-external", [r]) | some r in ["cn-north-1", "cn-northwest-1"]]
+	oa_only(messages_for(oa_world_named([create_st(cn)], [read_st(cn)], "tabp-security-ci-apply-security-tooling", cn_workload), di_oa, regions)) == {
+		oa_unsupported_msg("apply", st_address, "CreateOrganizationAnalyzers"),
+		oa_unsupported_msg("plan", st_read_address, "ReadOrganizationAnalyzers"),
+		oa_unsupported_msg("apply", st_read_address, "ReadOrganizationAnalyzers"),
 	}
 }
