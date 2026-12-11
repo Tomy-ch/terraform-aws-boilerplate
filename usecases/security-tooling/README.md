@@ -37,7 +37,7 @@ Access Analyzer（組織）と Security Hub は、このユースケースが持
 - GuardDuty の finding は、EventBridge が、同じアカウント・同じリージョンの `ops-notification` の Topic へ加工せずに送る。role は使わない。配送できなかった event を、EventBridge が同じリージョンの dead-letter queue へ書く構成である（実際に書けることは確かめていない。「mock では検出できない故障モード」）。event はリージョンを越えない
 - GuardDuty の finding は、GuardDuty が、AWS のサービスとして、使うリージョンの detector から log-archive の保管庫へ書く。us-east-1 の finding は、リージョンを越えて provider の region の保管庫へ書かれる
 - 組織の trail は、委任管理者の security のアカウントから作っても、所有者は管理アカウントになる（CloudTrail User Guide）。trail の ARN は管理アカウントの ID を持つ
-- Macie は、AWS のサービスとして、使うリージョンのメンバーの S3 の Bucket の一覧と設定を読む。このユースケースは分類のジョブを置かず、Bucket の object を読ませない
+- Macie は、AWS のサービスとして、使うリージョンのメンバーの S3 の Bucket の一覧と設定を読む。このユースケースは分類のジョブと自動の機微データ検出を置かない（自動の検出が別に有効なら、Macie は object を標本として読む）
 
 ## 公開契約
 

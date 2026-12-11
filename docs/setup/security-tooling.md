@@ -152,18 +152,18 @@ security の workload root へ Macie を当てる昇格の apply の後に、1�
 前提:
 
 - 管理アカウントの identity root で、使うリージョンのそれぞれに Macie の委任管理者を security に指定し、その昇格の apply が終わっている
-- security の workload root の、Macie の組織の設定と session の取り込みの昇格の apply が終わっている
+- security の workload root の、Macie の組織の設定と session の取り込みの昇格の apply が終わっている（入口は、使うリージョンのそれぞれで組織の設定の `autoEnable` が `true` であることを読み、そうでなければ書かずに止まる）
 
 ```sh
 make setup-security-tooling-macie-members PROFILE=<security の break-glass の role の profile> ORG_PROFILE=<管理アカウントの profile>
 ```
 
-- 入口は、`PROFILE` の資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる。主体とアカウントを出す
+- 入口は、`PROFILE` の資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる。主体とアカウントを出す。資格情報のアカウントの ID が、共有のアカウントの ID の一覧の security の ID と違っても止まる
 - `ORG_PROFILE` の資格情報が組織の管理アカウントのもので、partition が `aws` でなければ止まる
 - 足す相手は、管理アカウントが共有するアカウントの ID の一覧の、security のほかのすべてのアカウントと、`usecases/security-tooling` の Macie の module の宣言から読む使うリージョンの組である。相手もリージョンも、打ち込みでは受けない
 - メールは、管理アカウントの資格情報で組織のアカウントの一覧から読む。相手が一覧に無いか、名前が `<project>-<env>` でないか、ACTIVE でないか、メールが無ければ止まる。メールは画面にも引数にも出さず、所有者だけが読める一時ファイルで aws へ渡し、起動の後に消す
-- リージョンごとに、Macie の委任管理者がちょうど ENABLED の security であること（管理アカウントの資格情報）と、security の Macie の session が `ENABLED` であることを読む。崩れていれば書かずに止まる
-- メンバーの一覧（関係の無くなったものを含む）を読み、組ごとに `済み`（`Enabled`）と `足す`（一覧に無い）を出す。期待する相手がほかの状態（`Paused`・`Removed`・`Invited` など）か、宣言の外のアカウントが関係の続く状態なら `❌` を出し、何も書かずに止まる。その状態を読んでから、どうするかを決める
+- リージョンごとに、Macie の委任管理者がちょうど ENABLED の security であること（管理アカウントの資格情報）と、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` であることを読む。崩れているか読めなければ書かずに止まる
+- メンバーの一覧（関係の無くなったものを含む）を読み、組ごとに `済み`（`Enabled`）と `足す`（一覧に無い）を出す。期待する相手がほかの状態（`Paused`・`Removed`・`Invited` など）か、宣言の外のアカウントが関係の終わった状態（`Removed`・`Resigned`・`EmailVerificationFailed`）のほかなら `❌` を出し、何も書かずに止まる。関係の終わった宣言の外のアカウントは `判定しない:` の行に出す。その状態を読んでから、どうするかを決める
 - すべて `Enabled` なら、何も書かずに `✅` で終わる。足すものが在れば、project の名前の打ち込みを受けてから、`足す` の組だけを `CreateMember` で足す（招待はしない）。書き込みの操作はこれだけである
 - 足し終えたら、すべての組を読み直し、`Enabled` でない組を `❌` で出す
 - 途中で失敗したら、そこで止め、足した組と `残り:` の組を出す。打ち直すと、読み取りからやり直し、足した組は `済み` になる
@@ -178,7 +178,7 @@ make setup-security-tooling-macie-check PROFILE=<security の profile>
 ```
 
 - 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
-- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から、security のほかのアカウントを Macie のメンバーとして期待する。一覧に security のほかのアカウントが無ければ、Macie を読まずに止まる
+- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から、security のほかのアカウントを Macie のメンバーとして期待する。資格情報のアカウントの ID が一覧の security の ID と違えば、Macie を読まずに止まる。一覧に security のほかのアカウントが無ければ、Macie を読まずに止まる
 - 使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の Macie の module の宣言から読む。宣言が読めなければ、Macie を読まずに止まる
 - 使うリージョンごとに、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` で、期待するメンバーのそれぞれの関係の状態が `Enabled` であることを読む。外れた項目と、読めなかった項目は `❌` で、ほかの項目とリージョンへ進む。メンバーの行の `❌` には、3.7 の入口を添える
 - 自動の機微データ検出の状態（`ENABLED`・`DISABLED`）と、新しいメンバーへの自動の有効化の値は、合否に数えずに `判定しない:` の行で出す。自動の機微データ検出は、公式推奨からの逸脱として記録した状態である（security-tooling/ADR-0403）。状態が読めなければ `❌` になる
