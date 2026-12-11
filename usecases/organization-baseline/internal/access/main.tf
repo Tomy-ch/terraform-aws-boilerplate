@@ -21,6 +21,7 @@ locals {
     billing            = { managed_policy = "job-function/Billing", session = "PT1H" }
     support            = { managed_policy = "AWSSupportAccess", session = "PT1H" }
     organization_admin = { managed_policy = "AdministratorAccess", session = "PT1H" }
+    audit_reader       = { managed_policy = "ReadOnlyAccess", session = "PT1H" }
   }
 
   iam_arn_prefix = "arn:${var.partition}:iam::${var.management_account_id}"
@@ -98,6 +99,28 @@ resource "aws_ssoadmin_permission_set_inline_policy" "organization_admin" {
   instance_arn       = local.instance_arn
   permission_set_arn = aws_ssoadmin_permission_set.this["organization_admin"].arn
   inline_policy      = jsonencode({ Version = "2012-10-17", Statement = local.organization_admin_denies })
+}
+
+# 名前は security-tooling の公開契約（security-tooling/ADR-0501 決定3。organization-baseline/ADR-0204 決定12）。
+resource "aws_ssoadmin_permission_set_inline_policy" "audit_reader" {
+  instance_arn       = local.instance_arn
+  permission_set_arn = aws_ssoadmin_permission_set.this["audit_reader"].arn
+  inline_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "AssumeAuditReaderRole"
+      Effect   = "Allow"
+      Action   = "sts:AssumeRole"
+      Resource = "arn:${var.partition}:iam::${lookup(var.member_account_ids, "security", "")}:role/${var.project}-security-sec-audit-reader"
+    }]
+  })
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^[0-9]{12}$", lookup(var.member_account_ids, "security", "")))
+      error_message = "メンバーアカウントの対応表に security が無く、audit_reader が引き受ける role の ARN を組めません。"
+    }
+  }
 }
 
 # 主体の ID は repository に置かず、管理アカウントの parameter に人が置く（docs/setup/organization-baseline.md 3.3）。
@@ -183,6 +206,12 @@ resource "aws_ssoadmin_account_assignment" "member" {
     precondition {
       condition     = contains(keys(var.member_account_ids), each.value.account)
       error_message = "member_assignments の account は、メンバーアカウントの対応表の env にしてください。"
+    }
+
+    # 引き受ける role は security のアカウントにだけ在る（organization-baseline/ADR-0204 決定12）。
+    precondition {
+      condition     = each.value.permission_set != "audit_reader" || each.value.account == "security"
+      error_message = "audit_reader は security のアカウントへだけ割り当ててください。"
     }
   }
 }

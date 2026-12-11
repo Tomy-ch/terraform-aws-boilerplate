@@ -50,13 +50,14 @@ set_shape(s) if {
 
 declaration_shape if {
 	is_object(access)
-	object.keys(access) == {"permission_sets", "inline_policy", "protected_resources"}
+	object.keys(access) == {"permission_sets", "inline_policy", "assume_role", "protected_resources"}
 	is_object(declared_sets)
-	count(declared_sets) == 5
+	count(declared_sets) == 6
 	every _, s in declared_sets {
 		set_shape(s)
 	}
 	non_empty_string(access.inline_policy)
+	assume_role_shape
 	is_array(access.protected_resources)
 	count(access.protected_resources) > 0
 	every r in access.protected_resources {
@@ -66,7 +67,7 @@ declaration_shape if {
 
 deny contains msg if {
 	not declaration_shape
-	msg := "[PLAN-IDC-00] 宣言 organization_baseline.access の形が違います（permission set 5つの address・排他の付与・名前の接尾辞・セッション・managed policy、inline policy の address、Deny で守る ARN の並び）"
+	msg := "[PLAN-IDC-00] 宣言 organization_baseline.access の形が違います（permission set 6つの address・排他の付与・名前の接尾辞・セッション・managed policy、inline policy の address、引き受けの inline policy の address・permission set・role の名前の接尾辞、Deny で守る ARN の並び）"
 }
 
 declared_addresses contains a if {
@@ -76,6 +77,19 @@ declared_addresses contains a if {
 }
 
 declared_addresses contains access.inline_policy if declaration_shape
+
+declared_addresses contains access.assume_role.inline_policy if declaration_shape
+
+assume_role := object.get(access, "assume_role", {})
+
+assume_role_shape if {
+	is_object(assume_role)
+	object.keys(assume_role) == {"inline_policy", "permission_set", "role_name_suffix"}
+	non_empty_string(assume_role.inline_policy)
+	non_empty_string(assume_role.permission_set)
+	assume_role.permission_set in object.keys(declared_sets)
+	regex.match(`^[a-z][a-z0-9-]*$`, assume_role.role_name_suffix)
+}
 
 deny contains msg if {
 	some a in declared_addresses
@@ -260,11 +274,13 @@ deny contains msg if {
 	some rc in inline_policies
 	known(rc, "permission_set_arn")
 	not rc.change.after.permission_set_arn in admin_set_arns
+	not assume_role_policy(rc)
 	msg := sprintf("[PLAN-IDC-03] %s が、AdministratorAccess を付けない permission set に inline policy を付けます", [rc.address])
 }
 
 deny contains msg if {
 	some rc in inline_policies
+	not assume_role_policy(rc)
 	some s in inline_statements(rc)
 	object.get(s, "Effect", "") != "Deny"
 	msg := sprintf("[PLAN-IDC-03] %s の inline policy に Deny でない文 %v があります", [rc.address, object.get(s, "Sid", "")])
@@ -510,4 +526,129 @@ region_deny_shape(s) if {
 	object.keys(s.Condition) == {"StringNotEquals"}
 	object.keys(s.Condition.StringNotEquals) == {"aws:RequestedRegion"}
 	{r | some r in lib.as_array(s.Condition.StringNotEquals["aws:RequestedRegion"])} == declared_used_regions
+}
+
+# 06: 宣言した引き受けの inline policy は、宣言した permission set にだけ付き、その割当の先のアカウントの調査用の role への
+# sts:AssumeRole の Allow 1文だけを持つ（organization-baseline/ADR-0204 決定12）。03 の例外は、この形を満たす宣言の address に限る。
+assume_role_policy(rc) if {
+	declaration_shape
+	rc.address == assume_role.inline_policy
+	rc.change.after.permission_set_arn == set_arns[assume_role.permission_set]
+}
+
+assume_role_set_arn := set_arns[assume_role.permission_set] if declaration_shape
+
+assume_role_assignments := [rc |
+	some rc in assignments
+	rc.change.after.permission_set_arn == assume_role_set_arn
+]
+
+assume_role_targets := {rc.change.after.target_id | some rc in assume_role_assignments}
+
+# 調査用の role は security のアカウントにだけ在る（organization-baseline/ADR-0204 決定12）。その ID は、割当とは独立に、
+# 宣言 organization_baseline.accounts の security の address の aws_organizations_account から読む。
+assume_role_account_env := "security"
+
+assume_role_account_changes := [c |
+	address := object.get(object.get(object.get(ob, "accounts", {}), assume_role_account_env, {}), "address", "")
+	some c in lib.changes
+	c.rc.address == address
+	c.rc.type == "aws_organizations_account"
+]
+
+assume_role_account_id := id if {
+	declaration_shape
+	count(assume_role_account_changes) == 1
+	some c in assume_role_account_changes
+	known_in(c.rc.change, "id")
+	id := c.rc.change.after.id
+	regex.match(`^[0-9]{12}$`, id)
+}
+
+deny contains msg if {
+	declaration_shape
+	not assume_role_account_id
+	msg := sprintf("[PLAN-IDC-06] 宣言 organization_baseline.accounts の %s のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", [assume_role_account_env])
+}
+
+# 件数は入力のファイルごとに数える。rc の集合にすると、別のファイルの同じ変更が1件にまとまる。
+deny contains msg if {
+	declaration_shape
+	count([c |
+		some c in lib.changes
+		c.rc.address == assume_role.inline_policy
+		c.rc.type == "aws_ssoadmin_permission_set_inline_policy"
+	]) != 1
+	msg := sprintf("[PLAN-IDC-06] 宣言した %s が、IAM Identity Center の inline policy として入力にちょうど1つありません", [assume_role.inline_policy])
+}
+
+assume_role_inline contains rc if {
+	declaration_shape
+	some rc in inline_policies
+	rc.address == assume_role.inline_policy
+}
+
+deny contains msg if {
+	some rc in assume_role_inline
+	known(rc, "permission_set_arn")
+	rc.change.after.permission_set_arn != assume_role_set_arn
+	msg := sprintf("[PLAN-IDC-06] %s が、宣言した permission set %s に付いていません", [assume_role.inline_policy, assume_role.permission_set])
+}
+
+deny contains msg if {
+	declaration_shape
+	count(assume_role_assignments) == 0
+	msg := sprintf("[PLAN-IDC-06] permission set %s の割当がありません", [assume_role.permission_set])
+}
+
+deny contains msg if {
+	declaration_shape
+	some rc in assume_role_assignments
+	not assume_role_assignment(rc)
+	msg := sprintf("[PLAN-IDC-06] %s が、引き受けの permission set を、宣言のアカウントへの GROUP の外で割り当てます", [rc.address])
+}
+
+assume_role_assignment(rc) if {
+	known(rc, "target_id")
+	rc.change.after.target_id == assume_role_account_id
+	rc.change.after.principal_type == "GROUP"
+}
+
+deny contains msg if {
+	declaration_shape
+	count(assume_role_targets) > 1
+	msg := sprintf("[PLAN-IDC-06] permission set %s を、2つ以上のアカウントへ割り当てています", [assume_role.permission_set])
+}
+
+# role のアカウントは宣言のアカウントの resource、project は permission set の名前、partition は排他の付与の managed policy から取り、
+# inline policy 自身からは取らない。
+expected_assume_role_arn := sprintf("arn:%s:iam::%s:role/%s-%s", [partition, assume_role_account_id, project, assume_role.role_name_suffix]) if {
+	declaration_shape
+	s := declared_sets[assume_role.permission_set]
+	name := change_at(s.address).after.name
+	is_string(name)
+	project := substring(name, 0, (count(name) - count(s.name_suffix)) - 1)
+	arns := object.get(after(s.exclusive), "managed_policy_arns", [])
+	count(arns) == 1
+	some p in arns
+	partition := split(p, ":")[1]
+}
+
+deny contains msg if {
+	some rc in assume_role_inline
+	not assume_role_statement_ok(rc)
+	msg := sprintf("[PLAN-IDC-06] %s の inline policy が、割当の先のアカウントの <project>-%s への、条件なしの sts:AssumeRole の Allow 1文ではありません", [assume_role.inline_policy, assume_role.role_name_suffix])
+}
+
+assume_role_statement_ok(rc) if {
+	ss := inline_statements(rc)
+	count(ss) == 1
+	some s in ss
+	object.keys(s) == {"Sid", "Effect", "Action", "Resource"}
+	s.Effect == "Allow"
+	actions := lib.as_array(s.Action)
+	count(actions) == 1
+	is_string(actions[0])
+	lower(actions[0]) == "sts:assumerole"
+	lib.as_array(s.Resource) == [expected_assume_role_arn]
 }
