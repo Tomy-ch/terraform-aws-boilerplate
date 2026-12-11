@@ -437,14 +437,18 @@ func Test_withKeyARN(t *testing.T) {
 	for name, tc := range map[string]struct {
 		responses map[string]awsResult
 		want      verdict
+		calls     []string
 	}{
-		"alias の鍵の ARN で組んだ確認が満たされれば ok": {map[string]awsResult{describe: okResult(describeKeyBody), rotationKey: yearly}, verdict{ok: true}},
+		"alias の鍵の ARN で組んだ確認が満たされれば ok": {map[string]awsResult{describe: okResult(describeKeyBody), rotationKey: yearly}, verdict{ok: true},
+			[]string{describe, rotationKey}},
 		"ARN で組んだ確認が満たされなければ NG": {map[string]awsResult{describe: okResult(describeKeyBody),
-			rotationKey: okResult(`{"KeyRotationEnabled":false,"RotationPeriodInDays":365}`)}, verdict{}},
+			rotationKey: okResult(`{"KeyRotationEnabled":false,"RotationPeriodInDays":365}`)}, verdict{}, []string{describe, rotationKey}},
+		"ARN の後の確認の応答が空なら、理由を添えた NG": {map[string]awsResult{describe: okResult(describeKeyBody), rotationKey: okResult("")},
+			verdict{reason: "応答を読めない"}, []string{describe, rotationKey}},
 		"鍵の ARN を読めなければ、確認を起動せずに鍵の呼び名と理由を添えた NG": {map[string]awsResult{describe: failed("denied")},
-			verdict{reason: "テストの鍵の ARN を読めない: 呼び出しが失敗: denied"}},
-		"describe-key の応答に ARN が無ければ NG": {map[string]awsResult{describe: okResult(`{"KeyMetadata":{}}`)},
-			verdict{reason: "テストの鍵の ARN を読めない: 応答を読めない"}},
+			verdict{reason: "テストの鍵の ARN を読めない: 呼び出しが失敗: denied"}, []string{describe}},
+		"describe-key の応答に ARN が無ければ、確認を起動せずに NG": {map[string]awsResult{describe: okResult(`{"KeyMetadata":{}}`)},
+			verdict{reason: "テストの鍵の ARN を読めない: 応答を読めない"}, []string{describe}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -455,6 +459,7 @@ func Test_withKeyARN(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, v)
+			assert.Equal(t, tc.calls, f.calls)
 		})
 	}
 
@@ -464,35 +469,52 @@ func Test_withKeyARN(t *testing.T) {
 		assert.Equal(t, "d", withKeyARN("テストの鍵", testAlias, rotation).desc)
 	})
 
-	t.Run("alias をそのまま渡すと、応答の表に置いても KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
+	aliasARN := "arn:aws:kms:" + testRegion + ":" + testAccount + ":" + testAlias
+
+	for op := range kmsKeyIDOnly {
+		for form, id := range map[string]string{"alias の名前": testAlias, "alias の ARN": aliasARN} {
+			t.Run(op+" に"+form+"を渡すと、応答の表に置いても KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
+				t.Parallel()
+
+				args := []string{"kms", op, "--key-id", id}
+				f := verifyFake(t, map[string]awsResult{jsonKey(args...): okResult(`{}`)}, nil)
+
+				v, err := expectJSON("d", func(map[string]any) bool { return true }, args...).eval(newQuery(f.fn, testRegion))
+
+				require.NoError(t, err)
+				assert.Equal(t, verdict{reason: "呼び出しが失敗: An error occurred (InvalidArnException) when calling the " + op +
+					" operation: Key Aliases are not supported for this operation."}, v)
+			})
+		}
+	}
+
+	t.Run("鍵の読み取りで aws を起動できなければ、確認を起動せずに errAWSStart", func(t *testing.T) {
 		t.Parallel()
 
-		f := verifyFake(t, map[string]awsResult{jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias): yearly}, nil)
+		var calls []string
+		q := newQuery(func(a ...string) awsResult {
+			calls = append(calls, a[1])
 
-		v, err := rotation(testAlias).eval(newQuery(f.fn, testRegion))
+			return awsResult{err: os.ErrNotExist}
+		}, testRegion)
 
-		require.NoError(t, err)
-		assert.False(t, v.ok)
-		assert.Contains(t, v.reason, "InvalidArnException")
+		_, err := withKeyARN("テストの鍵", testAlias, rotation).eval(q)
+
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Equal(t, []string{"describe-key"}, calls)
 	})
 
-	t.Run("alias の ARN を渡しても、KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
+	t.Run("ARN の後の確認で aws を起動できなければ errAWSStart", func(t *testing.T) {
 		t.Parallel()
 
-		aliasARN := "arn:aws:kms:" + testRegion + ":" + testAccount + ":" + testAlias
-		f := verifyFake(t, map[string]awsResult{jsonKey("kms", "get-key-rotation-status", "--key-id", aliasARN): yearly}, nil)
+		f := verifyFake(t, map[string]awsResult{describe: okResult(describeKeyBody)}, nil)
+		q := newQuery(func(a ...string) awsResult {
+			if a[1] == "get-key-rotation-status" {
+				return awsResult{err: os.ErrNotExist}
+			}
 
-		v, err := rotation(aliasARN).eval(newQuery(f.fn, testRegion))
-
-		require.NoError(t, err)
-		assert.False(t, v.ok)
-		assert.Contains(t, v.reason, "InvalidArnException")
-	})
-
-	t.Run("鍵の読み取りで aws を起動できなければ errAWSStart", func(t *testing.T) {
-		t.Parallel()
-
-		q := newQuery(func(...string) awsResult { return awsResult{err: os.ErrNotExist} }, testRegion)
+			return f.fn(a...)
+		}, testRegion)
 
 		_, err := withKeyARN("テストの鍵", testAlias, rotation).eval(q)
 
