@@ -97,13 +97,16 @@ type stagingStatement struct {
 	values       []valueUnit
 }
 
-// appliesTo は、資源名が Resource のいずれかに一致するか、NotResource のどれにも一致しないかを判定する。
-func (s stagingStatement) appliesTo(resource string) bool {
+// appliesTo は、資源名が Resource のいずれかに一致するか、NotResource のどれにも一致しないかを判定する。値の sandbox の
+// アカウントの記号は、p.resolve で ID に置き換えてから照らす（judge と同じ規則）。
+func (s stagingStatement) appliesTo(resource string, p probeContext) bool {
+	match := func(r string) bool { return iamGlob(p.resolve(r), resource, false) }
+
 	if len(s.notResources) > 0 {
-		return !slices.ContainsFunc(s.notResources, func(r string) bool { return iamGlob(r, resource, false) })
+		return !slices.ContainsFunc(s.notResources, match)
 	}
 
-	return slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, resource, false) })
+	return slices.ContainsFunc(s.resources, match)
 }
 
 // covers は、文が action を拒む Action に含むか。NotAction の文は、一覧に当たらない Action を拒む。
@@ -684,8 +687,14 @@ func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string)
 				PolicyNames *[]string `json:"PolicyNames"`
 			}
 
-			found, err := c.readOptional(noSuchEntity, &resp, "iam", "list-role-policies", "--role-name", role(n))
-			if err != nil || !found {
+			// role が無いことは、失敗の error code と操作の名前がちょうど NoSuchEntity と ListRolePolicies のときだけ読む。
+			err := c.read(&resp, "iam", "list-role-policies", "--role-name", role(n))
+
+			switch {
+			case err == nil:
+			case failedWithCode(err, noSuchEntity, "ListRolePolicies"):
+				return "", nil
+			default:
 				return "", err
 			}
 
@@ -1020,7 +1029,7 @@ func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error
 			problems = append(problems, "試す文 "+p.sid+" の "+p.policy+" が PolicyStaging に付かない")
 		case !s.covers(p.action):
 			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が当たらない")
-		case !s.appliesTo(p.resource(n)):
+		case !s.appliesTo(p.resource(n), n.probeContext()):
 			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
 		}
 
@@ -1398,7 +1407,12 @@ func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) e
 
 // probeLabel は、試しの要求の行の見出し。
 func probeLabel(p stagingProbe, n stagingNames) string {
-	return p.policy + " / " + p.sid + ": aws " + op(p.args(n))
+	return p.policy + " / " + p.sid + ": aws " + op(p.args(n)) + " " + resourceName(p.resource(n))
+}
+
+// resourceName は、ARN の最後の / か : の後ろ（資源の名前か ID）。同じ文・同じ操作の要求を見分けるために出す。アカウントの ID を含まない。
+func resourceName(arn string) string {
+	return arn[strings.LastIndexAny(arn, "/:")+1:]
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {

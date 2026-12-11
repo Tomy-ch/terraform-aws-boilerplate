@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -56,6 +57,9 @@ func Test_valueUnit_exception(t *testing.T) {
 		"主体の ARN の ArnLike は例外でない":      {valueUnit{element: elemCondition, operator: "ArnLike", key: principalArnKey}, false},
 		"ほかの key の ArnNotLike は例外でない":   {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "aws:SourceArn"}, false},
 		"Resource は例外でない":               {valueUnit{element: elemResource, operator: "ArnNotLike", key: principalArnKey}, false},
+		"key の大文字と小文字を区別せず例外":           {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "AWS:principalArn"}, true},
+		"IfExists の後置きを持っても例外":          {valueUnit{element: elemCondition, operator: "ArnNotLikeIfExists", key: principalArnKey}, true},
+		"集合の前置きを持っても例外":                 {valueUnit{element: elemCondition, operator: "ForAllValues:StringNotLike", key: principalArnKey}, true},
 	}
 
 	for name, c := range cases {
@@ -97,6 +101,23 @@ func Test_newSCPContext(t *testing.T) {
 		v, err := c.value(parseExpr(t, `local.root_id`))
 		require.NoError(t, err)
 		assert.Equal(t, "r-own", v.AsString())
+	})
+
+	t.Run("policies.tf にも OU の main.tf にも root_id が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		ou := strings.Replace(stagingOUMainTF, "locals {\n\troot_id = \"r\"\n}\n", "", 1)
+		require.NotEqual(t, stagingOUMainTF, ou)
+
+		_, err := newSCPContext(parse(t, "locals {}\n"), parse(t, ou), parse(t, stagingAccountsTF), nil)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("policies.tf に root_id が2つ在れば、記号に置き換えず errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := testSCPContext(t, "locals {\n\troot_id = \"a\"\n}\nlocals {\n\troot_id = \"b\"\n}\n").value(parseExpr(t, `local.root_id`))
+		require.ErrorIs(t, err, errDeclShape)
 	})
 
 	t.Run("OU の階層を読めなければ errDeclShape", func(t *testing.T) {
@@ -272,7 +293,12 @@ func Test_probeContext_judge(t *testing.T) {
 		"主体に当たる ArnNotLike は文を外す":             {cond("ArnNotLike", "arn:aws:iam::*:role/break-glass/*"), false, true},
 		"sandbox の記号を ID に置き換えて主体と照らす":        {cond("ArnNotLike", "arn:aws:iam::${account:sandbox}:role/break-glass/*"), false, true},
 		"ほかのアカウントの記号は主体に当たらない":                {cond("ArnNotLike", "arn:aws:iam::${account:security}:role/break-glass/*"), true, false},
-		"ArnNotEquals は完全一致で照らす":              {cond("ArnNotEquals", "arn:aws:iam::*:role/break-glass/tabp-break-glass"), true, false},
+		"ArnNotEquals もワイルドカードを受けて照らす":        {cond("ArnNotEquals", "arn:aws:iam::*:role/break-glass/tabp-break-glass"), false, true},
+		"StringNotLike はワイルドカードで照らす":          {cond("StringNotLike", "arn:aws:iam::*:role/break-glass/*"), false, true},
+		"StringNotEquals はワイルドカードを受けない":       {cond("StringNotEquals", "arn:aws:iam::*:role/break-glass/tabp-break-glass"), true, false},
+		"key の大文字と小文字は区別しない":                  {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "aws:principalarn", value: "arn:aws:iam::*:role/break-glass/*"}, false, true},
+		"IfExists の後置きを持つ演算子は評価しない":           {cond("ArnNotLikeIfExists", "arn:aws:iam::*:role/break-glass/*"), false, false},
+		"集合の前置きを持つ演算子は評価しない":                  {cond("ForAnyValue:ArnNotLike", "arn:aws:iam::*:role/break-glass/*"), false, false},
 		"主体と完全一致する StringNotEquals は文を外す":     {cond("StringNotEquals", p.principal), false, true},
 		"試しの文脈で評価しない Condition は確かめず、外しもしない":  {valueUnit{element: elemCondition, operator: "Null", key: "aws:AssumedRoot", value: "true"}, false, false},
 		"主体の ARN の肯定の演算子は評価しないので、確かめず、外しもしない": {cond("ArnLike", "arn:aws:iam::*:role/break-glass/*"), false, false},
@@ -383,6 +409,10 @@ func Test_valueProblems(t *testing.T) {
 			claims: claims, exceptions: append(exceptions, exceptions...),
 			want: []string{"例外 A の Condition ArnNotLike aws:PrincipalArn " + apply + " の理由が2つ在る"},
 		},
+		"例外の理由が文を名指さなければ落ちる": {
+			claims: claims, exceptions: append(exceptions, exceptionReason{operator: "ArnNotLike", value: "arn:gone", reason: "r"}),
+			want: []string{"例外 arn:gone の理由が文を名指さない"},
+		},
 		"例外の理由が空なら落ちる": {
 			claims: claims, exceptions: []exceptionReason{{sids: []string{"A"}, operator: "ArnNotLike", value: exceptions[0].value}},
 			want: []string{"例外 " + exceptions[0].value + " の理由が空"},
@@ -409,5 +439,19 @@ func Test_valueProblems(t *testing.T) {
 			"試す要求 x が、文 A の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:sandbox}:role/break-glass/* に外される",
 			"値 A の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::${account:sandbox}:role/break-glass/* を、試す要求も理由も覆わない",
 		}, valueProblems(own, []string{"A"}, []valueClaim{{sid: "A", label: "x", resource: "y"}}, nil, ex, p, testProject))
+	})
+}
+
+func Test_localCount(t *testing.T) {
+	t.Parallel()
+
+	b, err := parseFile(readFiles(map[string]string{"x.tf": "locals {\n\ta = 1\n}\nlocals {\n\ta = 2\n\tb = 3\n}\nvariable \"a\" {}\n"}), "x.tf")
+	require.NoError(t, err)
+
+	t.Run("locals の block をまたいで数え、ほかの block は数えない", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 2, localCount(b, "a"))
+		assert.Equal(t, 1, localCount(b, "b"))
+		assert.Equal(t, 0, localCount(b, "c"))
 	})
 }

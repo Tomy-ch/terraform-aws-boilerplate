@@ -745,7 +745,7 @@ func checkBaselineDenyCoverage(d baselineDenyDecl, plan denyPlan, n denyNames) e
 			problems = append(problems, "試す文 "+p.sid+" が "+baselineStopPolicy+" に無い")
 		case len(s.actions) == 0 || !slices.Contains(s.actions, p.action):
 			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が無い")
-		case !s.appliesTo(p.resource(n)):
+		case !s.appliesTo(p.resource(n), n.probeContext()):
 			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
 		}
 
@@ -824,7 +824,7 @@ func overlapProblems(d baselineDenyDecl, plan denyPlan, p denyProbe, n denyNames
 
 		for _, sid := range d.org.sids[policy] {
 			s := d.org.statements[sid]
-			if !s.covers(p.action) || !s.appliesTo(p.resource(n)) {
+			if !s.covers(p.action) || !s.appliesTo(p.resource(n), n.probeContext()) {
 				continue
 			}
 

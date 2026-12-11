@@ -1405,6 +1405,23 @@ func Test_deleteRolePolicyProbe(t *testing.T) {
 		assert.Empty(t, skip)
 	})
 
+	// 失敗の本文に NoSuchEntity の文字が在っても、error code が違えば role が無いと読まない。
+	t.Run("error code が NoSuchEntity でない失敗は、本文が NoSuchEntity を含んでもその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{list: fail(t, "An error occurred (AccessDenied) when calling the ListRolePolicies operation: User: arn:aws:sts::1:assumed-role/r/NoSuchEntity is not authorized")})
+		_, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("NoSuchEntity でも、ほかの操作の失敗なら role が無いと読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{list: fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: x")})
+		_, err := p.pre(testClient(f), stagingNamesOf(t))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
 	t.Run("role の読み取りが拒まれれば、その失敗を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -2117,7 +2134,7 @@ func Test_stagingProbes(t *testing.T) {
 			}
 
 			assert.Equal(t, "deny-detection-stop", p.policy, p.action)
-			assert.True(t, n.decl.statements[p.sid].appliesTo(p.resource(n)), p.resource(n))
+			assert.True(t, n.decl.statements[p.sid].appliesTo(p.resource(n), n.probeContext()), p.resource(n))
 			got = append(got, p.resource(n))
 		}
 
@@ -3183,7 +3200,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		})
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function: 拒まれなかった")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function tabp-staging-probe: 拒まれなかった")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3263,7 +3280,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		})
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function: 拒否でない失敗 ResourceNotFoundException")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function tabp-staging-probe: 拒否でない失敗 ResourceNotFoundException")
 	})
 
 	t.Run("拒否の文の ARN とアカウント ID を出さない", func(t *testing.T) {
@@ -3304,7 +3321,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
 		assert.NotContains(t, f.joined(), notificationDelete)
-		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（alarm "+stagingNotificationNm+" が在る）")
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms tabp-security-sec-guardduty-staging-probe を試していない（alarm "+stagingNotificationNm+" が在る）")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3316,7 +3333,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errNG)
 		assert.NotContains(t, f.joined(), notificationDelete)
-		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（前提を読めない: ")
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms tabp-security-sec-guardduty-staging-probe を試していない（前提を読めない: ")
 		assert.Equal(t, len(fixturePlan.probes)-1, strings.Count(out, "✅"))
 	})
 
@@ -3361,11 +3378,31 @@ func Test_probeLabel(t *testing.T) {
 		},
 	}
 
-	t.Run("policy・Sid・操作を出す", func(t *testing.T) {
+	t.Run("policy・Sid・操作と、資源の名前を出す", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "p / S: aws logs describe-log-groups", probeLabel(p, stagingNamesOf(t)))
+		q := p
+		q.resource = func(stagingNames) string { return "arn:aws:logs:r:" + stagingAccount + ":log-group:name-1" }
+		assert.Equal(t, "p / S: aws logs describe-log-groups name-1", probeLabel(q, stagingNamesOf(t)))
 	})
+}
+
+func Test_resourceName(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"arn:aws:events:r:" + stagingAccount + ":rule/tabp-x":      "tabp-x",
+		"arn:aws:cloudwatch:r:" + stagingAccount + ":alarm:tabp-y": "tabp-y",
+		"*": "*",
+	}
+
+	for arn, want := range cases {
+		t.Run(arn+" の最後の区切りの後ろ", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, resourceName(arn))
+			assert.NotContains(t, resourceName(arn), stagingAccount)
+		})
+	}
 }
 
 func Test_runStagingProbe(t *testing.T) {
@@ -3407,7 +3444,7 @@ func Test_runStagingProbe(t *testing.T) {
 		out, err, result := run(t, f, p)
 		require.NoError(t, err)
 		require.NoError(t, result)
-		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy: SCP の明示の拒否で拒まれた")
+		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy x: SCP の明示の拒否で拒まれた")
 	})
 
 	t.Run("試しの要求の aws を起動できなければ、その失敗を返す", func(t *testing.T) {
@@ -3425,7 +3462,7 @@ func Test_runStagingProbe(t *testing.T) {
 		out, err, result := run(t, f, p)
 		require.NoError(t, err)
 		require.ErrorIs(t, result, errNG)
-		assert.Contains(t, out, "❌ p / S: aws iam delete-role-policy を試していない（role r が在る）")
+		assert.Contains(t, out, "❌ p / S: aws iam delete-role-policy x を試していない（role r が在る）")
 		assert.Empty(t, f.writes())
 	})
 
@@ -4041,9 +4078,20 @@ func Test_stagingStatement_appliesTo(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, c.want, c.s.appliesTo("arn:b-1"))
+			assert.Equal(t, c.want, c.s.appliesTo("arn:b-1", probeContext{account: stagingAccount}))
 		})
 	}
+
+	// judge と同じ規則で照らさないと、sandbox の ID を名指す文を、重なりの照合が飛ばす。
+	t.Run("sandbox の記号は ID に置き換えて照らし、ほかのアカウントの記号は ID に当たらない", func(t *testing.T) {
+		t.Parallel()
+
+		p := probeContext{account: stagingAccount}
+		resource := "arn:aws:iam::" + stagingAccount + ":role/x"
+		assert.True(t, stagingStatement{resources: []string{"arn:aws:iam::${account:sandbox}:role/x"}}.appliesTo(resource, p))
+		assert.False(t, stagingStatement{resources: []string{"arn:aws:iam::${account:security}:role/x"}}.appliesTo(resource, p))
+		assert.False(t, stagingStatement{notResources: []string{"arn:aws:iam::${account:sandbox}:role/*"}}.appliesTo(resource, p))
+	})
 }
 
 func Test_stagingNames_probeContext(t *testing.T) {

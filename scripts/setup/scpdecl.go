@@ -48,8 +48,12 @@ func (u valueUnit) String() string {
 	return elemCondition + " " + u.operator + " " + u.key + " " + u.value
 }
 
+// exception は、u が主体を文の拒否から外しうる値であるか。集合の前置き（ForAnyValue:・ForAllValues:）と IfExists の後置きを
+// 持つ演算子も含む。Condition の key は大文字と小文字を区別しない。
 func (u valueUnit) exception() bool {
-	return u.element == elemCondition && u.key == principalArnKey && slices.Contains(negatedPrincipalOps, u.operator)
+	op := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(u.operator, "ForAnyValue:"), "ForAllValues:"), "IfExists")
+
+	return u.element == elemCondition && strings.EqualFold(u.key, principalArnKey) && slices.Contains(negatedPrincipalOps, op)
 }
 
 // scpContext は、policies.tf の locals を、参照されたものだけ依存の順に評価する。アカウント・OU・組織の resource の参照と、
@@ -97,8 +101,14 @@ func newSCPContext(policies, ou, accounts *hclsyntax.Body, vars map[string]cty.V
 		"roots":             cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("${root}")})}),
 	})
 
+	// root_id は、policies.tf に無ければ、OU の階層を持つ main.tf にちょうど1つ在るときだけ記号にする。
 	locals := map[string]cty.Value{}
-	if _, err := singleLocal(policies, "root_id"); err != nil {
+
+	if localCount(policies, "root_id") == 0 {
+		if _, err := singleLocal(ou, "root_id"); err != nil {
+			return nil, err
+		}
+
 		locals["root_id"] = cty.StringVal("${root}")
 	}
 
@@ -110,6 +120,19 @@ func newSCPContext(policies, ou, accounts *hclsyntax.Body, vars map[string]cty.V
 			"aws_organizations_account":             cty.ObjectVal(map[string]cty.Value{"this": cty.MapVal(accts)}),
 		},
 	}, nil
+}
+
+// localCount は、body の locals に name が書かれた数。
+func localCount(body *hclsyntax.Body, name string) int {
+	count := 0
+
+	for _, b := range body.Blocks {
+		if _, ok := b.Body.Attributes[name]; ok && b.Type == "locals" {
+			count++
+		}
+	}
+
+	return count
 }
 
 // value は、e を評価した、すべて決まった値。e が参照する local を先に評価する。参照を束ねられないか、値が決まらなければ
@@ -211,8 +234,9 @@ func (p probeContext) resolve(v string) string {
 
 // judge は、resource を名指す試しの要求が、文の値 u を確かめるか（covered）と、u が文をその要求に当てないか（blocks）。
 // Resource は名前が当たれば確かめる。当たらない Resource が文を外すかは、文の Resource のすべてを見る appliesTo が決める。
-// NotResource は名前が当たれば文を外し、当たらなければ確かめる。主体の ARN を外す Condition は、主体が値に当たれば文を外し、
-// 当たらなければ確かめる。ほかの Condition は試しの文脈で評価しないので、確かめない（理由で覆う）。
+// NotResource は名前が当たれば文を外し、当たらなければ確かめる。主体の ARN を外す Condition（前置きと後置きの無い
+// negatedPrincipalOps）は、主体が値に当たれば文を外し、当たらなければ確かめる。ほかの Condition は試しの文脈で評価しないので、
+// 確かめない（理由で覆う）。
 func (p probeContext) judge(u valueUnit, resource string) (bool, bool) {
 	switch {
 	case u.element == elemResource:
@@ -221,12 +245,13 @@ func (p probeContext) judge(u valueUnit, resource string) (bool, bool) {
 		hit := iamGlob(p.resolve(u.value), resource, false)
 
 		return !hit, hit
-	case u.exception():
+	case u.exception() && slices.Contains(negatedPrincipalOps, u.operator):
+		// ARN の演算子は Equals も Like もワイルドカードを受ける。String の Equals だけが完全一致である。
 		var hit bool
-		if strings.HasSuffix(u.operator, "Like") {
-			hit = iamGlob(p.resolve(u.value), p.principal, false)
-		} else {
+		if u.operator == "StringNotEquals" {
 			hit = p.resolve(u.value) == p.principal
+		} else {
+			hit = iamGlob(p.resolve(u.value), p.principal, false)
 		}
 
 		return !hit, hit
@@ -313,6 +338,10 @@ func valueProblems(statements map[string]stagingStatement, sids []string, claims
 	for _, e := range exceptions {
 		if strings.TrimSpace(e.reason) == "" {
 			problems = append(problems, "例外 "+e.value+" の理由が空")
+		}
+
+		if len(e.sids) == 0 {
+			problems = append(problems, "例外 "+e.value+" の理由が文を名指さない")
 		}
 
 		for _, sid := range e.sids {
