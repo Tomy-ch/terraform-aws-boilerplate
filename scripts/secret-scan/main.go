@@ -5,15 +5,18 @@
 // 使います。
 //
 //	secret-scan gitleaks-range -from <rev>
+//	secret-scan gitleaks-line
 //	secret-scan gitleaks-history
 //	secret-scan trufflehog-range -from <rev> [-format text|json]
+//	secret-scan trufflehog-line [-format text|json]
 //	secret-scan trufflehog-history [-format text|json]
 //	secret-scan trufflehog-worktree [-format text|json]
 //	secret-scan trivy [-format table|json|sarif]
 //
 // 範囲の起点は git cat-file --batch-check に stdin で渡して commit へ解決し、解決した完全な sha だけを走査器の引数に
 // 置きます。空・改行を含む・`-` で始まる・解決できない・commit でない起点は、走査器を起動せずに終了コード 2 です
-// （gitleaks も trufflehog も、起点が解決できないと範囲を0件として扱い、所見なしで通る）。ほかの可変の値は、作業
+// （gitleaks も trufflehog も、起点が解決できないと範囲を0件として扱い、所見なしで通る）。線の走査（*-line）は HEAD を
+// 同じ手順で解決し、その sha から届く履歴だけを走査します。解決できなければ、同じく走査器を起動せずに 2 です。ほかの可変の値は、作業
 // ディレクトリと、そこに置いた固定名のファイルで渡します。canary は本走査と同じ段（引数）を、作業ディレクトリだけ
 // 替えて起動します。
 //
@@ -64,13 +67,17 @@ func run(args []string, stdout, stderr io.Writer, r runner) error {
 	rest := args[1:]
 	switch args[0] {
 	case "gitleaks-range":
-		return runGitleaks(rest, true, stderr, r)
+		return runGitleaks(rest, modeRange, stderr, r)
+	case "gitleaks-line":
+		return runGitleaks(rest, modeLine, stderr, r)
 	case "gitleaks-history":
-		return runGitleaks(rest, false, stderr, r)
+		return runGitleaks(rest, modeHistory, stderr, r)
 	case "trufflehog-range":
-		return runTrufflehogGit(rest, true, stdout, stderr, r)
+		return runTrufflehogGit(rest, modeRange, stdout, stderr, r)
+	case "trufflehog-line":
+		return runTrufflehogGit(rest, modeLine, stdout, stderr, r)
 	case "trufflehog-history":
-		return runTrufflehogGit(rest, false, stdout, stderr, r)
+		return runTrufflehogGit(rest, modeHistory, stdout, stderr, r)
 	case "trufflehog-worktree":
 		return runTrufflehogWorktree(rest, stdout, stderr, r)
 	case "trivy":

@@ -944,10 +944,14 @@ truthy 側へ置く。
 | job | 分 | 式から外れる理由 |
 | --- | --- | --- |
 | `go-test.yaml:go-test` | 20 | 実測 約5分 |
+| `terraform-gates.yaml:tf-validate-test` | 45 | 実測 約15分。15 分で打ち切られた run があり、その所要は実測に含まない |
+| `terraform-gates.yaml:tf-policy` | 45 | 実測 約14分 |
+| `terraform-gates.yaml:tf-lint` | 15 | 実測 約4分 |
+| `terraform-gates.yaml:tf-fmt-check`、`terraform-gates.yaml:infra-code-gate` | 10 | 実測 3分未満 |
 | `notify.yaml:notify`、`tool-outdated-report.yaml:report`、`partitions-drift-report.yaml:report` | 15 | 実測できる完了 run が無い |
 | `md-lint.yaml:adr-lint`、`md-lint.yaml:skill-lint`、`md-lint.yaml:ref-record-lint`、`go-test.yaml:test-mapping` | 15 | 同上（新設） |
 | `go-lint.yaml:go-lint`、`go-lint.yaml:go-fmt-check` | 15 | 同上（新設） |
-| `terraform-gates.yaml` の5 job、`deploy-gate.yaml:detect-infra-code`、`terraform-plan.yaml:detect-infra-code`、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check`、`terraform-apply.yaml:apply-layer-check`、`terraform-apply.yaml:apply-root-check` | 15 | 同上（新設） |
+| `deploy-gate.yaml:detect-infra-code`、`terraform-plan.yaml:detect-infra-code`、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check`、`terraform-apply.yaml:apply-layer-check`、`terraform-apply.yaml:apply-root-check` | 15 | 同上（新設） |
 | `terraform-unlock.yaml` の3 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
@@ -1133,10 +1137,10 @@ job の先頭に並んでいないこと、本体と再試行の間が生成し�
 | `aws-state` | STS・S3 の endpoint（region と wildcard の理由は宣言のコメント） | OIDC で role を assume し、state の Bucket に触れる job（lock の解除の job） |
 | `aws` | `aws-state` に加えて IAM・KMS・S3 Control の endpoint | Terraform で AWS の API を呼ぶ job |
 | `aws-notify` | `aws` に加えて SNS・EventBridge Scheduler・Chatbot の endpoint | 通知の構成物を持つ workload root を Terraform で扱う job |
-| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
+| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub・Macie（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
 | `aws-cost` | `aws` に加えて Budgets・Cost Explorer の endpoint | 費用の監視の構成物を持つ workload root を Terraform で扱う job |
 | `aws-audit` | `aws` に加えて CloudWatch Logs・monitoring の endpoint | 証跡の保管庫を持つ workload root を Terraform で扱う job |
-| `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail・EventBridge・SQS の endpoint | 組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue を持つ workload root を Terraform で扱う job |
+| `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail・EventBridge・SQS の endpoint と、Macie（`used-regions` の各 region）の endpoint | 組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue と、Macie の組織の設定と security の session を持つ workload root（security）を Terraform で扱う job |
 | `aws-baseline` | `aws` に加えて IAM Access Analyzer・EC2・EMR・SSM（`default-regions` の集合の各 region）と Config・ECR の API（`used-regions` の各 region）と Account の endpoint | アカウントとリージョンの安全側の設定（account-baseline）を持つ workload root を Terraform で扱う job |
 
 1つの job に固有のものは、その job の `extra` へ置く —— 走査のデータ源、通知先の `hooks.slack.com`。

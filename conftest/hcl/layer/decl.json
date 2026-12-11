@@ -1215,6 +1215,16 @@
         "parent_arguments": {},
         "whole_document": false
       },
+      "aws_macie2_organization_admin_account": {
+        "parents": {
+          "admin_account_id": [
+            "aws_organizations_account"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
       "aws_main_route_table_association": {
         "parents": {
           "vpc_id": [
@@ -2307,6 +2317,8 @@
       "aws_lightsail_instance": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_lightsail_lb": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_lightsail_lb_certificate": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
+      "aws_macie2_account": "親を持たない（アカウントかリージョンの単位で設定する）",
+      "aws_macie2_organization_configuration": "親を持たない（委任管理者のアカウントかリージョンの単位で、組織の設定として設定する）",
       "aws_nat_gateway": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_network_acl": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_network_interface": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
@@ -2374,6 +2386,8 @@
       "aws_iam_account_alias": ["account-baseline"],
       "aws_iam_account_password_policy": ["account-baseline", "organization-baseline"],
       "aws_iam_organizations_features": ["organization-baseline"],
+      "aws_macie2_account": ["security-tooling"],
+      "aws_macie2_organization_configuration": ["security-tooling"],
       "aws_organizations_organization": ["organization-baseline"],
       "aws_s3_account_public_access_block": ["account-baseline"],
       "aws_ssm_service_setting": ["account-baseline"],

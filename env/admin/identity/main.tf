@@ -87,9 +87,13 @@ locals {
     management_assignments = [
       for p in ["read_only", "terraform_plan", "billing", "support", "organization_admin"] : { permission_set = p, user = "owner" }
     ]
-    member_assignments = [
-      for pair in setproduct(["security", "log-archive", "dev", "stg", "prd", "sandbox"], ["read_only", "terraform_plan", "billing", "support"]) :
-      { account = pair[0], permission_set = pair[1], group = "operators" }
-    ]
+    member_assignments = concat(
+      [
+        for pair in setproduct(["security", "log-archive", "dev", "stg", "prd", "sandbox"], ["read_only", "terraform_plan", "billing", "support"]) :
+        { account = pair[0], permission_set = pair[1], group = "operators" }
+      ],
+      # 証跡の読み手は、plan と apply の出力の読み手（operators）と分ける（organization-baseline/ADR-0204 決定12）。
+      [{ account = "security", permission_set = "audit_reader", group = "auditors" }],
+    )
   }
 }
