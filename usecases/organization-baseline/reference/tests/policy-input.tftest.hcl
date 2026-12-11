@@ -84,7 +84,7 @@ override_data {
 override_data {
   override_during = plan
   target          = module.organization_baseline.module.access[0].data.aws_ssm_parameter.principals
-  values          = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\"}}" }
+  values          = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\",\"auditors\":\"00000000-0000-0000-0000-000000000003\"}}" }
 }
 
 # 付与・inline・割当の permission_set_arn と、割当の target_id を plan で決め、付く policy と対象のアカウントで判定させる。
@@ -154,6 +154,12 @@ override_resource {
   target          = module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this["organization_admin"]
   override_during = plan
   values          = { arn = "arn:aws:sso:::permissionSet/ssoins-0000000000000000/ps-000000000000000e" }
+}
+
+override_resource {
+  target          = module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this["audit_reader"]
+  override_during = plan
+  values          = { arn = "arn:aws:sso:::permissionSet/ssoins-0000000000000000/ps-000000000000000f" }
 }
 
 # 付け先の policy_id を plan で決め、付け先の宣言と突き合わせる。

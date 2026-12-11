@@ -19,11 +19,17 @@ output "arn" {
 }
 
 output "delegated_admin" {
-  description = "委任管理者にしたアカウントの ID、指定したサービスの主体、GuardDuty・Inspector・Security Hub を指定したリージョンの集合。usecase の Contract Test が配線を確かめるのに使う。"
+  description = "委任管理者にしたアカウントの ID、指定したサービスの主体、GuardDuty・Inspector・Security Hub・Macie を指定したリージョンの集合と、そのサービスごとの集合。usecase の Contract Test が配線を確かめるのに使う。"
   value = {
     account_id         = aws_cloudtrail_organization_delegated_admin_account.this.account_id
-    service_principals = sort(concat(["cloudtrail.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"], keys(aws_organizations_delegated_administrator.this)))
+    service_principals = sort(concat(["cloudtrail.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"], keys(aws_organizations_delegated_administrator.this)))
     regions            = toset(keys(aws_guardduty_organization_admin_account.this))
+    service_regions = {
+      guardduty   = toset(keys(aws_guardduty_organization_admin_account.this))
+      inspector2  = toset(keys(aws_inspector2_delegated_admin_account.this))
+      securityhub = toset(keys(aws_securityhub_organization_admin_account.this))
+      macie       = toset(keys(aws_macie2_organization_admin_account.this))
+    }
   }
 }
 

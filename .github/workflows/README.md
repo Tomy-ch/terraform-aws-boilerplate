@@ -197,8 +197,10 @@ identity root と workload root を plan する。置き場は2つある。
   失敗の診断（AWS の service・operation・error code・拒否された Action、条件の失敗のファイルと行）、変わる
   resource の address、Policy の違反の規則の ID と件数がそれに当たり、違反の文は全文へ置く。全文は、
   init・plan・apply の `-json` の stream と、plan の人の読む差分（`terraform show`）を順に持つ。identity root の plan の、CI の role の policy の
-  文書の評価（`scripts/bootstrap-check` の `plan-permissions`）も、区分ごとの件数と期待と違う行の要約だけを出す
-- **失敗の診断は、ログと job summary の診断の行、`make ci-trail`（CloudTrail）の順に読む。** `make ci-trail` は
+  文書の評価（`scripts/bootstrap-check` の `plan-permissions`）も、区分ごとの件数と期待と違う行の要約だけを出し、aws の
+  失敗は許可の文法に当たる欄だけを出して、aws の error の文は全文へ置く
+- **失敗の診断は、ログと job summary の診断の行から読む。** 原因が AWS の message にだけ在る失敗は全文を、拒否と
+  権限の反映の遅れは `make ci-trail`（CloudTrail）を読む（類型ごとの手段は `docs/setup/bootstrap.md` の表）。`make ci-trail` は
   人の手元の入口で、主体は CloudTrail を読むだけの IAM Identity Center の permission set である。permission set が
   配線されるまでは、CloudTrail を読むだけの IAM user で走らせ、root の資格情報では走らせない
   （`docs/setup/bootstrap.md` の「CloudTrail で拒否を引く」）
@@ -1137,10 +1139,10 @@ job の先頭に並んでいないこと、本体と再試行の間が生成し�
 | `aws-state` | STS・S3 の endpoint（region と wildcard の理由は宣言のコメント） | OIDC で role を assume し、state の Bucket に触れる job（lock の解除の job） |
 | `aws` | `aws-state` に加えて IAM・KMS・S3 Control の endpoint | Terraform で AWS の API を呼ぶ job |
 | `aws-notify` | `aws` に加えて SNS・EventBridge Scheduler・Chatbot の endpoint | 通知の構成物を持つ workload root を Terraform で扱う job |
-| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
+| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub・Macie（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
 | `aws-cost` | `aws` に加えて Budgets・Cost Explorer の endpoint | 費用の監視の構成物を持つ workload root を Terraform で扱う job |
 | `aws-audit` | `aws` に加えて CloudWatch Logs・monitoring の endpoint | 証跡の保管庫を持つ workload root を Terraform で扱う job |
-| `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail・EventBridge・SQS の endpoint | 組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue を持つ workload root を Terraform で扱う job |
+| `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail・EventBridge・SQS の endpoint と、Macie（`used-regions` の各 region）の endpoint | 組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue と、Macie の組織の設定と security の session を持つ workload root（security）を Terraform で扱う job |
 | `aws-baseline` | `aws` に加えて IAM Access Analyzer・EC2・EMR・SSM（`default-regions` の集合の各 region）と Config・ECR の API（`used-regions` の各 region）と Account の endpoint | アカウントとリージョンの安全側の設定（account-baseline）を持つ workload root を Terraform で扱う job |
 
 1つの job に固有のものは、その job の `extra` へ置く —— 走査のデータ源、通知先の `hooks.slack.com`。

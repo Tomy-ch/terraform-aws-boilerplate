@@ -566,6 +566,7 @@ locals {
     ],
     local.security_tooling_finding_export_manage_statements,
     local.security_tooling_finding_export_destination_statements,
+    local.security_tooling_macie_manage_statements,
     [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
@@ -616,6 +617,22 @@ locals {
       Resource  = "*"
       Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
   }] : s if local.security && length(statements) > 0] }
+  # Macie の委任管理者の組織の設定と自分の session（決定13、repository-wide/ADR-0209 決定4）。書き込みは組織の設定の更新だけで、
+  # 既存のアカウントのメンバーへの登録は所有者の書き込みの入口が行うので、メンバーの権限は与えない。どの Action も resource 型を
+  # 持たない（Service Authorization Reference）ので、Action ごとの文にし、DenyMacieOutsideUsedRegions で使うリージョンに限る。
+  security_tooling_macie_manage_statements = [for a in ["macie2:UpdateOrganizationConfiguration"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  security_tooling_macie_read_statements   = [for a in ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  # Macie の Action は、使うリージョンの外を拒む。plan と apply の role の inline policy に置き、boundary へ写さない。
+  macie_region_deny = { for role, statements in {
+    plan  = local.security_tooling_macie_read_statements
+    apply = concat(local.security_tooling_macie_read_statements, local.security_tooling_macie_manage_statements)
+    } : role => [for s in [{
+      Sid       = "DenyMacieOutsideUsedRegions"
+      Effect    = "Deny"
+      Action    = sort(flatten([for st in statements : st.Action]))
+      Resource  = "*"
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
+  }] : s if local.security && length(statements) > 0] }
   security_tooling_read_statements = concat(
     [
       { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
@@ -624,6 +641,7 @@ locals {
       { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
     ],
     local.security_tooling_finding_export_read_statements,
+    local.security_tooling_macie_read_statements,
     [
       # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
       # provider の region の endpoint への要求に限る。
@@ -1183,6 +1201,8 @@ locals {
   inspector_slr_arn           = "${local.iam_arn_prefix}:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"
   inspector_agentless_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless"
   inspector_ami_slr_arn       = "${local.iam_arn_prefix}:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
+  # GuardDuty の policy が管理アカウントで GuardDuty を有効にする前提の SLR（organization-baseline/ADR-0101 決定14）。
+  guardduty_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"
   # GuardDuty・Inspector・Security Hub・Macie の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
   # 管理アカウントの hub を resource に取る（Service Authorization Reference）。
   delegated_admin_regional_read_actions   = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts"]
@@ -1198,6 +1218,9 @@ locals {
     ],
     [for a in local.delegated_admin_regional_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_read_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
+    # Provider は名前で GetRole を呼び、NoSuchEntity だけを不在と読む。無い role と消えた role への GetRole は path を持たない ARN で
+    # 評価されるので、作成の直後の Read と、消えた role の refresh のために両方の ARN を与える。
+    [for s in [{ Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = [local.guardduty_slr_arn, "${local.iam_arn_prefix}:role/AWSServiceRoleForAmazonGuardDuty"] }] : s if local.baseline_supported],
   ) : s if local.management]
   # 使うリージョンの外の拒否を policy の中にも置き、付けた時点から、inline policy と -governance-2 の Deny を待たずに効かせる。
   delegated_admin_read_3_statements = concat(
@@ -1268,6 +1291,14 @@ locals {
       Action    = "iam:CreateServiceLinkedRole"
       Resource  = local.inspector_ami_slr_arn
       Condition = { StringEquals = { "iam:AWSServiceName" = "ami.inspector2.amazonaws.com" } }
+    }] : s if local.baseline_supported],
+    # organization-baseline が持つ GuardDuty の SLR の作成。読み取りは plan の role と共有する -governance-read-3 が持つ。
+    [for s in [{
+      Sid       = "CreateGuardDutyServiceLinkedRole"
+      Effect    = "Allow"
+      Action    = "iam:CreateServiceLinkedRole"
+      Resource  = local.guardduty_slr_arn
+      Condition = { StringEquals = { "iam:AWSServiceName" = "guardduty.amazonaws.com" } }
     }] : s if local.baseline_supported],
     [for a in local.delegated_admin_regional_manage_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ManageSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_manage_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
@@ -2207,6 +2238,7 @@ locals {
       local.baseline_region_deny.plan,
       local.delegated_admin_region_deny.plan,
       local.finding_export_region_deny.plan,
+      local.macie_region_deny.plan,
     )
 
     apply = concat([
@@ -2227,7 +2259,7 @@ locals {
         Resource  = local.anomaly_detection_arns
         Condition = { Null = { "aws:ResourceTag/${local.bootstrap_tag_key}" = "false" } }
       },
-    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply)
+    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply, local.macie_region_deny.apply)
 
     apply_identity = concat(
       local.bucket_read_statements,

@@ -104,6 +104,8 @@ add module.organization_baseline.module.organization.aws_guardduty_organization_
 add module.organization_baseline.module.organization.aws_guardduty_organization_admin_account.this["us-east-1"]
 add module.organization_baseline.module.organization.aws_inspector2_delegated_admin_account.this["ap-northeast-1"]
 add module.organization_baseline.module.organization.aws_inspector2_delegated_admin_account.this["us-east-1"]
+add module.organization_baseline.module.organization.aws_macie2_organization_admin_account.this["ap-northeast-1"]
+add module.organization_baseline.module.organization.aws_macie2_organization_admin_account.this["us-east-1"]
 add module.organization_baseline.module.organization.aws_organizations_delegated_administrator.this["access-analyzer.amazonaws.com"]
 add module.organization_baseline.module.organization.aws_organizations_delegated_administrator.this["config.amazonaws.com"]
 add module.organization_baseline.module.organization.aws_securityhub_organization_admin_account.this["ap-northeast-1"]

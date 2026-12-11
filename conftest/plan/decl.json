@@ -86,9 +86,12 @@
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
       "logs:PutResourcePolicy",
+      "macie2:DescribeOrganizationConfiguration",
       "macie2:DisableOrganizationAdminAccount",
       "macie2:EnableOrganizationAdminAccount",
+      "macie2:GetMacieSession",
       "macie2:ListOrganizationAdminAccounts",
+      "macie2:UpdateOrganizationConfiguration",
       "organizations:CreateAccount",
       "organizations:CreateOrganization",
       "organizations:DescribeCreateAccountStatus",
@@ -606,9 +609,16 @@
         ],
         "env_only_apply_denies": {
           "security": [
-            "DenyFindingExportOutsideUsedRegions"
+            "DenyFindingExportOutsideUsedRegions",
+            "DenyMacieOutsideUsedRegions"
           ]
         },
+        "regional_denies": [
+          "DenyBaselineOutsideRegions",
+          "DenyBaselineOutsideUsedRegions",
+          "DenyFindingExportOutsideUsedRegions",
+          "DenyMacieOutsideUsedRegions"
+        ],
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
         "image_registry_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]"
@@ -920,6 +930,7 @@
         "aws_sns_topic",
         "aws_cloudtrail",
         "aws_config_configuration_aggregator",
+        "aws_macie2_account",
         "aws_cloudformation_stack_set",
         "aws_cloudformation_stack_instances",
         "aws_route53_zone",
@@ -988,7 +999,7 @@
         },
         "sandbox": {
           "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
-          "ou": "Sandbox"
+          "ou": "PolicyStaging"
         }
       },
       "policies": {
@@ -1315,9 +1326,23 @@
             "managed_policy_arns": [
               "arn:aws:iam::aws:policy/AdministratorAccess"
             ]
+          },
+          "audit_reader": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"audit_reader\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"audit_reader\"]",
+            "name_suffix": "audit-reader",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
           }
         },
         "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.organization_admin",
+        "assume_role": {
+          "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.audit_reader",
+          "permission_set": "audit_reader",
+          "role_name_suffix": "security-sec-audit-reader"
+        },
         "protected_resources": [
           "arn:aws:iam::111111111111:role/tabp-admin-ci-*",
           "arn:aws:iam::111111111111:policy/tabp-admin-ci-*",

@@ -250,6 +250,42 @@ func Test_checkDelegatedAdmin(t *testing.T) {
 		assert.Contains(t, out.String(), "❌ config.amazonaws.com の委任管理者")
 	})
 
+	// 宣言の主体に Macie を足した fixture。Macie は organization-baseline がサービスの API で指定し、Organizations に登録される。
+	macieFiles := withFile(files, outputsFile, strings.Replace(outputsTF, `["cloudtrail.amazonaws.com"]`, `["cloudtrail.amazonaws.com", "macie.amazonaws.com"]`, 1))
+	macieAdmins := func(macie string) map[string]string {
+		return map[string]string{"cloudtrail.amazonaws.com": only("222222222222"), "config.amazonaws.com": only("222222222222"), "macie.amazonaws.com": macie}
+	}
+
+	t.Run("宣言の主体に Macie が在れば、Macie の委任管理者も読んで ✅", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := delegatedWorld(t, mgmt+","+sec, macieAdmins(only("222222222222")))
+		require.NoError(t, checkDelegatedAdmin(testOptionsUC(macieFiles), testClient(f), &out))
+		assert.Contains(t, f.joined(), "organizations list-delegated-administrators --service-principal macie.amazonaws.com")
+		assert.Contains(t, out.String(), "✅ macie.amazonaws.com の委任管理者")
+		assert.Equal(t, 3, bytes.Count(out.Bytes(), []byte("✅")))
+	})
+
+	for name, macie := range map[string]string{
+		"Macie だけ委任管理者が無ければ NG":         "",
+		"Macie だけ別のアカウントなら NG":          only("111111111111"),
+		"Macie だけ security のほかにも在れば NG": only("222222222222") + "," + only("111111111111"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			err := checkDelegatedAdmin(testOptionsUC(macieFiles), testClient(delegatedWorld(t, mgmt+","+sec, macieAdmins(macie))), &out)
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out.String(), "❌ macie.amazonaws.com の委任管理者")
+			assert.Contains(t, out.String(), "✅ cloudtrail.amazonaws.com の委任管理者")
+			assert.Contains(t, out.String(), "✅ config.amazonaws.com の委任管理者")
+		})
+	}
+
 	t.Run("list-delegated-administrators の失敗は errAWSFailed で NG に数えない", func(t *testing.T) {
 		t.Parallel()
 
