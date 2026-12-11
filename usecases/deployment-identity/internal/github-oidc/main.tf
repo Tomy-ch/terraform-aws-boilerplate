@@ -136,7 +136,7 @@ resource "aws_iam_policy" "governance_read" {
   name = local.governance_read_policy_name
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.governance_read_statements, local.delegated_admin_read_statements, local.account_ids_read_statements, local.ec2_report_read_statements)
+    Statement = concat(local.governance_read_statements, local.account_ids_read_statements, local.ec2_report_read_statements)
   })
 }
 
