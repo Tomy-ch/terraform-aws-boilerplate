@@ -182,6 +182,7 @@ var (
 		"apply-identity * [organizations:ServicePrincipal=securityhub.amazonaws.com]: 1 件が allowed",
 		"apply-identity * [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が allowed",
 		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が allowed",
+		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が implicitDeny",
 		"apply-identity *: 2 件が allowed",
 		"apply-identity $iam:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail [iam:AWSServiceName=cloudtrail.amazonaws.com]: 1 件が allowed",
 		"apply-identity $iam:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
@@ -364,7 +365,7 @@ const (
 	keyPropertyUnknown   = "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない"
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 39
-	delegatedGated       = 20
+	delegatedGated       = 21
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
 	workloadGatedCount   = 30
@@ -588,6 +589,7 @@ var permRowActions = []string{
 	"organizations:EnableAWSServiceAccess ; organizations:ServicePrincipal = securityhub.amazonaws.com (string)",
 	"organizations:EnableAWSServiceAccess ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
 	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
+	"organizations:DeregisterDelegatedAdministrator ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
 	"cloudtrail:RegisterOrganizationDelegatedAdmin cloudtrail:DeregisterOrganizationDelegatedAdmin",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = cloudtrail.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",

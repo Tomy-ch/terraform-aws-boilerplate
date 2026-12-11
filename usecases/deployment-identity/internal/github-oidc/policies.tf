@@ -1158,7 +1158,10 @@ locals {
 
   # 委任管理者の指定（organization-baseline の internal/delegated-admin。deployment-identity/ADR-0201 決定7）。
   # 指定するサービスの主体。Config と Access Analyzer は Organizations の API で、ほかはサービスの API で指定する。
-  delegated_admin_service_principals = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"]
+  delegated_admin_service_principals = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"]
+  # Macie は指定だけを Organizations に登録させ、解除の登録は許さない（Macie の文書が指定に挙げるのは EnableAWSServiceAccess と
+  # RegisterDelegatedAdministrator だけ）。使うリージョンの集合を持たない partition では Macie を指定しないので許さない。
+  macie_service_principals = [for p in ["macie.amazonaws.com"] : p if local.baseline_supported]
   cloudtrail_slr_arns = {
     "cloudtrail.amazonaws.com"         = "${local.iam_arn_prefix}:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail"
     "context.cloudtrail.amazonaws.com" = "${local.iam_arn_prefix}:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"
@@ -1182,9 +1185,11 @@ locals {
     [for a in local.delegated_admin_regional_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_read_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
   ) : s if local.management]
+  # 使うリージョンの外の拒否を policy の中にも置き、付けた時点から、inline policy と -governance-2 の Deny を待たずに効かせる。
   delegated_admin_read_3_statements = concat(
     local.delegated_admin_read_statements,
     [for a in local.macie_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported && local.management],
+    local.delegated_admin_region_deny.plan,
   )
   delegated_admin_manage_statements = concat(
     [
@@ -1195,13 +1200,22 @@ locals {
         Resource  = local.org_account_arns
         Condition = { StringEquals = { "organizations:ServicePrincipal" = local.delegated_admin_service_principals } }
       },
+    ],
+    [for p in local.macie_service_principals : {
+      Sid       = "RegisterMacieDelegatedAdministrator"
+      Effect    = "Allow"
+      Action    = "organizations:RegisterDelegatedAdministrator"
+      Resource  = local.org_account_arns
+      Condition = { StringEquals = { "organizations:ServicePrincipal" = p } }
+    }],
+    [
       # GuardDuty・Inspector・Security Hub・Macie の指定は、呼び手の権限で信頼アクセスを有効にする（各サービスの文書）。指定先のアカウントの読み取りは ReadMemberAccounts。
       {
         Sid       = "EnableSecurityServiceAccess"
         Effect    = "Allow"
         Action    = "organizations:EnableAWSServiceAccess"
         Resource  = "*"
-        Condition = { StringEquals = { "organizations:ServicePrincipal" = ["guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"] } }
+        Condition = { StringEquals = { "organizations:ServicePrincipal" = concat(["guardduty.amazonaws.com", "inspector2.amazonaws.com"], local.macie_service_principals, ["securityhub.amazonaws.com"]) } }
       },
       { Sid = "CloudtrailRegisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:RegisterOrganizationDelegatedAdmin", Resource = "*" },
       { Sid = "CloudtrailDeregisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:DeregisterOrganizationDelegatedAdmin", Resource = "*" },

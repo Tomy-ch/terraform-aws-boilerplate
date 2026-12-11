@@ -824,6 +824,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(allowed, ai, "*", principal("securityhub.amazonaws.com"), "organizations:EnableAWSServiceAccess"),
 				simCtx(allowed, ai, "*", principal("macie.amazonaws.com"), "organizations:EnableAWSServiceAccess"),
 				simCtx(allowed, ai, orgAccount, principal("macie.amazonaws.com"), "organizations:RegisterDelegatedAdministrator"),
+				simCtx(implicitDeny, ai, orgAccount, principal("macie.amazonaws.com"), "organizations:DeregisterDelegatedAdministrator"),
 				sim(allowed, ai, "*", "cloudtrail:RegisterOrganizationDelegatedAdmin", "cloudtrail:DeregisterOrganizationDelegatedAdmin"),
 				simCtx(allowed, ai, ctslr, serviceName("cloudtrail.amazonaws.com"), "iam:CreateServiceLinkedRole"),
 				simCtx(implicitDeny, ai, ctslr, serviceName("guardduty.amazonaws.com"), "iam:CreateServiceLinkedRole"),

@@ -1402,8 +1402,15 @@ run "policies" {
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
       { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
+      {
+        Sid       = "DenyDelegatedAdminOutsideRegions"
+        Effect    = "Deny"
+        Action    = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "macie2:ListOrganizationAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
+      },
     ]
-    error_message = "委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りになっていません。"
+    error_message = "委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
   }
 
   assert {
@@ -1418,7 +1425,14 @@ run "policies" {
         Effect    = "Allow"
         Action    = ["organizations:DeregisterDelegatedAdministrator", "organizations:RegisterDelegatedAdministrator"]
         Resource  = ["arn:aws:organizations::123456789012:account/o-*/*"]
-        Condition = { StringEquals = { "organizations:ServicePrincipal" = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"] } }
+        Condition = { StringEquals = { "organizations:ServicePrincipal" = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"] } }
+      },
+      {
+        Sid       = "RegisterMacieDelegatedAdministrator"
+        Effect    = "Allow"
+        Action    = "organizations:RegisterDelegatedAdministrator"
+        Resource  = ["arn:aws:organizations::123456789012:account/o-*/*"]
+        Condition = { StringEquals = { "organizations:ServicePrincipal" = "macie.amazonaws.com" } }
       },
       {
         Sid       = "EnableSecurityServiceAccess"
@@ -5197,7 +5211,15 @@ run "governance_follows_data_sources" {
 
   assert {
     condition     = [for s in jsondecode(aws_iam_policy.governance_read_3[0].policy).Statement : s.Sid] == ["OrganizationsListDelegatedAdministrators", "ReadCloudTrailServiceLinkedRoles"]
-    error_message = "repository-wide/ADR-0209 の集合を持たない partition で、委任管理者の指定の読み取りの policy が GuardDuty・Inspector・Security Hub・Macie の読み取りを外していません。"
+    error_message = "repository-wide/ADR-0209 の集合を持たない partition で、委任管理者の指定の読み取りの policy が GuardDuty・Inspector・Security Hub・Macie の読み取りと、リージョンの Deny を外していません。"
+  }
+
+  assert {
+    condition = (
+      !strcontains(aws_iam_policy.governance_2[0].policy, "macie") &&
+      one([for s in jsondecode(aws_iam_policy.governance_2[0].policy).Statement : s.Condition.StringEquals["organizations:ServicePrincipal"] if s.Sid == "EnableSecurityServiceAccess"]) == ["guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"]
+    )
+    error_message = "repository-wide/ADR-0209 の集合を持たない partition で、委任管理者の policy が Macie の Organizations の権限を外していません。"
   }
 
   assert {
