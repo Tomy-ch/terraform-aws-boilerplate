@@ -30,7 +30,7 @@ func showInspectorStatus(o options, c *client, w io.Writer, org organization) er
 		return quietAWS("organizations list-roots", err)
 	}
 
-	status, err := inspectorPolicyTypeStatus(root)
+	status, err := policyTypeStatus(root, inspectorPolicyType)
 	if err != nil {
 		return err
 	}
@@ -162,38 +162,17 @@ func showInspectorMemberStatus(o options, c *client, w io.Writer) error {
 
 	want := accountName(o.project, o.env)
 
-	var caller struct {
-		Arn string `json:"Arn"`
+	partition, err := memberAccountPartition(o, c)
+	if err != nil {
+		return err
 	}
 
-	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
-		return quietAWS("sts get-caller-identity", err)
-	}
-
-	p := strings.Split(caller.Arn, ":")
-	if len(p) < 6 || p[0] != "arn" || p[1] == "" {
-		return xerrors.Wrap(errAWSResponse, "sts get-caller-identity: ARN の partition を読めません")
-	}
-
-	var account struct {
-		Name  string `json:"AccountName"`
-		State string `json:"AccountState"`
-	}
-
-	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return quietAWS("account get-account-information", err)
-	}
-
-	if account.Name != want || account.State != "ACTIVE" {
-		return xerrors.Wrap(errPrecondition, "資格情報のアカウントは ACTIVE の "+want+" ではありません。そのアカウントの read-only の profile を渡してください")
-	}
-
-	regions := shape.regions[p[1]]
+	regions := shape.regions[partition]
 	if len(regions) == 0 {
-		return xerrors.Wrap(errDeclShape, "partition "+p[1]+" に、委任管理者の指定を置くリージョンの集合がありません")
+		return xerrors.Wrap(errDeclShape, "partition "+partition+" に、委任管理者の指定を置くリージョンの集合がありません")
 	}
 
-	hasRole, err := hasInspectorRole(c)
+	hasRole, err := hasServiceRole(c, inspectorRole)
 	if err != nil {
 		return quietAWS("iam get-role", err)
 	}

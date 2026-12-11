@@ -65,8 +65,8 @@ run "organization" {
   }
 
   assert {
-    condition     = toset(aws_organizations_organization.this.enabled_policy_types) == toset(["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
-    error_message = "有効にする policy の種類は SCP・RCP・EC2 の declarative policy・Inspector の policy の4つです。"
+    condition     = toset(aws_organizations_organization.this.enabled_policy_types) == toset(["DECLARATIVE_POLICY_EC2", "GUARDDUTY_POLICY", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
+    error_message = "有効にする policy の種類は SCP・RCP・EC2 の declarative policy・GuardDuty の policy・Inspector の policy の5つです。"
   }
 
   assert {
@@ -131,6 +131,7 @@ run "policies" {
       data-perimeter-prod-principals = "RESOURCE_CONTROL_POLICY"
       ec2-defaults                   = "DECLARATIVE_POLICY_EC2"
       inspector-scans                = "INSPECTOR_POLICY"
+      guardduty-enablement           = "GUARDDUTY_POLICY"
     }
     error_message = "policy の一覧と種類が計画と違います。"
   }
@@ -314,7 +315,7 @@ run "policies" {
 
   assert {
     condition     = alltrue([for k, p in aws_organizations_policy.this : length(p.content) <= (p.type == "RESOURCE_CONTROL_POLICY" ? 5120 : 10240)])
-    error_message = "policy の文書が上限（RCP 5,120 文字、ほかは SCP と同じ 10,240 文字。Inspector と declarative policy の上限は quota の頁に無いので、SCP の線を当てる）を超えます。"
+    error_message = "policy の文書が上限（RCP 5,120 文字、ほかは SCP と同じ 10,240 文字。GuardDuty・Inspector の policy と declarative policy の上限は quota の頁に無いので、SCP の線を当てる）を超えます。"
   }
 }
 
@@ -345,6 +346,7 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
       "inspector-scans",
+      "guardduty-enablement",
     ])
     error_message = "PolicyStaging に付けるのは、試している deny-detection-stop・protect-identity-center-roles と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
@@ -468,6 +470,17 @@ run "attachments" {
   }
 
   assert {
+    condition = {
+      for k, a in aws_organizations_policy_attachment.this : k => a.target_id
+      if aws_organizations_policy.this[split("/", k)[0]].type == "GUARDDUTY_POLICY" || a.policy_id == aws_organizations_policy.this["guardduty-enablement"].id
+      } == {
+      "guardduty-enablement/sandbox"                = "ou-exam-sandboxx"
+      "guardduty-enablement/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "GuardDuty の policy とその付け先が、organization-baseline/ADR-0101 決定14（いまは Sandbox）と、決定4 の PolicyStaging の写しと違います。"
+  }
+
+  assert {
     condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "protect-identity-center-roles/policy-staging"]
     error_message = "PolicyStaging で試している policy は deny-detection-stop と protect-identity-center-roles です。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
   }
@@ -521,6 +534,41 @@ run "inspector_policy" {
       }
     }
     error_message = "Inspector の policy の文書が、入力のリージョンの集合を整列して3つの scan type に書き、Lambda code scanning から提供の無いリージョンを引いた形と違います。"
+  }
+}
+
+# 保護プランとリージョンの正本は security-tooling/ADR-0402 決定2・3。リージョンごとのブロックは default を継がないので、
+# どのブロックも全部の保護プランを持つ。
+run "guardduty_policy" {
+  command = plan
+
+  variables {
+    delegated_admin_regions = ["us-east-1", "ap-northeast-1"]
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["guardduty-enablement"].content) == {
+      guardduty = {
+        enablement = { for r in ["ap-northeast-1", "us-east-1"] : r => {
+          foundational           = { status = { "@@assign" = "enabled" } }
+          s3_data_events         = { status = { "@@assign" = "enabled" } }
+          eks_audit_logs         = { status = { "@@assign" = "enabled" } }
+          ebs_malware_protection = { status = { "@@assign" = "enabled" } }
+          rds_login_events       = { status = { "@@assign" = "enabled" } }
+          lambda_network_logs    = { status = { "@@assign" = "enabled" } }
+          ai_protection          = { status = { "@@assign" = "enabled" } }
+          runtime_monitoring = {
+            status = { "@@assign" = "enabled" }
+            additional_configuration = {
+              eks_addon_management         = { status = { "@@assign" = "enabled" } }
+              ec2_agent_management         = { status = { "@@assign" = "enabled" } }
+              ecs_fargate_agent_management = { status = { "@@assign" = "enabled" } }
+            }
+          }
+        } }
+      }
+    }
+    error_message = "GuardDuty の policy の文書が、入力のリージョンごとのブロックに8つの保護プランと3つの agent の管理を enabled で書いた形と違います。default のブロックと disabled は書きません。"
   }
 }
 
