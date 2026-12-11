@@ -671,6 +671,23 @@ locals {
     }
   }
 
+  # 保護プランとリージョンの正本は security-tooling/ADR-0402 決定2・3。リージョンのブロックは default を継がないので、
+  # どのブロックも全部の保護プランを書く。
+  guardduty_features       = ["foundational", "s3_data_events", "eks_audit_logs", "ebs_malware_protection", "rds_login_events", "lambda_network_logs", "ai_protection"]
+  guardduty_runtime_agents = ["eks_addon_management", "ec2_agent_management", "ecs_fargate_agent_management"]
+  guardduty_block = merge(
+    { for k in local.guardduty_features : k => { status = { "@@assign" = "enabled" } } },
+    { runtime_monitoring = {
+      status                   = { "@@assign" = "enabled" }
+      additional_configuration = { for k in local.guardduty_runtime_agents : k => { status = { "@@assign" = "enabled" } } }
+    } },
+  )
+  guardduty_policy = {
+    guardduty = {
+      enablement = { for r in sort(var.delegated_admin_regions) : r => local.guardduty_block }
+    }
+  }
+
   policies = merge(
     { for k, v in local.service_control_policies : k => {
       type        = "SERVICE_CONTROL_POLICY"
@@ -693,10 +710,15 @@ locals {
         description = "Inspector の EC2・ECR・Lambda の scan を、組織の policy で有効にする。"
         content     = jsonencode(local.inspector_policy)
       }
+      guardduty-enablement = {
+        type        = "GUARDDUTY_POLICY"
+        description = "GuardDuty と保護プランを、組織の policy で有効にする。"
+        content     = jsonencode(local.guardduty_policy)
+      }
     },
   )
 
-  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7・13）。広げた policy は、最終の付け先に
+  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7・13・14）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
     deny-state-write               = ["Security", "Workloads", "Sandbox"]
@@ -712,6 +734,7 @@ locals {
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
     ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
     inspector-scans                = ["Security", "Workloads", "Sandbox"]
+    guardduty-enablement           = ["Sandbox"]
   }
 
   ou_ids = merge(
@@ -743,7 +766,7 @@ resource "aws_organizations_policy" "this" {
   type        = each.value.type
   content     = each.value.content
 
-  # RCP・declarative policy・Inspector の policy の種類が組織で有効になってから作る。
+  # RCP・declarative policy・GuardDuty と Inspector の policy の種類が組織で有効になってから作る。
   depends_on = [aws_organizations_organization.this]
 }
 
@@ -753,7 +776,7 @@ resource "aws_organizations_policy_attachment" "this" {
   policy_id = aws_organizations_policy.this[each.value.policy].id
   target_id = each.value.target_id
 
-  depends_on = [aws_inspector2_delegated_admin_account.this]
+  depends_on = [aws_guardduty_organization_admin_account.this, aws_inspector2_delegated_admin_account.this]
 }
 
 # 広げても PolicyStaging に残る付けの、広げる前の address。

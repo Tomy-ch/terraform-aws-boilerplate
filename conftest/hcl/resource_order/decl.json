@@ -290,6 +290,12 @@
         "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
       },
       {
+        "module": "usecases/organization-baseline/internal/organization",
+        "resource": "aws_organizations_policy_attachment.this",
+        "after": "aws_guardduty_organization_admin_account.this",
+        "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
+      },
+      {
         "module": "usecases/security-tooling/internal/finding-notification",
         "resource": "aws_cloudwatch_event_target.this",
         "after": "aws_sqs_queue_policy.dlq",

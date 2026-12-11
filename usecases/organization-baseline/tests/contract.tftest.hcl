@@ -301,6 +301,34 @@ run "inspector_regions_follow_used_regions" {
   }
 }
 
+# GuardDuty の policy がブロックを持つリージョンは、usecase の root が default-regions から渡す使うリージョンで決まる
+# （repository-wide/ADR-0209、security-tooling/ADR-0402 決定3）。集合を差し替え、root が集合を literal で渡す形を見分ける。
+run "guardduty_regions_follow_used_regions" {
+  command   = plan
+  state_key = "inspector"
+
+  override_module {
+    target  = module.default_regions
+    outputs = { by_partition = { aws = toset(["ap-northeast-1", "us-east-1", "us-west-1"]) }, used_by_partition = { aws = toset(["us-east-1", "us-west-1"]) } }
+  }
+
+  assert {
+    condition     = module.organization.guardduty_policy.regions == toset(["us-east-1", "us-west-1"])
+    error_message = "GuardDuty の policy のリージョンのブロックが、default-regions の使うリージョンと違います。"
+  }
+}
+
+# PLAN-ORG-14 が引く写し（conftest/plan/decl.json）が、policies.tf の保護プランと agent の管理の一覧とずれないこと。
+run "guardduty_declaration_copy" {
+  command   = plan
+  state_key = "inspector"
+
+  assert {
+    condition     = jsondecode(file("${path.module}/../../conftest/plan/decl.json")).policy_plan.organization_baseline.guardduty == { features = module.organization.guardduty_policy.features, runtime_agents = module.organization.guardduty_policy.runtime_agents }
+    error_message = "conftest/plan/decl.json の organization_baseline.guardduty が、policies.tf の guardduty_features・guardduty_runtime_agents と違います。"
+  }
+}
+
 # Lambda code scanning を提供するリージョンの期待値（security-tooling/ADR-0401 決定2）。変えるときは、Inspector User Guide の
 # Regions and endpoints で提供を確かめてから、期待値か policies.tf の inspector_code_unavailable_regions を直す。
 run "inspector_code_regions" {
