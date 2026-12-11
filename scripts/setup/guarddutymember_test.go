@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -279,10 +280,36 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		var out bytes.Buffer
 
 		require.NoError(t, checkGuardDutyMember(o, testClient(f), &out, org))
+		assert.Equal(t, gdRegions, calledRegions(f, "guardduty list-detectors"))
+		assert.Equal(t, gdRegions, calledRegions(f, "guardduty get-detector"))
+		assert.Contains(t, out.String(), "✅ ap-northeast-1 の detector が ENABLED（今: ENABLED）")
+		assert.Contains(t, out.String(), "✅ us-east-1 の detector が ENABLED（今: ENABLED）")
 		assert.Contains(t, out.String(), "# tabp-admin の GuardDuty のメンバーの側の確認")
 		assert.Contains(t, out.String(), "ほかのリージョンは読まない（宣言したリージョンだけを読む）")
 		assert.NotContains(t, out.String(), "SCP")
 		assert.Contains(t, out.String(), "✅ AWSServiceRoleForAmazonGuardDuty が在る")
+	})
+
+	t.Run("管理アカウントの env で、片方のリージョンに detector が無ければ、そのリージョンの行で errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + gdMgmt + `","Arn":"arn:aws:sts::` + gdMgmt + `:assumed-role/ReadOnly/alice"}`)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-admin","AccountState":"ACTIVE"}`)
+		f.seq = map[string][]awsResult{gdmListDetectors: {ok(`{"DetectorIds":["d-1"]}`), ok(`{"DetectorIds":[]}`)}}
+
+		o := testOptionsUC(gdFiles())
+		o.env = managementEnv
+
+		org, err := readOrganization(o.readFile, testUsecase, testProject)
+		require.NoError(t, err)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkGuardDutyMember(o, testClient(f), &out, org), errNG)
+		assert.Equal(t, gdRegions, calledRegions(f, "guardduty list-detectors"))
+		assert.Contains(t, out.String(), "✅ ap-northeast-1 の detector が ENABLED（今: ENABLED）")
+		assert.Contains(t, out.String(), "❌ us-east-1 の detector がちょうど1つ在る（今: 0）")
 	})
 
 	t.Run("run から起動しても、不合格を errNG で返し、書き込みを起動しない", func(t *testing.T) {
@@ -583,7 +610,8 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		missing string
 	}{
 		"空": {gdIDs(`{}`), gdmOrg, "security・sandbox・dev"},
-		"宣言のメンバーの一部を欠く": {gdIDs(gdIDsJSON), wider, "prd"},
+		"宣言のメンバーの一部を欠く":                 {gdIDs(gdIDsJSON), wider, "prd"},
+		"件数は同じで dev の代わりに宣言に無い prd を持つ": {gdIDs(renamedIDs(t, "dev", "prd")), gdmOrg, "dev"},
 	} {
 		t.Run("管理アカウントの env で、対応表が"+name+"なら errPrecondition で、アカウントの情報を読まない", func(t *testing.T) {
 			t.Parallel()
@@ -652,6 +680,23 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		_, err := requireGuardDutyMember(o, testClient(f), gdmOrg)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
+}
+
+// renamedIDs は、対応表の応答（gdIDsJSON）の env from を to に名を替えた表（件数は変えない）。
+func renamedIDs(t *testing.T, from, to string) string {
+	t.Helper()
+
+	var ids map[string]string
+	require.NoError(t, json.Unmarshal([]byte(gdIDsJSON), &ids))
+	require.Contains(t, ids, from)
+
+	ids[to] = ids[from]
+	delete(ids, from)
+
+	b, err := json.Marshal(ids)
+	require.NoError(t, err)
+
+	return string(b)
 }
 
 func Test_requireActiveAccount(t *testing.T) {

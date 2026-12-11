@@ -123,6 +123,55 @@ func gdWorld(t *testing.T) *fakeAWS {
 	})
 }
 
+// gdID は、対応表の応答（gdIDsJSON）の env の ID。
+func gdID(t *testing.T, env string) string {
+	t.Helper()
+
+	var ids map[string]string
+	require.NoError(t, json.Unmarshal([]byte(gdIDsJSON), &ids))
+	require.Contains(t, ids, env)
+
+	return ids[env]
+}
+
+// gdFullTF は、最終の付け先を Security・Workloads・Sandbox にした宣言。
+var gdFullTF = strings.Replace(gdPoliciesTF, `guardduty-enablement = ["Sandbox"]`, `guardduty-enablement = ["Security", "Workloads", "Sandbox"]`, 1)
+
+// gdTargetsOf は、付け先の応答。names は Security・Workloads・Sandbox・PolicyStaging の OU と、管理アカウント（Management）から選ぶ。
+func gdTargetsOf(names ...string) awsResult {
+	all := map[string]string{
+		"Security":      `{"TargetId":"ou-r1ab-security","Type":"ORGANIZATIONAL_UNIT","Name":"Security"}`,
+		"Workloads":     `{"TargetId":"ou-r1ab-workload","Type":"ORGANIZATIONAL_UNIT","Name":"Workloads"}`,
+		"Sandbox":       `{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}`,
+		"PolicyStaging": `{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"}`,
+		"Management":    gdMgmtTarget,
+	}
+
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		parts = append(parts, all[n])
+	}
+
+	return ok(`{"Targets":[` + strings.Join(parts, ",") + `]}`)
+}
+
+// gdFullWorld は、guardduty-enablement が Security・Workloads・Sandbox・PolicyStaging と管理アカウントに付き、security・dev・sandbox
+// と管理アカウントの実効の policy が宣言どおりの世界。dev は Workloads の下の NonProd に在る。
+func gdFullWorld(t *testing.T) *fakeAWS {
+	t.Helper()
+
+	f := gdWorld(t)
+	dev := gdID(t, "dev")
+	f.responses[gdTargets] = gdTargetsOf("Security", "Workloads", "Sandbox", "PolicyStaging", "Management")
+	f.responses["organizations list-parents --child-id "+dev] = ok(`{"Parents":[{"Id":"ou-r1ab-nonprod0","Type":"ORGANIZATIONAL_UNIT"}]}`)
+	f.responses["organizations list-parents --child-id ou-r1ab-nonprod0"] = ok(`{"Parents":[{"Id":"ou-r1ab-workload","Type":"ORGANIZATIONAL_UNIT"}]}`)
+	f.responses["organizations list-organizational-units-for-parent --parent-id ou-r1ab-workload"] = ok(`{"OrganizationalUnits":[{"Id":"ou-r1ab-nonprod0","Name":"NonProd"}]}`)
+	f.responses[gdEffective(gdID(t, "security"))] = ok(gdDoc(t, gdEnablement()))
+	f.responses[gdEffective(dev)] = ok(gdDoc(t, gdEnablement()))
+
+	return f
+}
+
 func runCheckGuardDuty(t *testing.T, f *fakeAWS, files map[string]string) (string, error) {
 	t.Helper()
 
@@ -765,6 +814,89 @@ func Test_checkGuardDuty(t *testing.T) {
 		out, err := runCheckGuardDuty(t, f, gdFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ sandbox の実効の GuardDuty の policy が宣言と一致する（最上位に余分な key x）")
+	})
+
+	t.Run("最終の付け先の Security・Workloads・Sandbox と管理アカウントに付いて宣言どおりなら通す", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdFullWorld(t)
+		out, err := runCheckGuardDuty(t, f, withFile(gdFiles(), policiesFile, gdFullTF))
+		require.NoError(t, err)
+		assert.NotContains(t, out, "❌")
+		assert.Contains(t, out, "✅ tabp-guardduty-enablement の付け先が、宣言の Security・Workloads・Sandbox・PolicyStaging・管理アカウント（今: Security・Workloads・Sandbox・PolicyStaging・tabp-admin）")
+		assert.Contains(t, out, "✅ policy が覆うアカウントが、宣言の dev・sandbox・security（不足 なし、余分 なし）")
+		assert.Contains(t, out, "✅ 範囲のメンバーのそれぞれが、宣言の OU の直下に在る\n")
+
+		for _, env := range []string{"security", "sandbox", "dev"} {
+			assert.Contains(t, out, "✅ "+env+" の実効の GuardDuty の policy が宣言と一致する")
+		}
+
+		assert.Contains(t, out, "✅ 管理アカウントの実効の GuardDuty の policy が宣言と一致する")
+	})
+
+	for name, targets := range map[string]awsResult{
+		"Security を欠く":  gdTargetsOf("Workloads", "Sandbox", "PolicyStaging", "Management"),
+		"Workloads を欠く": gdTargetsOf("Security", "Sandbox", "PolicyStaging", "Management"),
+		"付け先が空":         ok(`{"Targets":[]}`),
+	} {
+		t.Run("最終の付け先を広げた宣言で、付け先が"+name+"なら errNG で、実効の policy を読まない", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdFullWorld(t)
+			f.responses[gdTargets] = targets
+			out, err := runCheckGuardDuty(t, f, withFile(gdFiles(), policiesFile, gdFullTF))
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ tabp-guardduty-enablement の付け先が、宣言の Security・Workloads・Sandbox・PolicyStaging・管理アカウント（")
+			assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+		})
+	}
+
+	mgmtPlan := gdEnablement()
+	gdBlock(mgmtPlan, "ap-northeast-1")["rds_login_events"] = map[string]any{"status": "disabled"}
+
+	mgmtAgent := gdEnablement()
+	runtime, _ := gdBlock(mgmtAgent, "us-east-1")["runtime_monitoring"].(map[string]any)
+	agents, _ := runtime["additional_configuration"].(map[string]any)
+	agents["ec2_agent_management"] = map[string]any{"status": "disabled"}
+
+	for name, tc := range map[string]struct {
+		e    map[string]any
+		diff string
+	}{
+		"保護プラン":     {mgmtPlan, "ap-northeast-1 の rds_login_events が disabled"},
+		"agent の管理": {mgmtAgent, "us-east-1 の runtime_monitoring の additional_configuration の ec2_agent_management が disabled"},
+	} {
+		t.Run("リージョンが同じで管理アカウントだけ"+name+"が無効なら、その差分を名指して errNG", func(t *testing.T) {
+			t.Parallel()
+
+			f := gdWorld(t)
+			f.responses[gdEffective(gdMgmt)] = ok(gdDoc(t, tc.e))
+			out, err := runCheckGuardDuty(t, f, gdFiles())
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ 管理アカウントの実効の GuardDuty の policy が宣言と一致する（"+tc.diff+"）")
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+		})
+	}
+
+	t.Run("管理アカウントの実効の policy の読み取りが拒まれれば errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		f.responses[gdEffective(gdMgmt)] = fail(t, "An error occurred (AccessDeniedException) when calling the DescribeEffectivePolicy operation: denied")
+		_, err := runCheckGuardDuty(t, f, gdFiles())
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("管理アカウントの実効の policy の保護プランが object でなければ、管理アカウントを名指して errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdWorld(t)
+		e := gdEnablement()
+		gdBlock(e, "us-east-1")["foundational"] = []string{}
+		f.responses[gdEffective(gdMgmt)] = ok(gdDoc(t, e))
+		_, err := runCheckGuardDuty(t, f, gdFiles())
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Contains(t, err.Error(), "管理アカウント")
 	})
 
 	t.Run("Root に PolicyTypes が無ければ、無いと読まずに errAWSResponse", func(t *testing.T) {

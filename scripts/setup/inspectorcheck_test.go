@@ -271,6 +271,18 @@ func Test_checkInspector(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.joined(), "\n"), "list-parents")
 	})
 
+	t.Run("正しい OU が揃っていても、管理アカウントへの直の付けが在れば errNG で、実効の policy を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-targets-for-policy --policy-id p-1"+icOrg] = ok(`{"Targets":[{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"},` +
+			`{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},{"TargetId":"` + ec2Mgmt + `","Type":"ACCOUNT","Name":"tabp-admin"}]}`)
+		out, err := runCheckInspector(t, f, icFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、宣言の Sandbox・PolicyStaging（今: Sandbox・PolicyStaging・tabp-admin（宣言の OU でない ACCOUNT））")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+	})
+
 	t.Run("付け先の OU の下に宣言に無いアカウントが居れば errNG で、余分を名指す", func(t *testing.T) {
 		t.Parallel()
 

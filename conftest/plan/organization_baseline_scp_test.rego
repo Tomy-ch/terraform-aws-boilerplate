@@ -2764,3 +2764,24 @@ test_violation_management_name_as_target_id if {
 	))
 	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
 }
+
+# policy の本体と宣言を残し、GuardDuty の付けだけを全部消すと、実際の付け先を空の集合として報告する。
+test_violation_guardduty_all_attachments_dropped if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; a.change.after.policy_id != "p-guardduty-enablement"]),
+	))
+	msgs := inspector_msgs(inp, decl)
+	only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先 set() が宣言")
+}
+
+# 正しい直の付けを残したまま、宣言の名前と同じ文字列の付け先 ID を足すと、印を付けた付け先が集合に残る。
+test_violation_extra_raw_name_target_kept_with_mark if {
+	every name in ["Management", "Security"] {
+		inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", name)]))
+		msgs := inspector_msgs(inp, decl)
+		only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+		some m in msgs
+		contains(m, sprintf("%s（付け先の ID として解けない）", [name]))
+	}
+}
