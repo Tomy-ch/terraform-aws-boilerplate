@@ -39,13 +39,13 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 - 外れる公式推奨: AWS SRA の "If S3 objects are encrypted with an AWS KMS key that you manage, you MUST add the Macie service-linked role as a key user to that KMS key"
 - 外れる範囲: state と plan・apply の出力の鍵（すべてのアカウント）、ec2-report の鍵（管理アカウント）、証跡の保管庫と Config の受けと GuardDuty の受けの object のうち、Macie に復号を許していない証跡の鍵で暗号化したもの
-- 外れる理由: state と出力は秘密を含みうる。鍵は CI の role ごとに object を名指して復号を限っている（state-backend の README、`PLAN-SBW-06`）。保管庫は長期の証跡で、読み手を限っている（audit-evidence/ADR-0102）。service-linked role には SCP が効かない。資源の設定に混じった機微の情報を見つける用途は Config の受けで満たす想定だが、受けは保管庫と同じ鍵で暗号化し、その鍵は Macie に復号を許していない（見直し条件の2つ目がその扱いを持つ）
+- 外れる理由: state と出力は秘密を含みうる。鍵は CI の role ごとに object を名指して復号を限っている（state-backend の README、`PLAN-SBW-06`）。保管庫は長期の証跡で、読み手を限っている（audit-evidence/ADR-0102）。service-linked role には SCP が効かない。Config の受けは保管庫と同じ証跡の鍵を使い、その鍵の復号を Macie に許していない。受けは現行版の失効と非現行版の削除をそれぞれ1日に設定し、複製未完了の版は失効の対象から外れる。自動検出で特定の object が失効前に検査されることは保証できず、Macie の復号を S3 経由で受けの object だけに限れることも確かめられていない。このため、資源の設定に混じった機微情報を Config の受けの本文から見つける用途は持たない
 - 影響
   - security: その object について Macie はメタデータだけを見る（"If Macie isn't allowed to use the applicable KMS key, Macie can only store and report metadata for the object."）
   - availability: 変わらない
   - cost: その object の本文の検査の料金は掛からない。自動の機微データ検出の object の監視の料金は、object の数に掛かる
 - 代替案: すべての customer managed key に Macie の service-linked role を足す案。state と証跡の読み手の契約を崩すので採らない
-- 見直し条件: 対象の外のデータに分類の要件が立ち、所見の閲覧と保存の経路まで含めて範囲を限れると確かめたとき。Config の受けで、条件つきの復号による本文の検査が成り立たないとき（そのときは復号を置かず、メタデータの監視だけと書く）
+- 見直し条件: 対象の外のデータに分類の要件が立ち、所見の閲覧と保存の経路まで含めて範囲を限れると確かめたとき。Config の受けの本文を分類する対象・期限・必要な網羅性が定まり、受けの object だけに復号を限れること、失効前にその分類要件を満たせること、所見と discovery result の閲覧・保存の範囲を確かめられたとき
 
 - 外れる公式推奨: AWS SRA の "Macie is enabled in all accounts through AWS Organizations"、Security Hub の管理アカウントの Macie.1
 - 外れる理由: 管理アカウントの Bucket は state と出力の3つと ec2-report の1つの4つで、1つ目の逸脱により本文を検査しない。入れるには、管理アカウントで Macie を先に有効にする権限と運用が要る（"you can't add the AWS Organizations management account as a member account unless Macie is already enabled for the account."）。そして SCP が効かない

@@ -15,6 +15,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+
+	"terraform-aws-boilerplate/scripts/lib/awstime"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -657,4 +661,367 @@ func readDLQ(o options, c *client, t *terminal) error {
 	fmt.Fprintf(t.out, "✅ %d 件を受け取りました。message は queue に残っています\n", len(resp.Messages))
 
 	return nil
+}
+
+const (
+	sectoolMainFile = "main.tf"
+	usageAlarmFile  = "internal/trail-log-group/main.tf"
+	// usageAlarmModule は、使用の alarm を持つ module の、-usecase の main.tf での名前と source。
+	usageAlarmModule       = "log_group"
+	usageAlarmModuleSource = "./internal/trail-log-group"
+	// usageAlarmWaitPeriods は、OK に戻るのを待つ期限を、alarm の1回の評価の長さ（period × evaluation_periods）の何倍に
+	// するか。手で変えた状態は次の評価で戻るので、評価の遅れの余裕を見て、その数倍を置く。
+	usageAlarmWaitPeriods = 5
+	usageAlarmPoll        = 15 * time.Second
+	usageAlarmReason      = "make setup-security-tooling-alarm-notify による通知の経路の確かめ"
+)
+
+// usageAlarmWiring は、alarm の名前が module の name と patterns の key から組まれる配線の、式の字面。どれかが違えば、
+// 入口が組む名前が Terraform の alarm の名前と同じである保証が無い。
+var usageAlarmWiring = []struct{ typ, attr, want string }{
+	{"aws_cloudwatch_log_metric_filter", "for_each", "local.patterns"},
+	{"aws_cloudwatch_log_metric_filter", "name", `"${var.name}-${each.key}"`},
+	{"aws_cloudwatch_metric_alarm", "for_each", "aws_cloudwatch_log_metric_filter.this"},
+	{"aws_cloudwatch_metric_alarm", "alarm_name", "each.value.name"},
+}
+
+// usageAlarmStates は、describe-alarms の StateValue が取りうる値。
+var usageAlarmStates = []string{"OK", "ALARM", "INSUFFICIENT_DATA"}
+
+// usageAlarms は、security-tooling の Terraform から読む、使用の alarm の名前の接頭辞と種類（宣言の順）と、1回の評価の長さ。
+type usageAlarms struct {
+	prefix     string
+	kinds      []string
+	evaluation time.Duration
+}
+
+// positiveLiteral は、block の name が正の整数のリテラルであるときの値。
+func positiveLiteral(b *hclsyntax.Block, name string) (int64, error) {
+	v, err := literal(b.Body.Attributes[name])
+	if err != nil {
+		return 0, err
+	}
+
+	if v.Type() != cty.Number || !v.AsBigFloat().IsInt() {
+		return 0, xerrors.Wrap(errDeclShape, name+" が整数ではありません")
+	}
+
+	n, _ := v.AsBigFloat().Int64()
+	if n <= 0 {
+		return 0, xerrors.Wrap(errDeclShape, name+" が正ではありません")
+	}
+
+	return n, nil
+}
+
+// parseFileSource は、parseFile と同じく name を読んで解釈し、式の字面を比べるための元の bytes も返す。
+func parseFileSource(readFile func(string) ([]byte, error), name string) (*hclsyntax.Body, []byte, error) {
+	var src []byte
+
+	body, err := parseFile(func(n string) ([]byte, error) {
+		b, err := readFile(n)
+		src = b
+
+		return b, err
+	}, name)
+
+	return body, src, err
+}
+
+// attrSource は、block の attr の式の字面。attr が無ければ空。
+func attrSource(b *hclsyntax.Block, attr string, src []byte) string {
+	a, ok := b.Body.Attributes[attr]
+	if !ok {
+		return ""
+	}
+
+	return string(a.Expr.Range().SliceBytes(src))
+}
+
+// checkUsageAlarmModule は、-usecase の main.tf の module usageAlarmModule が、source が usageAlarmModuleSource で、name に
+// local.name を渡すことを見る。
+func checkUsageAlarmModule(body *hclsyntax.Body, src []byte) error {
+	var found []*hclsyntax.Block
+
+	for _, b := range body.Blocks {
+		if b.Type == "module" && len(b.Labels) == 1 && b.Labels[0] == usageAlarmModule {
+			found = append(found, b)
+		}
+	}
+
+	if len(found) != 1 {
+		return xerrors.Wrapf(errDeclShape, "module %s が %d 件", usageAlarmModule, len(found))
+	}
+
+	if attrSource(found[0], "source", src) != `"`+usageAlarmModuleSource+`"` || attrSource(found[0], "name", src) != "local.name" {
+		return xerrors.Wrap(errDeclShape, "module "+usageAlarmModule+" が、source "+usageAlarmModuleSource+" で name に local.name を渡す形ではありません")
+	}
+
+	return nil
+}
+
+// readUsageAlarms は、-usecase の main.tf の local の name（module usageAlarmModule に渡す、alarm の名前の接頭辞）と、
+// trail-log-group の locals の patterns の key（alarm の種類。宣言の順）と、alarm の period と evaluation_periods を読む。
+// 名前の配線（module の name、metric filter と alarm の for_each と名前）が usageAlarmWiring の形でなければ errDeclShape。
+func readUsageAlarms(o options) (usageAlarms, error) {
+	mainBody, mainSrc, err := parseFileSource(o.readFile, path.Join(o.usecase, sectoolMainFile))
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	locals, _, err := evalLocals(mainBody, []string{"name"}, map[string]string{"project": o.project})
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	if err := checkUsageAlarmModule(mainBody, mainSrc); err != nil {
+		return usageAlarms{}, err
+	}
+
+	body, src, err := parseFileSource(o.readFile, path.Join(o.usecase, usageAlarmFile))
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	attr, err := singleLocal(body, "patterns")
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	obj, ok := attr.Expr.(*hclsyntax.ObjectConsExpr)
+	if !ok || len(obj.Items) == 0 {
+		return usageAlarms{}, xerrors.Wrap(errDeclShape, "locals の patterns が、空でない object の式ではありません")
+	}
+
+	a := usageAlarms{prefix: locals["name"]}
+
+	for _, item := range obj.Items {
+		k, d := item.KeyExpr.Value(nil)
+		if d.HasErrors() || k.Type() != cty.String || !k.IsKnown() || k.IsNull() || k.AsString() == "" || slices.Contains(a.kinds, k.AsString()) {
+			return usageAlarms{}, xerrors.Wrap(errDeclShape, "locals の patterns の key が、重ならない空でない文字列のリテラルではありません")
+		}
+
+		a.kinds = append(a.kinds, k.AsString())
+	}
+
+	blocks := map[string]*hclsyntax.Block{}
+
+	for _, w := range usageAlarmWiring {
+		if blocks[w.typ] == nil {
+			if blocks[w.typ], err = singleResource(body, w.typ); err != nil {
+				return usageAlarms{}, err
+			}
+		}
+
+		if got := attrSource(blocks[w.typ], w.attr, src); got != w.want {
+			return usageAlarms{}, xerrors.Wrapf(errDeclShape, "%s の %s が %s ではありません（%s）", w.typ, w.attr, w.want, got)
+		}
+	}
+
+	// alarm の for_each が名指す filter の名前（this）が、読んだ filter の宣言の名前であること。
+	if blocks["aws_cloudwatch_log_metric_filter"].Labels[1] != "this" {
+		return usageAlarms{}, xerrors.Wrap(errDeclShape, "aws_cloudwatch_log_metric_filter の名前が、alarm の for_each が名指す this ではありません")
+	}
+
+	alarm := blocks["aws_cloudwatch_metric_alarm"]
+
+	period, err := positiveLiteral(alarm, "period")
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	periods, err := positiveLiteral(alarm, "evaluation_periods")
+	if err != nil {
+		return usageAlarms{}, err
+	}
+
+	a.evaluation = time.Duration(period*periods) * time.Second
+
+	return a, nil
+}
+
+// usageAlarmName は、kind の alarm の名前。kind が空なら宣言の先頭の種類。宣言に無い種類なら errUsage。
+func usageAlarmName(a usageAlarms, kind string) (string, error) {
+	if kind == "" {
+		kind = a.kinds[0]
+	}
+
+	if !slices.Contains(a.kinds, kind) {
+		return "", xerrors.Wrap(errUsage, "KIND は "+strings.Join(a.kinds, "・")+" のどれかです（"+kind+"）")
+	}
+
+	return a.prefix + "-" + kind, nil
+}
+
+type usageAlarmState struct {
+	AlarmName               string          `json:"AlarmName"`
+	AlarmArn                string          `json:"AlarmArn"`
+	StateValue              string          `json:"StateValue"`
+	StateUpdatedTimestamp   json.RawMessage `json:"StateUpdatedTimestamp"`
+	ActionsEnabled          bool            `json:"ActionsEnabled"`
+	AlarmActions            []string        `json:"AlarmActions"`
+	OKActions               []string        `json:"OKActions"`
+	InsufficientDataActions []string        `json:"InsufficientDataActions"`
+	// updated は、StateUpdatedTimestamp を時刻に読み、ミリ秒に丸めた値。CloudWatch の状態の時刻はミリ秒までで、秒の数の表記は
+	// 浮動小数点を経るので、丸めないと同じ時刻が ISO 8601 の表記より数十ナノ秒ずれて新しく読める。
+	updated time.Time
+}
+
+// describeUsageAlarm は、name の alarm を読む。無ければ found が false。状態が usageAlarmStates のどれでもないか、状態の時刻が
+// 無いか時刻として読めなければ errAWSResponse。
+func describeUsageAlarm(c *client, name string) (usageAlarmState, bool, error) {
+	var resp struct {
+		MetricAlarms *[]usageAlarmState `json:"MetricAlarms"`
+	}
+
+	if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", name); err != nil {
+		return usageAlarmState{}, false, err
+	}
+
+	switch {
+	case resp.MetricAlarms == nil:
+		return usageAlarmState{}, false, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: MetricAlarms がありません")
+	case len(*resp.MetricAlarms) == 0:
+		return usageAlarmState{}, false, nil
+	case len(*resp.MetricAlarms) != 1 || (*resp.MetricAlarms)[0].AlarmName != name:
+		return usageAlarmState{}, false, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: "+name+" のほかの alarm が返りました")
+	}
+
+	st := (*resp.MetricAlarms)[0]
+
+	updated, err := awstime.Parse(st.StateUpdatedTimestamp)
+	if err != nil || updated.IsZero() || !slices.Contains(usageAlarmStates, st.StateValue) {
+		return usageAlarmState{}, false, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: alarm "+name+" の状態か、その時刻が読めません")
+	}
+
+	st.updated = updated.Round(time.Millisecond)
+
+	return st, true, nil
+}
+
+// usageTopicARN は、alarm の ARN と同じ partition・リージョン・アカウントの、security の ops-notification の Topic の ARN。
+// alarm の ARN がその alarm のものでなければ空。
+func usageTopicARN(o options, st usageAlarmState) string {
+	p := strings.Split(st.AlarmArn, ":")
+	if len(p) != 7 || p[0] != "arn" || p[2] != "cloudwatch" || p[5] != "alarm" || p[6] != st.AlarmName || !accountID.MatchString(p[4]) {
+		return ""
+	}
+
+	return strings.Join([]string{"arn", p[1], "sns", p[3], p[4], accountName(o.project, securityEnv) + opsTopicSuffix}, ":")
+}
+
+// requireUsageAlarmReady は、name の alarm が在り、client の region の alarm で、OK で、action が有効で、ALARM・OK・
+// INSUFFICIENT_DATA の action がそれぞれ同じアカウントの security の ops-notification の Topic の1件であることを求め、
+// その状態を返す。崩れていれば errPrecondition。
+func requireUsageAlarmReady(o options, c *client, name string) (usageAlarmState, error) {
+	st, found, err := describeUsageAlarm(c, name)
+	if err != nil {
+		return usageAlarmState{}, err
+	}
+
+	if !found {
+		return usageAlarmState{}, xerrors.Wrap(errPrecondition, "alarm "+name+" がありません")
+	}
+
+	topic := usageTopicARN(o, st)
+	if topic == "" || strings.Split(st.AlarmArn, ":")[3] != c.region {
+		return usageAlarmState{}, xerrors.Wrap(errPrecondition, "alarm "+name+" の ARN が、region "+c.region+" のその alarm のものではありません")
+	}
+
+	if st.StateValue != "OK" {
+		return usageAlarmState{}, xerrors.Wrap(errPrecondition, "alarm "+name+" が OK ではありません（"+st.StateValue+"）。ALARM なら、先に CloudTrail で事象を読んでください")
+	}
+
+	for _, actions := range [][]string{st.AlarmActions, st.OKActions, st.InsufficientDataActions} {
+		if !st.ActionsEnabled || !slices.Equal(actions, []string{topic}) {
+			return usageAlarmState{}, xerrors.Wrap(errPrecondition, "alarm "+name+" の action が無効か、3つの action のどれかが Topic "+arnName(topic)+" の1件ではありません")
+		}
+	}
+
+	return st, nil
+}
+
+// checkUsageAlarmNotify は、資格情報のアカウントが ACTIVE の <project>-security で、使用の alarm（o.kind、空なら宣言の先頭）が
+// 書き換えてよい形（requireUsageAlarmReady）のとき、project の名前の打ち込みを受け、もう一度その形を確かめてから、alarm の
+// 状態を ALARM にし、人に Slack の channel を見るよう促す。alarm の ARN が打ち込みの前と違えば書かない。書く直前より状態の
+// 時刻が新しい OK が、書いてから1回の評価の長さの usageAlarmWaitPeriods 倍の期限までに読めれば通し、読めなければ errNG。
+// 届いたことは、人が Slack で見る。
+func checkUsageAlarmNotify(o options, c *client, t *terminal) error {
+	a, err := readUsageAlarms(o)
+	if err != nil {
+		return err
+	}
+
+	name, err := usageAlarmName(a, o.kind)
+	if err != nil {
+		return err
+	}
+
+	if err := requireSecurityAccount(o, c); err != nil {
+		return err
+	}
+
+	first, err := requireUsageAlarmReady(o, c, name)
+	if err != nil {
+		return err
+	}
+
+	limit := a.evaluation * usageAlarmWaitPeriods
+
+	fmt.Fprintf(t.out, "alarm %s の状態を ALARM にします。security の Slack の channel に、この alarm の ALARM の通知が1通届き、次の評価で OK に戻ると OK の通知が1通届くはずです。OK に戻るのを %s まで待ちます\n", name, limit)
+
+	if err := t.confirm(o.project); err != nil {
+		return err
+	}
+
+	// 打ち込みを待つ間に、事象で ALARM に移ったり、action を変えられたりしうる。
+	before, err := requireUsageAlarmReady(o, c, name)
+	if err != nil {
+		return err
+	}
+
+	// profile の資格情報の参照先が打ち込みの間に変わると、別のアカウントの同じ名前の alarm を読みうる。
+	if before.AlarmArn != first.AlarmArn {
+		return xerrors.Wrap(errPrecondition, "alarm "+name+" の ARN が、打ち込みの前と違います")
+	}
+
+	if err := c.write("cloudwatch", "set-alarm-state", "--alarm-name", name, "--state-value", "ALARM", "--state-reason", usageAlarmReason); err != nil {
+		return err
+	}
+
+	deadline := o.now().Add(limit)
+
+	fmt.Fprintln(t.out, "ALARM にしました。security の Slack の channel に、この alarm の名前の ALARM の通知が届くことを見てください")
+
+	for {
+		wait := min(usageAlarmPoll, deadline.Sub(o.now()))
+		if wait > 0 {
+			o.sleep(wait)
+		}
+
+		st, found, err := describeUsageAlarm(c, name)
+		if err != nil {
+			return err
+		}
+
+		if !found {
+			return xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: alarm "+name+" が見えなくなりました")
+		}
+
+		late := o.now().After(deadline)
+
+		if !late && st.StateValue == "OK" && st.updated.After(before.updated) {
+			fmt.Fprintln(t.out, "✅ alarm が OK に戻りました。security の Slack の channel に、この alarm の OK の通知も届くことを見てください")
+
+			return nil
+		}
+
+		if late || !o.now().Before(deadline) {
+			fmt.Fprintf(t.out, "❌ %s のうちに OK に戻りません（%s）。alarm の状態の履歴と metric の値を CloudWatch で読んでください\n", limit, st.StateValue)
+
+			return errNG
+		}
+
+		fmt.Fprintf(t.out, "  %s。%s 後に読み直します\n", st.StateValue, min(usageAlarmPoll, deadline.Sub(o.now())))
+	}
 }
