@@ -40,3 +40,12 @@ output "inspector_regions" {
     code_unavailable = toset(local.inspector_code_unavailable_regions)
   }
 }
+
+output "guardduty_policy" {
+  description = "GuardDuty の policy の文書がブロックを持つリージョンと、ブロックが有効にする保護プランと agent の管理。usecase の Contract Test が配線と Policy Test の写しを確かめるのに使う。"
+  value = {
+    regions        = toset(keys(jsondecode(aws_organizations_policy.this["guardduty-enablement"].content).guardduty.enablement))
+    features       = local.guardduty_features
+    runtime_agents = local.guardduty_runtime_agents
+  }
+}
