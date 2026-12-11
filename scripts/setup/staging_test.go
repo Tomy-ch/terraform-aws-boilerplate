@@ -269,7 +269,6 @@ var stagingOUMainTF = func() string {
 	return strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
 }()
 
-// stagingAccountsTF は、SCP の値が参照する security と sandbox のアカウントを持つ対応表の fixture。
 const stagingAccountsTF = `locals {
 	member_accounts = {
 		security = aws_organizations_organizational_unit.top["Security"].id
@@ -336,10 +335,8 @@ const (
 	stagingConfigRole     = "tabp-security-sec-config-org"
 )
 
-// stagingAlarmKeys は、alarm の削除で試す要求の stagingPres の key。
 var stagingAlarmKeys = []string{presKey("DenyTrailAlarmChange", stagingDetectionNm), presKey("DenyGuardDutyNotificationChange", stagingNotificationNm+" alarm")}
 
-// probeByKey は、stagingProbes の、stagingPres の key が key の要求。
 func probeByKey(t *testing.T, n stagingNames, key string) stagingProbe {
 	t.Helper()
 
@@ -401,7 +398,7 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 	}
 }
 
-// presKey は、stagingPres の key。同じ文を試す要求が2つ以上在るので、文に要求が名指す名前を添える。
+// presKey は、同じ文を試す複数の要求を区別するためのキー。
 func presKey(sid, name string) string {
 	return sid + " " + name
 }
@@ -2131,7 +2128,7 @@ func Test_stagingProbes(t *testing.T) {
 		}, got)
 	})
 
-	// O2: Config の role は Resource に完全一致の名前で在る。CloudTrail の role の接頭辞の要求では確かめられない。
+	// CloudTrail の role への要求だけでは、別の Resource にある Config の role への拒否を確かめられない。
 	t.Run("Config の role の文は、Config の role 名と存在しない inline policy 名で iam:DeleteRolePolicy を打つ", func(t *testing.T) {
 		t.Parallel()
 
@@ -2226,7 +2223,6 @@ func Test_stagingProbeWrites(t *testing.T) {
 func Test_checkStagingCoverage(t *testing.T) {
 	t.Parallel()
 
-	// 文を足す変更は文の食い違いに、Resource や例外だけを変えた変更は値の食い違いになる。後者は文の食い違いで落ちない。
 	for name, c := range map[string]struct {
 		old, replacement string
 		want, notWant    []string

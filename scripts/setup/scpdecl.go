@@ -14,13 +14,12 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// SCP の文の値（Resource・NotResource・Condition）の読み取りと、試しの一覧がその値を覆うかの照合。
 const (
 	elemResource    = "Resource"
 	elemNotResource = "NotResource"
 	elemCondition   = "Condition"
 	principalArnKey = "aws:PrincipalArn"
-	// projectMark は、一覧の理由が名指す値の中で、var.project の値に置き換える印。
+	// projectMark は、値や例外の理由が名指す値の中で、var.project の値に置き換える印。
 	projectMark = "<project>"
 )
 
@@ -49,7 +48,6 @@ func (u valueUnit) String() string {
 	return elemCondition + " " + u.operator + " " + u.key + " " + u.value
 }
 
-// exception は、u が、当たる主体を文の拒否から外す主体の ARN の値であるか。
 func (u valueUnit) exception() bool {
 	return u.element == elemCondition && u.key == principalArnKey && slices.Contains(negatedPrincipalOps, u.operator)
 }
@@ -145,7 +143,7 @@ func (c *scpContext) value(e hclsyntax.Expression) (cty.Value, error) {
 	return v, nil
 }
 
-// local は、locals の name を評価して覚える。自分を参照する local は errDeclShape。
+// local は、参照が循環すると errDeclShape を返す。
 func (c *scpContext) local(name string) error {
 	if _, done := c.locals[name]; done {
 		return nil
@@ -237,12 +235,11 @@ func (p probeContext) judge(u valueUnit, resource string) (bool, bool) {
 	}
 }
 
-// valueClaim は、値の照合に使う、試しの要求の文と名前。
 type valueClaim struct {
 	sid, label, resource string
 }
 
-// valueReason は、試す文の値のうち、試しの要求が確かめない値と、その理由。value の projectMark は var.project の値に置き換える。
+// valueReason は、試しの要求が確かめない値とその理由。値の書き方は projectMark を参照。
 type valueReason struct {
 	sid    string
 	unit   valueUnit
@@ -256,9 +253,9 @@ type exceptionReason struct {
 	reason          string
 }
 
-// valueProblems は、sids（試す文）の値の照合の食い違い。試す文の値のそれぞれは、試しの要求が確かめるか、values の理由かの
-// ちょうど一方で覆う。主体を拒否から外す値は、そのうえで exceptions の理由を持つ。理由は、試す文の宣言に在る値だけを名指す。
-// 試しの要求が文を外す値に当たれば、その要求は文を確かめない。
+// valueProblems は、試す文（sids）の各値が要求か values の理由のちょうど一方で覆われるかを確かめる。
+// 拒否から外す主体には、その主体が拒まれないことを試さない理由も exceptions に要る。どちらの理由も宣言にある値を指す。
+// 文から外れる要求は、その文を確かめる要求として扱えない。
 func valueProblems(statements map[string]stagingStatement, sids []string, claims []valueClaim, values []valueReason,
 	exceptions []exceptionReason, p probeContext, project string,
 ) []string {

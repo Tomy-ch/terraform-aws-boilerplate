@@ -662,7 +662,6 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 		assert.NoError(t, checkBaselineDenyCoverage(d, baselineDenyPlan, n))
 	})
 
-	// Action だけを足す変更は Action の食い違いに、例外や Resource だけを変えた変更は値の食い違いになり、互いの文で落ちない。
 	t.Run("Action だけの変更と値だけの変更を、別の食い違いとして落とす", func(t *testing.T) {
 		t.Parallel()
 

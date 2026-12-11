@@ -9,7 +9,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// testSCPContext は、src を policies.tf とし、stagingOUMainTF の OU と stagingAccountsTF のアカウントの記号で評価する文脈。
 func testSCPContext(t *testing.T, src string) *scpContext {
 	t.Helper()
 

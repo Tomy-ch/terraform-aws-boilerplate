@@ -61,7 +61,7 @@ func untested(list []stagingUntested, name string) bool {
 type stagingPlan struct {
 	probes                         []stagingProbe
 	untestedSids, untestedPolicies []stagingUntested
-	// values と exceptions は、試す文の値の照合の理由（valueProblems）。
+	// values と exceptions の照合規則は valueProblems を参照。
 	values     []valueReason
 	exceptions []exceptionReason
 }
@@ -97,7 +97,7 @@ type stagingStatement struct {
 	values       []valueUnit
 }
 
-// appliesTo は、文が resource を名指す要求に当たるか。NotResource の文は、一覧に当たらない名前に当たる。
+// appliesTo は、資源名が Resource のいずれかに一致するか、NotResource のどれにも一致しないかを判定する。
 func (s stagingStatement) appliesTo(resource string) bool {
 	if len(s.notResources) > 0 {
 		return !slices.ContainsFunc(s.notResources, func(r string) bool { return iamGlob(r, resource, false) })
@@ -134,7 +134,7 @@ type stagingDecl struct {
 	trailName, detectionPrefix, guardDutyNotification string
 }
 
-// readStagingDecl は、dir（usecases/organization-baseline）の main.tf と policies.tf を読む。
+// readStagingDecl は、dir（usecases/organization-baseline）から、SCP と付け先、値の評価に要る OU・アカウントの宣言を読む。
 func readStagingDecl(readFile func(string) ([]byte, error), dir, project string) (stagingDecl, error) {
 	usecase, err := parseFile(readFile, path.Join(dir, usecaseFile))
 	if err != nil {
@@ -390,7 +390,6 @@ func keyEndsWith(e hclsyntax.Expression, suffix string) bool {
 	return ok && lit.Val.Type() == cty.String && lit.Val.AsString() == suffix
 }
 
-// readSCPStatements は、locals の service_control_policies の各 policy の statements を読む（readStatement）。
 func readSCPStatements(body *hclsyntax.Body, sc *scpContext) (map[string]stagingStatement, map[string][]string, error) {
 	attr, err := singleLocal(body, "service_control_policies")
 	if err != nil {
@@ -449,8 +448,8 @@ func readSCPStatements(body *hclsyntax.Body, sc *scpContext) (map[string]staging
 // statementKeys は、readStatement が読む文の key。ほかの key（Principal など）を持つ文は、読まない値で拒否の範囲が変わるので読まない。
 var statementKeys = []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"}
 
-// readStatement は、文の Sid・Action か NotAction・Resource か NotResource・Condition を読む。Sid と Action は literal、
-// Resource・NotResource・Condition は sc で評価する。Effect は書くなら Deny に限る。
+// readStatement は、Resource・NotResource・Condition を sc で評価し、Sid・Action・NotAction・Effect は評価文脈なしで読む。
+// Effect を書く場合は Deny に限る。
 func readStatement(e hclsyntax.Expression, sc *scpContext) (string, stagingStatement, error) {
 	var s stagingStatement
 
@@ -579,7 +578,7 @@ func objectItem(e hclsyntax.Expression, key string) (hclsyntax.Expression, error
 	return found[0], nil
 }
 
-// objectItemStrings は、object の式 e の key の項目の、literal の文字列か文字列の並び。
+// objectItemStrings は、key の項目を評価文脈なしで評価し、文字列か文字列の並びとして返す。
 func objectItemStrings(e hclsyntax.Expression, key string) ([]string, error) {
 	item, err := objectItem(e, key)
 	if err != nil {
@@ -651,8 +650,7 @@ func (n stagingNames) notificationName() string {
 	return n.decl.guardDutyNotification + stagingSuffix
 }
 
-// configRoleName は、security の Config の組織の集約が引き受ける role の名前（security-tooling/ADR-0302）。sandbox には無い
-// はずである。DenyTrailRoleChange の Resource がこの名前を完全一致で持つことは、値の照合が見る。
+// configRoleName は、security の Config の組織の集約が引き受ける role の名前（security-tooling/ADR-0302 決定2）。
 func (n stagingNames) configRoleName() string {
 	return n.project + "-security-sec-config-org"
 }
@@ -950,8 +948,7 @@ var stagingProbes = []stagingProbe{
 	ruleProbe(func(n stagingNames) string { return n.notificationName() }),
 }
 
-// ruleProbe は、DenyGuardDutyNotificationChange を試す、default の event bus の、存在しない rule の削除。その名前の rule が
-// 在れば試さない。
+// ruleProbe は、default の event bus にある同名の rule の不在を確かめてから削除を試す。
 func ruleProbe(name func(n stagingNames) string) stagingProbe {
 	return absentProbe(stagingProbe{
 		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange", action: "events:DeleteRule", operation: "DeleteRule",

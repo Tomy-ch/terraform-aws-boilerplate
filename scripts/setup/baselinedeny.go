@@ -119,7 +119,7 @@ type denyPlan struct {
 	probes   []denyProbe
 	untested []stagingUntested
 	overlaps []stagingUntested
-	// values と exceptions は、文の値の照合の理由（valueProblems）。
+	// values と exceptions の照合規則は valueProblems を参照。
 	values     []valueReason
 	exceptions []exceptionReason
 }
