@@ -118,23 +118,28 @@ func Test_wrappedList(t *testing.T) {
 	}
 
 	for name, raw := range map[string]string{
-		"空の出力":                "",
-		"改行だけの出力":             "\n",
-		"JSON でない":            `<html>`,
-		"包んでいない応答":            `{"Rules":[]}`,
-		"Response のほかの欄を持つ":   `{"Response":{},"x":1}`,
-		"Response が null":     `{"Response":null}`,
-		"Response が配列":        `{"Response":[]}`,
-		"一覧の欄が null":          wrapped(`{"Rules":null}`),
-		"一覧の欄が object":        wrapped(`{"Rules":{}}`),
-		"一覧の欄が false":         wrapped(`{"Rules":false}`),
-		"一覧の欄が空文字":            wrapped(`{"Rules":""}`),
-		"NextToken が空でない":     wrapped(`{"Rules":[],"NextToken":"t"}`),
-		"NextToken が空文字":      wrapped(`{"Rules":[],"NextToken":""}`),
-		"IsTruncated が true":  wrapped(`{"Rules":[],"NextToken":null,"IsTruncated":true}`),
-		"ほかの続きの頁の欄（Marker）":   wrapped(`{"Rules":[],"Marker":"m"}`),
-		"同じ key が2回":          wrapped(`{"Rules":[],"Rules":[]}`),
-		"大文字小文字だけが違う key が2回": wrapped(`{"Rules":[],"rules":[]}`),
+		"空の出力":                  "",
+		"改行だけの出力":               "\n",
+		"JSON でない":              `<html>`,
+		"包んでいない応答":              `{"Rules":[]}`,
+		"Response のほかの欄を持つ":     `{"Response":{},"x":1}`,
+		"Response が null":       `{"Response":null}`,
+		"Response が配列":          `{"Response":[]}`,
+		"一覧の欄が null":            wrapped(`{"Rules":null}`),
+		"一覧の欄が object":          wrapped(`{"Rules":{}}`),
+		"一覧の欄が false":           wrapped(`{"Rules":false}`),
+		"一覧の欄が空文字":              wrapped(`{"Rules":""}`),
+		"NextToken が空でない":       wrapped(`{"Rules":[],"NextToken":"t"}`),
+		"NextToken が空文字":        wrapped(`{"Rules":[],"NextToken":""}`),
+		"IsTruncated が true":    wrapped(`{"Rules":[],"NextToken":null,"IsTruncated":true}`),
+		"ほかの続きの頁の欄（Marker）":     wrapped(`{"Rules":[],"Marker":"m"}`),
+		"同じ key が2回":            wrapped(`{"Rules":[],"Rules":[]}`),
+		"大文字小文字だけが違う key が2回":   wrapped(`{"Rules":[],"rules":[]}`),
+		"一覧の欄が大文字小文字の違う key だけ": wrapped(`{"rules":[{"Name":"a"}]}`),
+		"一覧の欄の無い、続きの頁":          wrapped(`{"NextToken":"t"}`),
+		"一覧の欄の無い、IsTruncated":   wrapped(`{"IsTruncated":true}`),
+		"正しい一覧のほかに知らない欄":        wrapped(`{"Rules":[],"x":1}`),
+		"一覧の欄が無く、知らない欄だけ":       wrapped(`{"x":1}`),
 	} {
 		t.Run(name+"なら replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -222,6 +227,9 @@ func Test_listRules(t *testing.T) {
 		"続きの頁":                  `{"Rules":[],"NextToken":"t"}`,
 		"続きの頁の欄が空文字":            `{"Rules":[],"NextToken":""}`,
 		"IsTruncated が true":    `{"Rules":[],"NextToken":null,"IsTruncated":true}`,
+		"一覧の欄が rules":           `{"rules":[` + rule(ownRule) + `]}`,
+		"一覧の欄の無い、続きの頁":          `{"NextToken":"t"}`,
+		"正しい一覧のほかに知らない欄":        `{"Rules":[],"x":1}`,
 		"Name が無い":              `{"Rules":[{"Arn":"` + ruleARNOf(region, ownRule) + `"}]}`,
 		"Name が空":               rules(rule("")),
 		"Name が 65 文字":          rules(rule("itst" + strings.Repeat("a", 61))),
@@ -247,6 +255,14 @@ func Test_listRules(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
+
+	t.Run("読める要素の後に型の違う要素が在れば、読めた要素も返さずに replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := list(t, `{"Rules":[`+rule(ownRule)+`,false]}`)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Nil(t, got)
+	})
 
 	t.Run("aws の失敗は、そのまま返す", func(t *testing.T) {
 		t.Parallel()
@@ -420,6 +436,9 @@ func Test_listTargets(t *testing.T) {
 		"続きの頁":                  `{"Targets":[],"NextToken":"t"}`,
 		"続きの頁の欄が空文字":            `{"Targets":[],"NextToken":""}`,
 		"IsTruncated が true":    `{"Targets":[],"NextToken":null,"IsTruncated":true}`,
+		"一覧の欄が targets":         `{"targets":[` + target("ops-notification") + `]}`,
+		"一覧の欄の無い、続きの頁":          `{"NextToken":"t"}`,
+		"正しい一覧のほかに知らない欄":        `{"Targets":[],"x":1}`,
 		"Id が無い":                `{"Targets":[{"Arn":"arn:aws:sns:` + region + `:111111111111:x"}]}`,
 		"Id が空":                 targets(target("")),
 		"Id が 65 文字":            targets(target(strings.Repeat("a", 65))),
@@ -440,6 +459,14 @@ func Test_listTargets(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
+
+	t.Run("読める要素の後に型の違う要素が在れば、読めた要素も返さずに replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := list(t, `{"Targets":[`+target("ops-notification")+`,false]}`)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Nil(t, got)
+	})
 
 	t.Run("1つの rule の target を読めなければ、それまでに読んだ数を返さずに aws の失敗を返す", func(t *testing.T) {
 		t.Parallel()

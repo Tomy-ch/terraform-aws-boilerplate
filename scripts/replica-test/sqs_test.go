@@ -90,6 +90,10 @@ func Test_listQueues(t *testing.T) {
 		"続きの頁":                   `{"QueueUrls":[],"NextToken":"t"}`,
 		"続きの頁の欄が空文字":             `{"QueueUrls":[],"NextToken":""}`,
 		"IsTruncated が true":     `{"QueueUrls":[],"NextToken":null,"IsTruncated":true}`,
+		"一覧の欄の無い、IsTruncated":    `{"IsTruncated":true}`,
+		"一覧の欄の無い、続きの頁":           `{"NextToken":"t"}`,
+		"一覧の欄が queueUrls":        `{"queueUrls":["` + own + `"]}`,
+		"正しい一覧のほかに知らない欄":         `{"QueueUrls":[],"x":1}`,
 		"別の region の Queue URL":  urls(queueURL("us-east-1", "111111111111", ownQueue)),
 		"アカウントの形の外の Queue URL":   urls(queueURL(region, "1111", ownQueue)),
 		"アカウントが揃っていない Queue URL": urls(own, queueURL(region, "222222222222", pastQueue)),
@@ -110,6 +114,14 @@ func Test_listQueues(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
+
+	t.Run("読める要素の後に型の違う要素が在れば、読めた要素も返さずに replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := list(t, `{"QueueUrls":["`+own+`",false]}`)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Nil(t, got)
+	})
 
 	t.Run("aws の失敗は、空と読まずにそのまま返す", func(t *testing.T) {
 		t.Parallel()

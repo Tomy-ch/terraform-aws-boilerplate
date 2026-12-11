@@ -577,9 +577,10 @@ func truncated(body map[string]json.RawMessage, strict bool) bool {
 // 空の stdout は、該当が無いとは読まない。
 const responseQuery = "{Response: @}"
 
-// wrappedList は、responseQuery を通した aws の応答から、list の欄の配列を返します。欄が無ければ空の配列。JSON でないか、
-// Response だけを持つ object でないか、どの object でも同じ key の重なりが在るか、list の欄が配列でない（null も）か、
-// NextToken が無いか null でないか、ほかの続きの頁の欄（truncated）を持てば replica.ErrResponse。
+// wrappedList は、responseQuery を通した aws の応答から、list の欄の配列を返します。Response の中が持てる欄は list と
+// NextToken だけで、list の欄が無ければ空の配列。JSON でないか、Response だけを持つ object でないか、どの object でも同じ key の
+// 重なりが在るか、NextToken が在って null でないか、ほかの続きの頁の欄（truncated）か、ほかの欄を持つか、list の欄が配列で
+// ない（null も）なら replica.ErrResponse。
 func wrappedList(raw []byte, call, list string) (json.RawMessage, error) {
 	var outer map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &outer); err != nil || len(outer) != 1 {
@@ -600,6 +601,12 @@ func wrappedList(raw []byte, call, list string) (json.RawMessage, error) {
 
 	if (ok && string(token) != "null") || truncated(body, true) {
 		return nil, xerrors.Wrap(replica.ErrResponse, call+": 続きの頁が在るか、頁の欄を読めない")
+	}
+
+	for key := range body {
+		if key != list {
+			return nil, xerrors.Wrap(replica.ErrResponse, call+": Response が "+list+" と NextToken のほかの欄を持つ")
+		}
 	}
 
 	items, ok := body[list]
