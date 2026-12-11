@@ -28,7 +28,7 @@ const (
 // 書き出し先の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ集合と
 // 違う宣言を、読めたものとして進めない）。
 func readExportRegions(o options) ([]string, error) {
-	body, err := parseFile(o.readFile, path.Join(o.usecase, exportFile))
+	body, err := parseWithRegions(o, exportFile)
 	if err != nil {
 		return nil, err
 	}

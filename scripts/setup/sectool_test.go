@@ -20,6 +20,12 @@ const (
 	finding_dlq_name          = "${local.finding_notification_name}-dlq"
 }
 `
+	sectoolRegionsTF = `module "default_regions" {
+	source = "../../modules/default-regions"
+
+	home_region = data.aws_region.current.region
+}
+`
 	findingRule  = "tabp-security-sec-guardduty"
 	findingQueue = "tabp-security-sec-guardduty-dlq"
 	findingURL   = "https://sqs.ap-northeast-1.amazonaws.com/123456789012/tabp-security-sec-guardduty-dlq"
@@ -47,6 +53,54 @@ const (
 
 func sectoolFiles() map[string]string {
 	return map[string]string{path.Join(testUsecase, sectoolNotificationFile): sectoolNotificationTF}
+}
+
+func Test_parseWithRegions(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		path.Join(testUsecase, "a.tf"):             "module \"a\" {\n\tsource = \"./a\"\n}\n",
+		path.Join(testUsecase, sectoolRegionsFile): sectoolRegionsTF,
+	}
+
+	t.Run("file と regions.tf の block を1つの body にまとめる", func(t *testing.T) {
+		t.Parallel()
+
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		body, err := parseWithRegions(o, "a.tf")
+		require.NoError(t, err)
+
+		var labels []string
+		for _, b := range body.Blocks {
+			labels = append(labels, b.Type+"."+strings.Join(b.Labels, "."))
+		}
+
+		assert.Equal(t, []string{"module.a", "module.default_regions"}, labels)
+	})
+
+	for name, missing := range map[string]string{
+		"file が無ければ errHCL":       path.Join(testUsecase, "a.tf"),
+		"regions.tf が無ければ errHCL": path.Join(testUsecase, sectoolRegionsFile),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := map[string]string{}
+			for k, v := range files {
+				if k != missing {
+					fs[k] = v
+				}
+			}
+
+			o := sectoolOptions()
+			o.readFile = readFiles(fs)
+
+			_, err := parseWithRegions(o, "a.tf")
+			require.ErrorIs(t, err, errHCL)
+		})
+	}
 }
 
 func sectoolOptions() options {

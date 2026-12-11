@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -33,6 +35,29 @@ const (
 	findingEventPattern = `{"detail-type":["GuardDuty Finding"],"source":["aws.guardduty"]}`
 	eventsNamespace     = "AWS/Events"
 )
+
+// sectoolRegionsFile は、使うリージョンの集合を引く module と partition の data を置く usecase の root のファイル。Macie と
+// finding の書き出し先の module が、それを共有する。
+const sectoolRegionsFile = "regions.tf"
+
+// parseWithRegions は、-usecase の file と sectoolRegionsFile を読み、1つの body にまとめる。module の regions が引く
+// module.<name> を、file だけでなく sectoolRegionsFile からも見つけるため。どちらかを読めなければ errHCL。
+func parseWithRegions(o options, file string) (*hclsyntax.Body, error) {
+	body, err := parseFile(o.readFile, path.Join(o.usecase, file))
+	if err != nil {
+		return nil, err
+	}
+
+	regions, err := parseFile(o.readFile, path.Join(o.usecase, sectoolRegionsFile))
+	if err != nil {
+		return nil, err
+	}
+
+	merged := *body
+	merged.Blocks = append(slices.Clone(body.Blocks), regions.Blocks...)
+
+	return &merged, nil
+}
 
 // queueNotFoundCodes は、queue が無いときの SQS の error code。protocol（query と JSON）で名前が違う。
 var queueNotFoundCodes = []string{"AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"}

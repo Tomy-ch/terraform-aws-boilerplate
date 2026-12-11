@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path"
 	"strings"
 	"testing"
@@ -18,13 +19,7 @@ const (
 )
 
 const (
-	exportTF = `module "default_regions" {
-	source = "../../modules/default-regions"
-
-	home_region = data.aws_region.current.region
-}
-
-module "finding_export" {
+	exportTF = `module "finding_export" {
 	source = "./internal/finding-export"
 
 	regions = module.default_regions.used_by_partition[data.aws_partition.current.partition]
@@ -41,6 +36,7 @@ module "finding_export" {
 func exportFiles() map[string]string {
 	files := sectoolFiles()
 	files[path.Join(testUsecase, exportFile)] = exportTF
+	files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF
 	files[path.Join(testUsecase, "internal/finding-export", exportModuleMain)] = exportMainTF
 	files[abRegionsPath] = abRegionsTF
 
@@ -126,6 +122,53 @@ func Test_readExportRegions(t *testing.T) {
 
 		_, err := readExportRegions(o)
 		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("regions.tf に module default_regions が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, sectoolRegionsFile)] = "locals {}\n"
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("export.tf にも module default_regions が在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, exportFile)] = sectoolRegionsTF + "\n" + exportTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("regions.tf が無ければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		delete(files, path.Join(testUsecase, sectoolRegionsFile))
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errHCL)
+	})
+
+	t.Run("実の宣言（usecases/security-tooling）から使うリージョンを読む", func(t *testing.T) {
+		t.Parallel()
+
+		o := sectoolOptions()
+		o.usecase, o.readFile = realSectoolDir, os.ReadFile
+
+		got, err := readExportRegions(o)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, got)
 	})
 }
 
