@@ -11,7 +11,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 | `terraform_plan` の permission set を持つ人 | dead-letter queue の message の読み取り（3.3） |
 | security のアカウントを読める人と、log-archive のアカウントを読める人 | finding の書き出し先の状態と、保管庫の object の確かめ（3.6） |
 | security の break-glass を使える人と、管理アカウントを読める人 | 既に在るメンバーアカウントを Macie のメンバーに足す（3.7） |
-| security のアカウントを読める人 | Macie の session・組織の設定・メンバーの状態と、自動の機微データ検出の状態の確かめ（3.8） |
+| security のアカウントを読める人 | Macie の session・組織の設定・メンバーの状態・自動の機微データ検出の確かめ（3.8） |
 | break-glass を使える人 | 使用の alarm が Slack まで届くことの確かめ（3.9） |
 
 この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
@@ -22,7 +22,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - sample finding を作ると、security の Slack の channel に1通届く
 - 配送の alarm は、どれも ALARM でない
 - 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）。書き出しを外している間は、この項を除く（3.6）
-- 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` である（3.7・3.8）
+- 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` で、自動の機微データ検出の `status` が `ENABLED`、メンバーへの自動の有効化（`autoEnableOrganizationMembers`）が `ALL` である（3.7・3.8）
 
 ## 3. 手順
 
@@ -182,7 +182,7 @@ make setup-security-tooling-macie-check PROFILE=<security の profile>
 - 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から、security のほかのアカウントを Macie のメンバーとして期待する。資格情報のアカウントの ID が一覧の security の ID と違えば、Macie を読まずに止まる。一覧に security のほかのアカウントが無ければ、Macie を読まずに止まる
 - 使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の Macie の module の宣言から読む。宣言が読めなければ、Macie を読まずに止まる
 - 使うリージョンごとに、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` で、期待するメンバーのそれぞれの関係の状態が `Enabled` であることを読む。外れた項目と、読めなかった項目は `❌` で、ほかの項目とリージョンへ進む。メンバーの行の `❌` には、3.7 の入口を添える
-- 自動の機微データ検出の状態（`ENABLED`・`DISABLED`）と、新しいメンバーへの自動の有効化の値は、合否に数えずに `判定しない:` の行で出す。自動の機微データ検出は、公式推奨からの逸脱として記録した状態である（security-tooling/ADR-0403）。状態が読めなければ `❌` になる
+- 使うリージョンごとに、自動の機微データ検出の `status` が `ENABLED` で、メンバーへの自動の有効化（`autoEnableOrganizationMembers`）が `ALL` であることも読む（security-tooling/ADR-0403 決定8）。`ALL` の間はメンバーごとの状態を変えられないので、メンバーまで有効であることをこの行で見る。外れた値と、読めなかった設定は `❌` になる
 
 ### 3.9 使用の alarm が Slack まで届くことを確かめる
 

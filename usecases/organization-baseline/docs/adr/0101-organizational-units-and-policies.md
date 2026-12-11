@@ -126,7 +126,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ## 保証範囲
 
-- 保証すること: policy の文書の形、Root と各 OU への付け先が宣言と一致すること（`plan.organization_baseline_scp`）
+- 保証すること: policy の文書の形、reference の plan で、Root と各 OU と管理アカウントへの付け先が宣言と一致すること（`plan.organization_baseline_scp`）
 - 保証すること: どの SCP も、`sts:AssumeRoot` の回復の Action を root のセッションに拒まないこと（同）
 - 保証しないこと: SCP・RCP が実際に要求を拒むこと（AWS の仕様。ライブで逆流を試さない）。付けた直後の確認は人が行う
 - 保証しないこと: 管理アカウントの主体の操作。SCP と RCP は管理アカウントに効かない
@@ -154,7 +154,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
   - v1.0.0 までは、例外にメンバーの env の break-glass の role の6つ（名前とアカウントの ID）を足し、18 とする。 <!-- v1.0.0 で削除: #141 -->
 - 実環境: 使うリージョンの外への要求の拒否を、最終の付け先で実環境に確かめる入口は無い（`staging-probe` は PolicyStaging に直接付く文だけを試す）。止めてはならない経路が止まらないことは、3.7 の到達の確かめ（portal・break-glass・`sandbox-apply`）で見る
 - 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。決定11 で試さない文（保管庫の仮の resource が要る文と、resource を持つアカウントの組織の path で拒む文と、`deny-state-write` の文と、`deny-detection-stop` の鍵・alias・dead-letter queue の文）の拒否は、実環境では確かめず、文書の形を `plan.organization_baseline_scp` が見る（組織の path で拒む文は、`PLAN-ORG-07` が、Effect が Deny、Action と Resource が `*` で NotResource が無く、条件が `ForAnyValue:StringLike` の `aws:ResourceOrgPaths` による Prod の OU の path だけであることを見る。`deny-state-write` の文は、`PLAN-ORG-05` が例外の主体をメンバーの env の CI の apply 系と lock の解除の role と break-glass の role に限ることを見る）。組織の path で拒む文については、存在しない resource で `aws:ResourceOrgPaths` が要求の文脈に入るかを AWS の文書が述べないことが、検査の限界である。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の sandbox-apply が緑になることで確かめる
-- 有効化の policy: Unit Test（文書の完全一致と付け先）、Contract Test（リージョンの集合を差し替える run）、`plan.organization_baseline_scp`（`PLAN-ORG-13`・`PLAN-ORG-14`）、`conftest/hcl/resource_order`（付けが委任管理者の指定の後）。実環境は、Inspector は `make setup-organization-baseline-inspector-check` で、範囲のアカウントの実効の policy と、Inspector の API で読んだ scan type ごとの状態を、scan type ごとに分けて見る。GuardDuty は `make setup-organization-baseline-guardduty-check` で付け先・覆うアカウント・実効の policy を、`make setup-organization-baseline-guardduty-member-check` で対象のアカウント自身の detector と保護プランを見る。範囲が空のときは成功で終えない。付けた後に確認が通るまで待つ上限は、手順書が持つ
+- 有効化の policy: Unit Test（文書の完全一致と付け先）、Contract Test（リージョンの集合を差し替える run）、`plan.organization_baseline_scp`（`PLAN-ORG-13`・`PLAN-ORG-14`）、`conftest/hcl/resource_order`（付けが委任管理者の指定に明示の依存を持つこと。管理アカウントへの GuardDuty の policy の付けは、GuardDuty の service-linked role にも明示の依存を持つこと）。実環境は、Inspector は `make setup-organization-baseline-inspector-check` で、範囲のアカウントの実効の policy と、Inspector の API で読んだ scan type ごとの状態を、scan type ごとに分けて見る。GuardDuty は `make setup-organization-baseline-guardduty-check` で付け先（管理アカウントへの直の付けを含む）・覆うアカウント・実効の policy（管理アカウントを含む）を、`make setup-organization-baseline-guardduty-member-check` で対象のアカウント（管理アカウントを含む）自身の detector と保護プランを見る。範囲が空のときは成功で終えない。付けた後に確認が通るまで待つ上限は、手順書が持つ
 
 ## 影響
 

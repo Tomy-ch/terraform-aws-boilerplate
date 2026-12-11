@@ -20,6 +20,8 @@ const (
 	// guardDutyFoundational は、detector の基本の検知（CloudTrail・DNS・Flow Logs）の key。どのリージョンの block にも要る。
 	guardDutyFoundational = "foundational"
 	guardDutyEnabled      = "enabled"
+	// guardDutyManagement は、policy を直に付ける管理アカウントの表示の名前（organization-baseline/ADR-0101 決定14）。
+	guardDutyManagement = "管理アカウント"
 )
 
 // guardDutyDecl は、organization-baseline の Terraform から literal として読む、GuardDuty の有効化の policy の宣言。
@@ -361,9 +363,9 @@ func readGuardDutyMembers(c *client, partition, project string, org organization
 }
 
 // checkGuardDuty は、GuardDuty の有効化の policy を付けた後の受け入れの確認: 資格情報が組織の管理アカウントのもので
-// あることを確かめてから、Root で GUARDDUTY_POLICY が有効で、policy の付け先と、それが覆うアカウント（実際の範囲）が宣言と
-// 一致し、範囲のアカウントの実効の policy が宣言と一致すること。範囲に無いアカウントと管理アカウントには、実効の GuardDuty の
-// policy が無いことだけを求める。アカウントは、組織が共有するアカウントの ID の対応表で ID から env へ解く。Organizations と
+// あることを確かめてから、Root で GUARDDUTY_POLICY が有効で、policy の付け先（宣言の OU と、直に付く管理アカウント。
+// organization-baseline/ADR-0101 決定14）と、OU の付けが覆うメンバー（実際の範囲）が宣言と一致し、範囲のメンバーと管理アカウントの
+// 実効の policy が宣言と一致すること。範囲に無いメンバーには、実効の GuardDuty の policy が無いことだけを求める。アカウントは、組織が共有するアカウントの ID の対応表で ID から env へ解く。Organizations と
 // その対応表だけを読み、判定できない応答では止まる。メンバーの側の detector は guardduty-member-check が見る。
 func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 	d, err := readGuardDutyDecl(o)
@@ -411,7 +413,7 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 
 	name := o.project + "-" + guardDutyPolicyKey
 
-	targetIDs, targetsOK, err := checkPolicyTargets(c, r, org, guardDutyPolicyType, name, d.targets)
+	targetIDs, targetsOK, err := checkPolicyTargets(c, r, org, guardDutyPolicyType, name, d.targets, map[string]string{members.management: guardDutyManagement})
 	if err != nil {
 		return err
 	}
@@ -444,8 +446,8 @@ func checkGuardDuty(o options, c *client, w io.Writer, org organization) error {
 	return r.result()
 }
 
-// checkGuardDutyEffective は、アカウントごとの実効の GuardDuty の policy を判定する。範囲（want）のアカウントは宣言との一致を、
-// 範囲の外と管理アカウントは実効の policy が無いことを見る。範囲が宣言と違えば（scopeOK でなければ）、範囲のアカウントの行は
+// checkGuardDutyEffective は、アカウントごとの実効の GuardDuty の policy を判定する。範囲（want）のメンバーと管理アカウントは
+// 宣言との一致を、範囲の外のメンバーは実効の policy が無いことを見る。範囲が宣言と違えば（scopeOK でなければ）、範囲のアカウントの行は
 // 見るべきアカウントを欠いたまま ✅ になりうるので判定しない。
 func checkGuardDutyEffective(c *client, r *report, d guardDutyDecl, members orgMembers, want, regions []string, scopeOK bool) error {
 	for _, a := range members.accounts {
@@ -481,12 +483,23 @@ func checkGuardDutyEffective(c *client, r *report, d guardDutyDecl, members orgM
 		r.check(same, name+" の実効の GuardDuty の policy が宣言と一致する"+map[bool]string{true: "", false: "（" + diff + "）"}[same])
 	}
 
-	_, found, err := readGuardDutyEffective(c, members.management, "管理アカウント")
+	e, found, err := readGuardDutyEffective(c, members.management, guardDutyManagement)
 	if err != nil {
 		return err
 	}
 
-	r.check(!found, "管理アカウントに実効の GuardDuty の policy が無い")
+	if !found {
+		r.ng(guardDutyManagement + "の実効の GuardDuty の policy が宣言と一致する（今: 無い）")
+
+		return nil
+	}
+
+	same, diff, err := e.matches(d, regions)
+	if err != nil {
+		return xerrors.Wrap(err, guardDutyManagement)
+	}
+
+	r.check(same, guardDutyManagement+"の実効の GuardDuty の policy が宣言と一致する"+map[bool]string{true: "", false: "（" + diff + "）"}[same])
 
 	return nil
 }

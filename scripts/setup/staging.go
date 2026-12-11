@@ -31,8 +31,9 @@ const (
 	stagingDetectorID   = "00000000000000000000000000000000"
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
 	// stagingFindingsFilterID は、試しの要求が名指す Macie の findings filter の ID。要求の直前に、同じ ID の filter が
-	// 無いことを読む。
-	stagingFindingsFilterID = "00000000000000000000000000000000"
+	// 無いことを読む。公式の原文は ID の形を述べない。Macie が有効な sandbox で、UUID の形は ResourceNotFoundException、
+	// hyphen の無い 32 桁の hex は ValidationException（Invalid filter id provided.）を返した（2026-12-12、ap-northeast-1）。
+	stagingFindingsFilterID = "00000000-0000-0000-0000-000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
 	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
@@ -676,12 +677,14 @@ func findingAggregatorPre(c *client, n stagingNames) (string, error) {
 }
 
 // securityHubNotSubscribed は、describe-hub の失敗の行が、account が Security Hub に入っていないことを示す aws CLI の文と
-// ちょうど一致するか。末尾の句点の有無だけを許す。
+// ちょうど一致するか。aws CLI が付ける前置き（aws: [ERROR]: ）の有無と、末尾の句点の有無だけを許す。
 func securityHubNotSubscribed(line, account string) bool {
 	want := "An error occurred (" + securityHubNotEnabled + ") when calling the DescribeHub operation: Account " + account +
 		" is not subscribed to AWS Security Hub CSPM"
 
-	return strings.TrimSuffix(strings.TrimSpace(line), ".") == want
+	line = strings.TrimSuffix(strings.TrimSpace(line), ".")
+
+	return line == want || line == "aws: [ERROR]: "+want
 }
 
 // findingsFilterPre は、DenyMacieChange の要求の前提: sandbox に Macie の findings filter stagingFindingsFilterID が無いこと。
