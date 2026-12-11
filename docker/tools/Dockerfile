@@ -112,6 +112,10 @@ WORKDIR /app
 # ホストの GOPATH を汚さず、かつ非 root で書ける場所に置く。
 ENV GOCACHE=/tmp/go-build \
     GOMODCACHE=/tmp/go-mod
+# compose が名前付きの volume を重ねる。空の volume は、イメージの同じパスの権限を写して作られる。置き場が
+# イメージに無いと root の 755 になり、compose が渡す利用者（RUNNER_UID）が書けない。利用者の UID は環境ごとに
+# 違うので、/tmp と同じく誰でも書けて他人のものを消せない 1777 にする。
+RUN mkdir -p /tmp/go-build /tmp/go-mod && chmod 1777 /tmp/go-build /tmp/go-mod
 
 # root で動かさない。bind mount した生成物が root 所有になると、道具が直した行を直した本人が
 # 消せない状態がリポジトリに残る。compose も user を渡すが、イメージ単体でも既定を非 root にする。

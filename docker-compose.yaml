@@ -22,6 +22,11 @@ services:
       # git worktree の .git は、ホストの絶対パスにある共通の git ディレクトリを指す。同じパスに
       # 読み取り専用で置かないと、コンテナの中の git が履歴にも追跡ファイルにも届かない。
       - ${RUNNER_GIT_COMMON_DIR:-./.git}:${RUNNER_GIT_COMMON_DIR:-/tmp/git-common}:ro
+      # Go の module と build の cache を、使い捨てのコンテナの間で持ち越す。無いと `docker compose run --rm` の
+      # たびに module を取り直してビルドし直す。cache は go.sum と内容のハッシュで照合されるので、中身が古くても
+      # 誤った結果にはならない。空にするときは volume を消す（docker compose down -v）。
+      - go_mod_cache:/tmp/go-mod
+      - go_build_cache:/tmp/go-build
     working_dir: /app
     environment:
       # 非 root で走るため、道具が書ける HOME を与える。
@@ -54,6 +59,10 @@ services:
 
   semgrep_runner:
     image: semgrep/semgrep:1.183.0@sha256:2e45517a85e13a9cca14a2a00df6bb48affd66b8ebfae1b0991cd57578362fb0
+
+volumes:
+  go_mod_cache:
+  go_build_cache:
 
 secrets:
   # mise のツール解決を認証付きにするビルド時トークン。未認証の GitHub API は
