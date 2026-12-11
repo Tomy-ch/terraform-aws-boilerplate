@@ -187,8 +187,10 @@ valid := [
 
 replace(rcs, rc) := array.concat([x | some x in rcs; x.address != rc.address], [rc])
 
+reader_decl := {"fixed": {"p": "222222222222"}, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]}, "optional_roots": ["p", "log-archive-workload"]}
+
 msgs(rcs) := found if {
-	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl}
+	found := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
 }
 
 ids(rcs) := {substring(m, 0, 16) | some m in msgs(rcs)}
@@ -442,7 +444,7 @@ test_violation_source_partly_wildcard if {
 
 test_violation_allow_with_not_principal if {
 	s := json.patch(trail_write, [{"op": "add", "path": "/NotPrincipal", "value": {"AWS": "arn:aws:iam::123456789012:root"}}])
-	said(replace(valid, vault_policy([s])), "サービス principal だけを名指していません")
+	said(replace(valid, vault_policy([s])), "サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません")
 }
 
 test_violation_each_deny_altered if {
@@ -1356,4 +1358,268 @@ test_violation_guardduty_allow_condition_shape if {
 test_violation_guardduty_expiration_size_in_and_and_outer if {
 	rule := {"id": "both", "status": "Enabled", "filter": [{"and": [{"object_size_greater_than": 0, "prefix": "AWSLogs/"}], "object_size_greater_than": 1, "prefix": "", "tag": []}], "expiration": [{"days": 1, "expired_object_delete_marker": false}]}
 	said07(replace(valid_full, change(decl.guardduty_lifecycle_configuration, {"rule": [rule]})), sprintf("%s の規則 both の失効が", [decl.guardduty_lifecycle_configuration]))
+}
+
+# 証跡を読む security の調査用の role（audit-evidence/ADR-0102 決定2・ADR-0201 決定6）。保管庫は 123456789012 の namespace なので、
+# 読み手は別のアカウントの 222222222222 に置く。
+reader := "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"
+
+reader_list := {"Sid": "AuditReaderListBucket", "Effect": "Allow", "Principal": {"AWS": reader}, "Action": ["s3:ListBucket", "s3:ListBucketVersions"], "Resource": bucket_arn}
+
+reader_get := {"Sid": "AuditReaderGetObjects", "Effect": "Allow", "Principal": {"AWS": reader}, "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": sprintf("%s/AWSLogs/*", [bucket_arn])}
+
+key_reader(arn) := {
+	"Sid": "CrossAccountRolesViaS3Read0",
+	"Effect": "Allow",
+	"Principal": {"AWS": [arn]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}, "StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn])]}},
+}
+
+with_reader(allows, key_arns) := replace(
+	replace(valid, vault_policy(array.concat([trail_write], allows))),
+	key_policy(array.concat([key_admin, key_trail, key_config, describe_key(["222222222222"])], [key_reader(a) | some a in key_arns])),
+)
+
+test_pass_reader if {
+	count(msgs(with_reader([reader_list, reader_get], [reader]))) == 0
+}
+
+test_violation_reader_statements_not_paired if {
+	said(with_reader([reader_list], [reader]), "一覧と読み取りの2文が揃っていません")
+	said(with_reader([reader_get], [reader]), "一覧と読み取りの2文が揃っていません")
+}
+
+test_violation_reader_statements_name_different_roles if {
+	other := "arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"
+	said(with_reader([reader_list, object.union(reader_get, {"Principal": {"AWS": other}})], [reader]), "別々の role")
+}
+
+test_violation_reader_differs_from_key_policy if {
+	said(with_reader([reader_list, reader_get], []), "が復号を許す別のアカウントの role")
+	said(with_reader([], [reader]), "が復号を許す別のアカウントの role")
+	said(with_reader([reader_list, reader_get], ["arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"]), "が復号を許す別のアカウントの role")
+}
+
+test_violation_reader_statement_outside_its_shape if {
+	every s in [
+		object.union(reader_get, {"Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]}),
+		object.union(reader_get, {"Action": ["s3:GetObject"]}),
+		object.union(reader_get, {"Action": "s3:*"}),
+		object.union(reader_get, {"Resource": sprintf("%s/*", [bucket_arn])}),
+		object.union(reader_get, {"Resource": [sprintf("%s/AWSLogs/*", [bucket_arn]), bucket_arn]}),
+		object.union(reader_list, {"Resource": sprintf("%s/*", [bucket_arn])}),
+		object.union(reader_get, {"Condition": {"StringEquals": {"aws:PrincipalAccount": "222222222222"}}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::222222222222:role/other"}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::123456789012:role/tabp-security-sec-audit-reader"}}),
+		object.union(reader_get, {"Principal": {"AWS": "arn:aws:iam::222222222222:root"}}),
+		object.union(reader_get, {"Principal": {"AWS": [reader, reader]}}),
+		object.union(reader_get, {"Principal": "*"}),
+		object.union(reader_get, {"Sid": "Other"}),
+	] {
+		said(with_reader([reader_list, s], [reader]), "サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません")
+	}
+}
+
+# Codex の推奨（#925 PR-2）: 期待の読み手を、Bucket の名前の project と region と、DescribeKey を許す組織のアカウントから組む。
+test_violation_reader_account_outside_organization if {
+	outsider := "arn:aws:iam::111111111111:role/tabp-security-sec-audit-reader"
+	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": outsider}}), object.union(reader_get, {"Principal": {"AWS": outsider}})], [outsider])
+	said(rcs, "期待の読み手の role ではありません")
+	said(rcs, "の別のアカウントの role の文")
+}
+
+test_violation_reader_other_project if {
+	other := "arn:aws:iam::222222222222:role/t4bp-security-sec-audit-reader"
+	rcs := with_reader([object.union(reader_list, {"Principal": {"AWS": other}}), object.union(reader_get, {"Principal": {"AWS": other}})], [other])
+	said(rcs, "期待の読み手の role ではありません")
+	said(rcs, "の別のアカウントの role の文")
+}
+
+key_reader_with(fields) := object.union(key_reader(reader), fields)
+
+with_key_reader_statements(ks) := replace(
+	replace(valid, vault_policy([trail_write, reader_list, reader_get])),
+	key_policy(array.concat([key_admin, key_trail, key_config, describe_key(["222222222222"])], ks)),
+)
+
+test_violation_key_reader_outside_its_shape if {
+	every k in [
+		key_reader_with({"Condition": {"StringEquals": {"kms:ViaService": "s3.us-east-1.amazonaws.com"}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/*", [bucket_arn])]}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-other-123456789012-ap-northeast-1-an/AWSLogs/*"]}}}),
+		key_reader_with({"Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn]), sprintf("%s/x/*", [bucket_arn])]}}}),
+		key_reader_with({"Action": ["kms:Decrypt", "kms:Encrypt"]}),
+		key_reader_with({"Resource": "arn:aws:kms:ap-northeast-1:123456789012:key/k"}),
+		key_reader_with({"Condition": {"StringEquals": {"kms:CallerAccount": "222222222222"}}}),
+		object.remove(key_reader(reader), ["Condition"]),
+	] {
+		said(with_key_reader_statements([k]), "の別のアカウントの role の文")
+	}
+}
+
+test_violation_key_reader_duplicated if {
+	said(with_key_reader_statements([key_reader(reader), object.union(key_reader(reader), {"Sid": "CrossAccountRolesViaS3Read1"})]), "の別のアカウントの role の文が 2 件です")
+}
+
+# 区別のための対: Sid だけを変えた文も、形で拾われて照合を通る。
+test_pass_key_reader_with_other_sid if {
+	count(msgs(with_key_reader_statements([object.union(key_reader(reader), {"Sid": "Other"})]))) == 0
+}
+
+# Sid を変えても、形の崩れた文は照合から外れない。
+test_violation_key_reader_with_other_sid_outside_shape if {
+	said(with_key_reader_statements([object.union(key_reader(reader), {"Sid": "Other", "Action": ["kms:Decrypt", "kms:Encrypt"]})]), "の別のアカウントの role の文")
+}
+
+# env の root は、同じ root の plan が読んだ共有のアカウントの一覧から期待の読み手のアカウントを取る（Codex の推奨。#925）。
+shared_plan(rcs, ids) := [{"path": "env/log-archive-workload.json", "contents": {
+	"plan_format_version": "1.2",
+	"resource_changes": rcs,
+	"prior_state": {"values": {"root_module": {"resources": [{"address": "data.aws_ssm_parameter.account_ids", "mode": "data", "values": {"insecure_value": ids}}]}}},
+}}]
+
+shared_msgs(input_value) := found if {
+	found := p.deny with input as input_value with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+}
+
+test_pass_reader_from_shared_account_ids if {
+	count(shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "222222222222", "log-archive": "123456789012"})))) == 0
+}
+
+test_violation_reader_without_expectation if {
+	every ids in [
+		json.marshal({"log-archive": "123456789012"}),
+		json.marshal({"security": "123456789012"}),
+		json.marshal({"security": "2222"}),
+		"{",
+	] {
+		some m in shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), ids))
+		contains(m, "期待の読み手のアカウント")
+	}
+	# data source が無い root
+	some m in p.deny with input as [{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}}] with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 区別のための対: 共有の一覧の security と違うアカウントの role は、3文を揃えても落ちる。
+test_violation_reader_differs_from_shared_account_ids if {
+	some m in shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "111111111111"})))
+	contains(m, "期待の読み手の role ではありません")
+}
+
+# 読み手が無い plan は、期待を読めなくても落ちない。
+test_pass_no_reader_without_expectation if {
+	count(p.deny) == 0 with input as [{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": valid}}] with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+}
+
+test_violation_malformed_reader_declaration if {
+	every d in [
+		{},
+		{"fixed": {"p": "2222"}, "shared": reader_decl.shared, "optional_roots": ["p"]},
+		{"fixed": reader_decl.fixed, "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security"}, "optional_roots": ["p"]},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "optional_roots": ["p"], "x": 1},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared},
+		{"fixed": reader_decl.fixed, "shared": reader_decl.shared, "optional_roots": "p"},
+		"x",
+	] {
+		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+		contains(m, "宣言 audit_evidence_reader が")
+	}
+}
+
+# 宣言の shared.roots の外の root は、共有の一覧を読まない（ADR-0402 決定11 の例外を宣言した root に限る）。
+test_violation_shared_outside_declared_roots if {
+	d := object.union(reader_decl, {"shared": object.union(reader_decl.shared, {"roots": ["other-workload"]})})
+	some m in p.deny with input as shared_plan(with_reader([reader_list, reader_get], [reader]), json.marshal({"security": "222222222222"})) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+	contains(m, "期待の読み手のアカウント")
+}
+
+shared_plan_records(rcs, records) := [{"path": "env/log-archive-workload.json", "contents": {
+	"plan_format_version": "1.2",
+	"resource_changes": rcs,
+	"prior_state": {"values": {"root_module": {"resources": records}}},
+}}]
+
+shared_record(mode, ids) := {"address": "data.aws_ssm_parameter.account_ids", "mode": mode, "values": {"insecure_value": ids}}
+
+test_violation_shared_record_not_single_data if {
+	ids := json.marshal({"security": "222222222222"})
+	every records in [
+		[shared_record("data", ids), shared_record("data", ids)],
+		[shared_record("managed", ids)],
+		[],
+	] {
+		some m in shared_msgs(shared_plan_records(with_reader([reader_list, reader_get], [reader]), records))
+		contains(m, "期待の読み手のアカウント")
+	}
+}
+
+# 別の plan のファイルの値へは寄らない。
+test_violation_shared_from_other_plan_file if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}},
+		{"path": "env/other-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	some m in shared_msgs(files)
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 保管庫を持つ root は optional_roots に無ければ読み手を必ず置く。区別のための対: 同じ読み手なしの plan が、optional_roots に
+# その root が在れば通り、その root を含まない空でない一覧では落ちる。
+test_violation_required_root_without_readers if {
+	every opt in [[], ["q"]] {
+		d := object.union(reader_decl, {"optional_roots": opt})
+		some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+		contains(m, "読み手を必ず置く root")
+	}
+	count(msgs(valid)) == 0
+}
+
+test_pass_required_root_with_readers if {
+	d := object.union(reader_decl, {"optional_roots": []})
+	count(p.deny) == 0 with input as fixture.plan(with_reader([reader_list, reader_get], [reader])) with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+}
+
+test_violation_reader_declaration_absent if {
+	some m in p.deny with input as fixture.plan(valid) with data.policy_plan as {"audit_evidence": decl}
+	contains(m, "宣言 audit_evidence_reader が無いか")
+}
+
+test_violation_bucket_reader_statement_duplicated if {
+	said(with_reader([reader_list, reader_get, reader_get], [reader]), "AuditReaderGetObjects が 2 件です")
+	said(with_reader([reader_list, reader_list, reader_get], [reader]), "AuditReaderListBucket が 2 件です")
+}
+
+# 同じ basename の別のパスのファイルの値へは寄らない（照らす policy と同じファイルだけを読む）。
+test_violation_shared_from_same_basename_other_path if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "a/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}},
+		{"path": "b/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	some m in shared_msgs(files)
+	contains(m, "期待の読み手のアカウント")
+}
+
+# 区別のための対: 同じファイルの値は読み、別のパスに同じ basename の data が在っても2件と数えない。
+test_pass_shared_ignores_same_basename_other_path if {
+	ids := json.marshal({"security": "222222222222"})
+	files := [
+		{"path": "a/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader]), "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+		{"path": "b/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [shared_record("data", ids)]}}}}},
+	]
+	count(shared_msgs(files)) == 0
+}
+
+# 共有の一覧を使う root でも、optional_roots に無ければ読み手を必ず置く（fixed の root だけに限らない）。
+test_required_shared_root_pair if {
+	ids := json.marshal({"security": "222222222222"})
+	files := shared_plan(valid, ids)
+	count(p.deny) == 0 with input as files with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
+	d := object.union(reader_decl, {"optional_roots": ["p"]})
+	some m in p.deny with input as files with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": d}
+	contains(m, "読み手を必ず置く root")
 }

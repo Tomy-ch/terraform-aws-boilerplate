@@ -1381,3 +1381,51 @@ run "sqs_statements_follow_partition_region_and_account" {
     error_message = "SQS の文の ARN と条件の値が、鍵の partition と region とアカウントに従っていません。"
   }
 }
+
+# 別のアカウントの role の S3 を経た読み取り（repository-wide/ADR-0301 決定12 の但し書き）。鍵のアカウントを差し替えて、別のアカウントの
+# role と、鍵のアカウントの namespace の Bucket を組む。
+run "cross_account_s3_readers" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    users = {
+      cross_account_s3_readers = [
+        { arn = "arn:aws:iam::222222222222:role/z-reader", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/b/", "arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/a/"] },
+        { arn = "arn:aws:iam::222222222222:role/a-reader", object_prefixes = ["arn:aws:s3:::tabp-y-111111111111-ap-northeast-1-an/AWSLogs/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if s.Sid != "AccountKeyAdministration"] == [
+      {
+        Sid       = "CrossAccountRolesViaS3Read0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::222222222222:role/a-reader"] }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-y-111111111111-ap-northeast-1-an/AWSLogs/*"] }
+        }
+      },
+      {
+        Sid       = "CrossAccountRolesViaS3Read1"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::222222222222:role/z-reader"] }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/a/*", "arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/b/*"] }
+        }
+      },
+    ]
+    error_message = "別のアカウントの role の文が、ARN の昇順に1 role 1文で、S3 を経た kms:Decrypt だけを、接頭辞の末尾に * を付けた pattern（昇順）に限る形になっていません。"
+  }
+}

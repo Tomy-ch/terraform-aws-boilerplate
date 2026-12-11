@@ -634,6 +634,38 @@ func Test_client_writeSecret(t *testing.T) {
 	})
 }
 
+func Test_client_writeSecretIn(t *testing.T) {
+	t.Parallel()
+
+	const create = "macie2 create-member"
+
+	t.Run("渡した region で、秘密を引数に載せずに一時ファイルで渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{create: ok("{}")})
+		require.NoError(t, testClient(f, create).writeSecretIn("us-east-1", map[string]any{"account": map[string]string{"email": "m@example.org"}}, "macie2", "create-member"))
+		assert.Equal(t, "us-east-1", f.calls[0][len(f.calls[0])-1])
+		assert.Equal(t, []string{`{"account":{"email":"m@example.org"}}`}, f.secrets)
+		assert.NotContains(t, strings.Join(f.joined(), " "), "m@example.org")
+	})
+
+	t.Run("region が空なら client の region を使う", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{create: ok("{}")})
+		require.NoError(t, testClient(f, create).writeSecretIn("", map[string]any{}, "macie2", "create-member"))
+		assert.Equal(t, testRegion, f.calls[0][len(f.calls[0])-1])
+	})
+
+	t.Run("一覧に無い書き込みは errNotAllowed", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		require.ErrorIs(t, testClient(f).writeSecretIn("us-east-1", map[string]any{}, "macie2", "create-member"), errNotAllowed)
+		assert.Empty(t, f.calls)
+	})
+}
+
 func Test_client_writeIn(t *testing.T) {
 	t.Parallel()
 

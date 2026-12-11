@@ -27,9 +27,12 @@ locals {
     management_assignments = [
       for p in ["read_only", "terraform_plan", "billing", "support", "organization_admin"] : { permission_set = p, user = "owner" }
     ]
-    member_assignments = [
-      for pair in setproduct(["security", "log-archive"], ["read_only", "terraform_plan", "billing", "support"]) :
-      { account = pair[0], permission_set = pair[1], group = "operators" }
-    ]
+    member_assignments = concat(
+      [
+        for pair in setproduct(["security", "log-archive"], ["read_only", "terraform_plan", "billing", "support"]) :
+        { account = pair[0], permission_set = pair[1], group = "operators" }
+      ],
+      [{ account = "security", permission_set = "audit_reader", group = "auditors" }],
+    )
   }
 }

@@ -1,5 +1,5 @@
 output "bucket_name" {
-  description = "Bucket の名前。Bucket Policy の後に決まり、配信を設定する消費者が Bucket Policy の前に書き始めない。"
+  description = "Bucket の名前。Object Lock の既定の保持の後に置く Bucket Policy の後に決まり、配信を設定する消費者が、そのどちらの前にも書き始めない。"
   value       = aws_s3_bucket_policy.this.bucket
 }
 
@@ -21,4 +21,9 @@ output "retention" {
 output "force_destroy" {
   description = "destroy のとき保持中の版を含む object を消すか。"
   value       = aws_s3_bucket.this.force_destroy
+}
+
+output "bucket_policy" {
+  description = "Bucket Policy の文書。usecase が渡した読み手の配線を Unit Test が見る。"
+  value       = aws_s3_bucket_policy.this.policy
 }

@@ -71,7 +71,7 @@ func run(args []string, out io.Writer) error {
 	fs.SetOutput(out)
 	root := fs.String("root", ".", "抑止のファイルを置くリポジトリ直下")
 	list := fs.String("tracked", "", "追跡ファイルの一覧（1行1パス。git ls-files の出力）")
-	commitList := fs.String("commits", "", "commit の一覧（1行1つ。git rev-list --all の出力）")
+	commitList := fs.String("commits", "", "fingerprint の commit を照らす commit の一覧（1行1つ。git rev-list の出力）")
 	if err := fs.Parse(args); err != nil {
 		return xerrors.Wrap(err, "引数の解釈")
 	}

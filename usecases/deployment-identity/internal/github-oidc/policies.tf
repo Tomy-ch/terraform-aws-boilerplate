@@ -221,7 +221,10 @@ locals {
   # 受けたときだけ作る。文を持たない policy は IAM が拒む。
   governance_read_2_policy_name = "${var.name_prefix}-ci-governance-read-2"
   governance_read_2_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_2_policy_name}"] : a if local.management]
-  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns)
+  # 委任管理者の指定の読み取りは、plan と apply-identity の role が共有する3つ目の読み取りの policy に置く（決定7・21）。
+  governance_read_3_policy_name = "${var.name_prefix}-ci-governance-read-3"
+  governance_read_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_3_policy_name}"] : a if local.management]
+  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns, local.governance_read_3_policy_arns)
   # IAM Identity Center の permission set と割当の作成と設定と読み取り（決定7・21）。
   governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
   governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
@@ -231,9 +234,9 @@ locals {
   governance_4_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_4_policy_name}"] : a if local.management]
 
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.governance_read_3_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
     apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns, local.image_registry_policy_arns, local.image_registry_read_policy_arns)
-    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
+    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.governance_read_policy_arns, local.governance_read_3_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
     integration    = local.replica_policy_arns.integration
     cleanup        = local.replica_policy_arns.cleanup
   }
@@ -563,6 +566,7 @@ locals {
     ],
     local.security_tooling_finding_export_manage_statements,
     local.security_tooling_finding_export_destination_statements,
+    local.security_tooling_macie_manage_statements,
     [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
@@ -587,6 +591,8 @@ locals {
     { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
     { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = local.finding_destination_arn },
   ] : s if local.baseline_supported]
+  # audit-evidence の保管庫の名前（audit-evidence の README の公開契約）。
+  audit_archive_bucket_arn = one([for id in compact([var.log_archive_account_id]) : "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-${id}-${data.aws_region.current.region}-an"])
   security_tooling_finding_export_destination_statements = flatten([for id in compact([var.log_archive_account_id]) : [for s in [
     { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an" },
     { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an/AWSLogs/${data.aws_caller_identity.current.account_id}/GuardDuty/*" },
@@ -611,6 +617,22 @@ locals {
       Resource  = "*"
       Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
   }] : s if local.security && length(statements) > 0] }
+  # Macie の委任管理者の組織の設定と自分の session（決定13、repository-wide/ADR-0209 決定4）。書き込みは組織の設定の更新だけで、
+  # 既存のアカウントのメンバーへの登録は所有者の書き込みの入口が行うので、メンバーの権限は与えない。どの Action も resource 型を
+  # 持たない（Service Authorization Reference）ので、Action ごとの文にし、DenyMacieOutsideUsedRegions で使うリージョンに限る。
+  security_tooling_macie_manage_statements = [for a in ["macie2:UpdateOrganizationConfiguration"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  security_tooling_macie_read_statements   = [for a in ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  # Macie の Action は、使うリージョンの外を拒む。plan と apply の role の inline policy に置き、boundary へ写さない。
+  macie_region_deny = { for role, statements in {
+    plan  = local.security_tooling_macie_read_statements
+    apply = concat(local.security_tooling_macie_read_statements, local.security_tooling_macie_manage_statements)
+    } : role => [for s in [{
+      Sid       = "DenyMacieOutsideUsedRegions"
+      Effect    = "Deny"
+      Action    = sort(flatten([for st in statements : st.Action]))
+      Resource  = "*"
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
+  }] : s if local.security && length(statements) > 0] }
   security_tooling_read_statements = concat(
     [
       { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
@@ -619,6 +641,7 @@ locals {
       { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
     ],
     local.security_tooling_finding_export_read_statements,
+    local.security_tooling_macie_read_statements,
     [
       # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
       # provider の region の endpoint への要求に限る。
@@ -786,6 +809,18 @@ locals {
       # Config が引き受ける role の、組織の読み取りの上限（決定15）。AWS の managed policy AWSConfigRoleForOrganizations の
       # 4つで、どれも resource-level 権限を持たないので、Action ごとの文にする。
       [for a in ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
+      # 調査用の role の、log-archive の保管庫の読み取りと、S3 を経た証跡の鍵の復号の上限（security-tooling/ADR-0501 決定1、決定15・16）。
+      flatten([for id in compact([var.log_archive_account_id]) : [
+        { Sid = "ReadArchiveBucket", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.audit_archive_bucket_arn },
+        { Sid = "ReadArchiveObjects", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.audit_archive_bucket_arn}/AWSLogs/*" },
+        {
+          Sid       = "DecryptArchiveViaS3"
+          Effect    = "Allow"
+          Action    = "kms:Decrypt"
+          Resource  = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${id}:key/*"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.${data.aws_region.current.region}.amazonaws.com" } }
+        },
+      ]]),
     )
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
     # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
@@ -1156,6 +1191,9 @@ locals {
   # 委任管理者の指定（organization-baseline の internal/delegated-admin。deployment-identity/ADR-0201 決定7）。
   # 指定するサービスの主体。Config と Access Analyzer は Organizations の API で、ほかはサービスの API で指定する。
   delegated_admin_service_principals = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"]
+  # Macie は指定だけを Organizations に登録させ、解除の登録は許さない（Macie の文書が指定に挙げるのは EnableAWSServiceAccess と
+  # RegisterDelegatedAdministrator だけ）。使うリージョンの集合を持たない partition では Macie を指定しないので許さない。
+  macie_service_principals = [for p in ["macie.amazonaws.com"] : p if local.baseline_supported]
   cloudtrail_slr_arns = {
     "cloudtrail.amazonaws.com"         = "${local.iam_arn_prefix}:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail"
     "context.cloudtrail.amazonaws.com" = "${local.iam_arn_prefix}:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"
@@ -1163,10 +1201,11 @@ locals {
   inspector_slr_arn           = "${local.iam_arn_prefix}:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"
   inspector_agentless_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless"
   inspector_ami_slr_arn       = "${local.iam_arn_prefix}:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
-  # GuardDuty・Inspector・Security Hub の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
+  # GuardDuty・Inspector・Security Hub・Macie の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
   # 管理アカウントの hub を resource に取る（Service Authorization Reference）。
   delegated_admin_regional_read_actions   = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts"]
-  delegated_admin_regional_manage_actions = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount"]
+  delegated_admin_regional_manage_actions = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount", "macie2:DisableOrganizationAdminAccount", "macie2:EnableOrganizationAdminAccount"]
+  macie_read_actions                      = ["macie2:ListOrganizationAdminAccounts"]
   securityhub_hub_arn                     = "arn:${data.aws_partition.current.partition}:securityhub:${local.baseline_arn_suffix}:hub/default"
   securityhub_read_actions                = ["securityhub:ListOrganizationAdminAccounts"]
   securityhub_manage_actions              = ["securityhub:DisableOrganizationAdminAccount", "securityhub:EnableOrganizationAdminAccount"]
@@ -1178,6 +1217,12 @@ locals {
     [for a in local.delegated_admin_regional_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_read_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
   ) : s if local.management]
+  # 使うリージョンの外の拒否を policy の中にも置き、付けた時点から、inline policy と -governance-2 の Deny を待たずに効かせる。
+  delegated_admin_read_3_statements = concat(
+    local.delegated_admin_read_statements,
+    [for a in local.macie_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported && local.management],
+    local.delegated_admin_region_deny.plan,
+  )
   delegated_admin_manage_statements = concat(
     [
       {
@@ -1187,13 +1232,22 @@ locals {
         Resource  = local.org_account_arns
         Condition = { StringEquals = { "organizations:ServicePrincipal" = local.delegated_admin_service_principals } }
       },
-      # GuardDuty・Inspector・Security Hub の指定は、呼び手の権限で信頼アクセスを有効にする（各サービスの文書）。指定先のアカウントの読み取りは ReadMemberAccounts。
+    ],
+    [for p in local.macie_service_principals : {
+      Sid       = "RegisterMacieDelegatedAdministrator"
+      Effect    = "Allow"
+      Action    = "organizations:RegisterDelegatedAdministrator"
+      Resource  = local.org_account_arns
+      Condition = { StringEquals = { "organizations:ServicePrincipal" = p } }
+    }],
+    [
+      # GuardDuty・Inspector・Security Hub・Macie の指定は、呼び手の権限で信頼アクセスを有効にする（各サービスの文書）。指定先のアカウントの読み取りは ReadMemberAccounts。
       {
         Sid       = "EnableSecurityServiceAccess"
         Effect    = "Allow"
         Action    = "organizations:EnableAWSServiceAccess"
         Resource  = "*"
-        Condition = { StringEquals = { "organizations:ServicePrincipal" = ["guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"] } }
+        Condition = { StringEquals = { "organizations:ServicePrincipal" = concat(["guardduty.amazonaws.com", "inspector2.amazonaws.com"], local.macie_service_principals, ["securityhub.amazonaws.com"]) } }
       },
       { Sid = "CloudtrailRegisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:RegisterOrganizationDelegatedAdmin", Resource = "*" },
       { Sid = "CloudtrailDeregisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:DeregisterOrganizationDelegatedAdmin", Resource = "*" },
@@ -1238,8 +1292,8 @@ locals {
   )
   # リージョンごとの Action は使うリージョンの外を拒む（ADR-0209 決定4・8）。
   delegated_admin_region_deny = { for role, actions in {
-    plan  = concat(local.delegated_admin_regional_read_actions, local.securityhub_read_actions)
-    apply = concat(local.delegated_admin_regional_read_actions, local.delegated_admin_regional_manage_actions, local.securityhub_read_actions, local.securityhub_manage_actions)
+    plan  = concat(local.delegated_admin_regional_read_actions, local.macie_read_actions, local.securityhub_read_actions)
+    apply = concat(local.delegated_admin_regional_read_actions, local.macie_read_actions, local.delegated_admin_regional_manage_actions, local.securityhub_read_actions, local.securityhub_manage_actions)
     } : role => [for s in [{
       Sid       = "DenyDelegatedAdminOutsideRegions"
       Effect    = "Deny"
@@ -2171,6 +2225,7 @@ locals {
       local.baseline_region_deny.plan,
       local.delegated_admin_region_deny.plan,
       local.finding_export_region_deny.plan,
+      local.macie_region_deny.plan,
     )
 
     apply = concat([
@@ -2191,7 +2246,7 @@ locals {
         Resource  = local.anomaly_detection_arns
         Condition = { Null = { "aws:ResourceTag/${local.bootstrap_tag_key}" = "false" } }
       },
-    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply)
+    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply, local.macie_region_deny.apply)
 
     apply_identity = concat(
       local.bucket_read_statements,

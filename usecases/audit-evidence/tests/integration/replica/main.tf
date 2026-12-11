@@ -49,7 +49,7 @@ resource "aws_cloudtrail" "writer" {
   include_global_service_events = true
   enable_log_file_validation    = true
 
-  # 保管庫の Object Lock の既定の保持は、既に在る版に遡らない。既定の保持が入る前に配信が始まらないよう、usecase の全体を待つ。
+  # 既定の保持が既に在る版に遡るかを、Amazon S3 User Guide は述べていない。配信の始まりを usecase の全体の後に置く。
   depends_on = [module.audit_evidence]
 }
 
