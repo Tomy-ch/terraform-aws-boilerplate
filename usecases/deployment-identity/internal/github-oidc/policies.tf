@@ -590,6 +590,8 @@ locals {
     { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
     { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = local.finding_destination_arn },
   ] : s if local.baseline_supported]
+  # audit-evidence の保管庫の名前（audit-evidence の README の公開契約）。
+  audit_archive_bucket_arn = one([for id in compact([var.log_archive_account_id]) : "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-${id}-${data.aws_region.current.region}-an"])
   security_tooling_finding_export_destination_statements = flatten([for id in compact([var.log_archive_account_id]) : [for s in [
     { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an" },
     { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an/AWSLogs/${data.aws_caller_identity.current.account_id}/GuardDuty/*" },
@@ -789,6 +791,18 @@ locals {
       # Config が引き受ける role の、組織の読み取りの上限（決定15）。AWS の managed policy AWSConfigRoleForOrganizations の
       # 4つで、どれも resource-level 権限を持たないので、Action ごとの文にする。
       [for a in ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
+      # 調査用の role の、log-archive の保管庫の読み取りと、S3 を経た証跡の鍵の復号の上限（security-tooling/ADR-0501 決定1、決定15・16）。
+      flatten([for id in compact([var.log_archive_account_id]) : [
+        { Sid = "ReadArchiveBucket", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.audit_archive_bucket_arn },
+        { Sid = "ReadArchiveObjects", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.audit_archive_bucket_arn}/AWSLogs/*" },
+        {
+          Sid       = "DecryptArchiveViaS3"
+          Effect    = "Allow"
+          Action    = "kms:Decrypt"
+          Resource  = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${id}:key/*"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.${data.aws_region.current.region}.amazonaws.com" } }
+        },
+      ]]),
     )
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
     # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
