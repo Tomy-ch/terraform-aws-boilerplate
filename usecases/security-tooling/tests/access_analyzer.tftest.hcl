@@ -76,7 +76,7 @@ run "longest_project" {
   }
 
   assert {
-    condition     = alltrue([for a in values(module.access_analyzer.analyzers) : a.name == "abcdefghijklmnopqrstuvwxyz012345678-organization-external"])
+    condition     = module.access_analyzer.analyzers == { for r in ["ap-northeast-1", "us-east-1"] : r => { name = "abcdefghijklmnopqrstuvwxyz012345678-organization-external", type = "ORGANIZATION" } }
     error_message = "project が 35 文字のとき、analyzer の名前が <project>-organization-external になっていません。"
   }
 }

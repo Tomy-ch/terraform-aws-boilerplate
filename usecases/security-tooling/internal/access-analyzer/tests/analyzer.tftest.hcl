@@ -82,8 +82,8 @@ run "longest_name" {
   }
 
   assert {
-    condition     = alltrue([for a in aws_accessanalyzer_analyzer.this : length(a.analyzer_name) == 255])
-    error_message = "255 文字の名前が analyzer に渡っていません。"
+    condition     = { for r, a in aws_accessanalyzer_analyzer.this : r => a.analyzer_name } == { for r in ["ap-northeast-1", "us-east-1"] : r => "a${join("", [for i in range(254) : "b"])}" }
+    error_message = "255 文字の名前が、どのリージョンの analyzer にもそのまま渡っていません。"
   }
 }
 
@@ -92,6 +92,65 @@ run "too_long_name" {
 
   variables {
     name = "a${join("", [for i in range(255) : "b"])}"
+  }
+
+  expect_failures = [var.name]
+}
+
+# 規則（英字で始まり、英数字と _ . - が続く）の両端: 1文字の名前と、大文字・_・.・- を含む名前は通す。
+run "shortest_and_mixed_names" {
+  command = plan
+
+  variables {
+    regions = ["us-east-1"]
+    name    = "a"
+  }
+
+  assert {
+    condition     = { for r, a in aws_accessanalyzer_analyzer.this : r => a.analyzer_name } == { "us-east-1" = "a" }
+    error_message = "1 文字の名前が analyzer に渡っていません。"
+  }
+}
+
+run "mixed_name" {
+  command = plan
+
+  variables {
+    regions = ["us-east-1"]
+    name    = "A_b.c-1"
+  }
+
+  assert {
+    condition     = { for r, a in aws_accessanalyzer_analyzer.this : r => a.analyzer_name } == { "us-east-1" = "A_b.c-1" }
+    error_message = "大文字・_・.・- を含む名前が analyzer に渡っていません。"
+  }
+}
+
+run "invalid_middle_space" {
+  command = plan
+
+  variables {
+    name = "a b"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "invalid_middle_slash" {
+  command = plan
+
+  variables {
+    name = "a/b"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "invalid_middle_non_ascii" {
+  command = plan
+
+  variables {
+    name = "aé"
   }
 
   expect_failures = [var.name]
