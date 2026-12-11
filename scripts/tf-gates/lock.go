@@ -145,7 +145,7 @@ func runLockCheck(args []string, w io.Writer, lsFiles lsFilesFunc) error {
 	return runLockSync("lock-check", false, args, w, lsFiles)
 }
 
-// runLockSync は、走査の root の下の root（[isRoot]）の lock を正本と比べます。write なら違うものを正本で書き換え、
+// runLockSync は、走査の root の下の root（[tflock.IsRoot]）の lock を正本と比べます。write なら違うものを正本で書き換え、
 // そうでなければ違うものを名指して落とします。どちらも、走査の root の下で git が追跡する lock が root のものに
 // 限られ、どの root の lock も追跡されていることを先に確かめます。追跡されていない写しは、CI の checkout に届きません。
 func runLockSync(name string, write bool, args []string, w io.Writer, lsFiles lsFilesFunc) error {
@@ -170,7 +170,7 @@ func runLockSync(name string, write bool, args []string, w io.Writer, lsFiles ls
 	}
 	var roots []target
 	for _, t := range targets {
-		if isRoot(t.rel) {
+		if tflock.IsRoot(t.rel) {
 			roots = append(roots, t)
 		}
 	}
