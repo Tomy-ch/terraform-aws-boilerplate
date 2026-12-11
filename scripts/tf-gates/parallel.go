@@ -30,16 +30,17 @@ func resolveJobs(jobs, cpus int) (int, error) {
 
 func defaultJobs(jobs int) (int, error) { return resolveJobs(jobs, runtime.NumCPU()) }
 
-// forEachBounded は、i = 0..n-1 を昇順に配り、fn を同時に jobs 本まで走らせます。fn が true を返すと、まだ配って
+// forEachBounded は、i = 0..n-1 を昇順に配り、fn を同時に jobs 本まで走らせます。fn が stop を呼ぶと、まだ配って
 // いない i を配らずに、走っている fn の終わりを待ちます。配った i の数を返します。配った i は 0 から連続します。
 // jobs が 1 なら、fn が返ってから次の i を配るので、直列の起動と同じ順と打ち切りになります。
-func forEachBounded(n, jobs int, fn func(i int) (stop bool)) int {
+func forEachBounded(n, jobs int, fn func(i int, stop func())) int {
 	if jobs < 1 {
 		jobs = 1
 	}
 	sem := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	var stopped atomic.Bool
+	stop := func() { stopped.Store(true) }
 	i := 0
 	for ; i < n; i++ {
 		sem <- struct{}{}
@@ -51,10 +52,8 @@ func forEachBounded(n, jobs int, fn func(i int) (stop bool)) int {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if fn(i) {
-				stopped.Store(true)
-			}
-			<-sem
+			defer func() { <-sem }()
+			fn(i, stop)
 		}(i)
 	}
 	wg.Wait()

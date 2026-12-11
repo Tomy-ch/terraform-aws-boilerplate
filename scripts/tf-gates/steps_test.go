@@ -270,7 +270,7 @@ func Test_runEachN(t *testing.T) {
 		mark := t.TempDir()
 		started := func(n string) string { return "touch '" + filepath.Join(mark, n) + "'" }
 		targets, cmdOf := shTargets(t, map[string]string{
-			"a": started("a") + "; sleep 0.3; exit 1",
+			"a": started("a") + "; sleep 1; echo a の診断 >&2; exit 1",
 			"c": started("c"),
 			"d": started("d"),
 		}, "a", "b", "c", "d")
@@ -284,6 +284,32 @@ func Test_runEachN(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(mark, "c"), "打ち切った後の対象を起動しない")
 		assert.NoFileExists(t, filepath.Join(mark, "d"))
 		assert.NotContains(t, out.String(), "❌")
+		assert.Contains(t, out.String(), "a の診断\n", "起動済みの対象の出力は流す")
+	})
+
+	t.Run("並列で、別の対象が走っている間にシグナルで終われば、その対象の終わりと出力を待って errTool", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{
+			"a": "sleep 1; echo a の診断",
+			"b": "kill -KILL $$",
+			"c": "echo c",
+		}, "a", "b", "c")
+		var out bytes.Buffer
+		err := runEachN("tf-x", targets, &out, nil, 2, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Contains(t, err.Error(), "がシグナルで終わりました")
+		assert.Contains(t, err.Error(), "tf-x: "+targets[1].path+" で打ち切りました")
+		assert.Equal(t, "a の診断\n", out.String(), "a の出力は流し、打ち切った後の c は起動しない")
+	})
+
+	t.Run("出力を流せなければ、子が 0 で終わっても errTool", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a", "b": "echo b"}, "a", "b")
+		err := runEachN("tf-x", targets, failWriter{}, nil, 2, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" の出力を流せません")
 	})
 
 	t.Run("並列で detect に無い値なら、新しい対象を起動せずに errToolFailed", func(t *testing.T) {
@@ -291,7 +317,7 @@ func Test_runEachN(t *testing.T) {
 		mark := t.TempDir()
 		targets, cmdOf := shTargets(t, map[string]string{
 			"a": "exit 1",
-			"b": "sleep 0.2",
+			"b": "sleep 1",
 			"c": "touch '" + filepath.Join(mark, "c") + "'",
 		}, "a", "b", "c")
 		err := runEachN("tf-x", targets, &bytes.Buffer{}, detectLint, 2, cmdOf)
@@ -875,15 +901,25 @@ func Test_validateOne(t *testing.T) {
 
 	t.Run("i+1 番のファイルに stdout と stderr を置き、終了コードを返す", func(t *testing.T) {
 		t.Parallel()
-		d := tree(t, map[string]string{"validate.out": `{"valid":false}`, "rc-validate": "1"})
+		d := t.TempDir()
 		out := t.TempDir()
-		tool, calls := fakeTool(t)
+		var env []string
+		tool := func(ctx context.Context, _ string, e []string, step string, _ ...string) *exec.Cmd {
+			env = e
+			return exec.CommandContext(ctx, "/bin/sh", "-c", "echo stdout-"+step+"; echo stderr-"+step+" >&2; exit 1")
+		}
 		r := validateOne("/d", out, 4, target{rel: "m", path: d}, tool)
 		require.NoError(t, r.err)
 		assert.Equal(t, 1, r.code)
 		assert.Equal(t, filepath.Join(out, "5.json"), r.jsonPath)
 		assert.Equal(t, filepath.Join(out, "5.err"), r.errPath)
-		assert.Equal(t, []string{d + " validate /d/m  "}, calls())
+		js, err := os.ReadFile(r.jsonPath)
+		require.NoError(t, err)
+		assert.Equal(t, "stdout-validate\n", string(js))
+		es, err := os.ReadFile(r.errPath)
+		require.NoError(t, err)
+		assert.Equal(t, "stderr-validate\n", string(es))
+		assert.Contains(t, env, "TF_DATA_DIR=/d/m")
 	})
 
 	t.Run("出力のファイルを作れなければ、起動せずに失敗を返す", func(t *testing.T) {

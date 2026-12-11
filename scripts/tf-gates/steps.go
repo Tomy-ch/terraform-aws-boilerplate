@@ -84,9 +84,9 @@ func runEach(name string, targets []target, w io.Writer, detect []int, cmdOf fun
 
 // runEachN は、targets のそれぞれで step を同時に jobs 本まで起動し、出力を対象ごとに受けて targets の順に w へ流し、
 // 落ちたディレクトリを集めて失敗にします。detect が空なら 0 以外をすべて落ちたディレクトリとし、空でなければ detect
-// の値だけを落ちたディレクトリ、ほかの 0 以外を [errToolFailed] とします。[errTool] と [errToolFailed] のときは、
-// 新しい対象を起動せず、起動済みの終わりを待って返します。打ち切った対象より前に落ちたディレクトリは文面にだけ
-// 添え、打ち切った対象より後の出力は流しません。
+// の値だけを落ちたディレクトリ、ほかの 0 以外を [errToolFailed] とします。[errTool] と [errToolFailed] のときと、
+// 出力を w へ流せないときは、新しい対象を起動せず、起動済みの終わりを待って返します。起動済みの対象の出力は、
+// 打ち切った後も targets の順に流します。打ち切った対象より前に落ちたディレクトリは文面にだけ添えます。
 func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int, cmdOf func(target) *exec.Cmd) error {
 	type outcome struct {
 		done bool
@@ -100,6 +100,7 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 		next     int
 		failed   []string
 		abortErr error
+		writeErr error
 	)
 	abort := func(err error, t target) error {
 		if len(failed) > 0 {
@@ -108,15 +109,21 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 
 		return xerrors.Wrapf(err, "%s: %s で打ち切りました", name, t.path)
 	}
+	notDetected := func(code int) bool { return code != 0 && len(detect) > 0 && !slices.Contains(detect, code) }
 	// emit は、終わった対象を targets の順に流します。mu を持って呼びます。
-	emit := func() {
-		for abortErr == nil && next < len(results) && results[next].done {
+	emit := func(stop func()) {
+		for next < len(results) && results[next].done {
 			r, t := &results[next], targets[next]
-			_, _ = w.Write(r.out.Bytes())
+			if _, err := w.Write(r.out.Bytes()); err != nil && writeErr == nil {
+				writeErr = xerrors.Wrapf(errTool, "%s: %s の出力を流せません: %v", name, t.path, err)
+				stop()
+			}
+			r.out = bytes.Buffer{}
 			switch {
+			case abortErr != nil:
 			case r.err != nil:
 				abortErr = abort(r.err, t)
-			case r.code != 0 && len(detect) > 0 && !slices.Contains(detect, r.code):
+			case notDetected(r.code):
 				abortErr = abort(xerrors.Wrapf(errToolFailed, "exit status %d", r.code), t)
 			case r.code != 0:
 				fmt.Fprintf(w, "%s: %s: exit status %d\n", name, t.path, r.code)
@@ -125,22 +132,24 @@ func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int
 			next++
 		}
 	}
-	dispatched := forEachBounded(len(targets), jobs, func(i int) bool {
+	dispatched := forEachBounded(len(targets), jobs, func(i int, stop func()) {
 		r := &results[i]
 		cmd := cmdOf(targets[i])
 		cmd.Stdout, cmd.Stderr = &r.out, &r.out
 		code, err := toolrun.Exec(cmd)
+		if err != nil || notDetected(code) {
+			stop()
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		r.done, r.code, r.err = true, code, err
-
-		stop := err != nil || (code != 0 && len(detect) > 0 && !slices.Contains(detect, code))
-		emit()
-
-		return stop
+		emit(stop)
 	})
 	if abortErr != nil {
 		return abortErr
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	if dispatched != len(targets) || next != len(targets) {
 		return xerrors.Wrapf(errTool, "%s: %d 件のうち %d 件しか結果を受けていません", name, len(targets), next)
@@ -307,10 +316,11 @@ func validateTargets(data, out string, targets []target, jobs int, tool toolFunc
 		return xerrors.Wrapf(err, "%s の削除", manifestPath)
 	}
 	results := make([]validateResult, len(targets))
-	dispatched := forEachBounded(len(targets), jobs, func(i int) bool {
+	dispatched := forEachBounded(len(targets), jobs, func(i int, stop func()) {
 		results[i] = validateOne(data, out, i, targets[i], tool)
-
-		return results[i].err != nil
+		if results[i].err != nil {
+			stop()
+		}
 	})
 	var manifest strings.Builder
 	for i := range dispatched {

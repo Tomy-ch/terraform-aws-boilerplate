@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,88 +75,96 @@ func Test_defaultJobs(t *testing.T) {
 func Test_forEachBounded(t *testing.T) {
 	t.Parallel()
 
-	// track は、同時に走った fn の数の最大と、呼ばれた i を記録する。
-	track := func(hold time.Duration) (fn func(int) bool, peak func() int32, seen func() []int) {
-		var cur, peakN atomic.Int32
+	t.Run("すべての i を1回ずつ配り、同時に走るのは jobs 本まで", func(t *testing.T) {
+		t.Parallel()
+		// 3本が揃うまで誰も返さないので、jobs 本まで同時に走ることと、それを超えないことを、時間に頼らずに見る。
+		var cur, peak atomic.Int32
 		var mu sync.Mutex
 		var got []int
-		fn = func(i int) bool {
-			n := cur.Add(1)
-			for {
-				m := peakN.Load()
-				if n <= m || peakN.CompareAndSwap(m, n) {
+		gate := make(chan struct{})
+		var arrived atomic.Int32
+		n := forEachBounded(9, 3, func(i int, _ func()) {
+			c := cur.Add(1)
+			for p := peak.Load(); c > p; p = peak.Load() {
+				if peak.CompareAndSwap(p, c) {
 					break
 				}
 			}
-			time.Sleep(hold)
+			if arrived.Add(1) == 3 {
+				close(gate)
+			}
+			<-gate
 			mu.Lock()
 			got = append(got, i)
 			mu.Unlock()
 			cur.Add(-1)
-			return false
-		}
-		return fn, peakN.Load, func() []int { mu.Lock(); defer mu.Unlock(); return slices.Clone(got) }
-	}
-
-	t.Run("すべての i を1回ずつ配り、同時に走るのは jobs 本まで", func(t *testing.T) {
-		t.Parallel()
-		fn, peak, seen := track(20 * time.Millisecond)
-		assert.Equal(t, 9, forEachBounded(9, 3, fn))
-		got := seen()
+		})
+		assert.Equal(t, 9, n)
 		slices.Sort(got)
 		assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}, got)
-		assert.LessOrEqual(t, peak(), int32(3))
-		assert.Greater(t, peak(), int32(1), "対照: 並列に走っている")
+		assert.Equal(t, int32(3), peak.Load())
 	})
 
 	t.Run("jobs が 1 なら、1本ずつ昇順に走る", func(t *testing.T) {
 		t.Parallel()
-		fn, peak, seen := track(time.Millisecond)
-		assert.Equal(t, 4, forEachBounded(4, 1, fn))
-		assert.Equal(t, []int{0, 1, 2, 3}, seen())
-		assert.Equal(t, int32(1), peak())
+		var got []int
+		var cur, peak atomic.Int32
+		assert.Equal(t, 4, forEachBounded(4, 1, func(i int, _ func()) {
+			if c := cur.Add(1); c > peak.Load() {
+				peak.Store(c)
+			}
+			got = append(got, i)
+			cur.Add(-1)
+		}))
+		assert.Equal(t, []int{0, 1, 2, 3}, got)
+		assert.Equal(t, int32(1), peak.Load())
 	})
 
 	t.Run("jobs が 0 以下なら 1 として扱う", func(t *testing.T) {
 		t.Parallel()
-		fn, peak, _ := track(time.Millisecond)
-		assert.Equal(t, 3, forEachBounded(3, 0, fn))
-		assert.Equal(t, int32(1), peak())
+		var got []int
+		assert.Equal(t, 3, forEachBounded(3, 0, func(i int, _ func()) { got = append(got, i) }))
+		assert.Equal(t, []int{0, 1, 2}, got, "直列なので、同期なしで追記しても競合しない")
 	})
 
 	t.Run("n が 0 なら fn を呼ばずに 0 を返す", func(t *testing.T) {
 		t.Parallel()
 		called := false
-		assert.Equal(t, 0, forEachBounded(0, 4, func(int) bool { called = true; return false }))
+		assert.Equal(t, 0, forEachBounded(0, 4, func(int, func()) { called = true }))
 		assert.False(t, called)
 	})
 
-	t.Run("fn が止めを返すと、まだ配っていない i を配らず、走っている fn の終わりを待つ", func(t *testing.T) {
+	t.Run("stop を呼ぶと、まだ配っていない i を配らず、走っている fn の終わりを待つ", func(t *testing.T) {
 		t.Parallel()
+		// i=0 は、i=1 が stop を呼び終えるまで返さない。空いた枠は stop の後にしか生まれないので、i=2 は配られない。
+		stopped := make(chan struct{})
 		var finished atomic.Bool
-		var mu sync.Mutex
-		var got []int
-		n := forEachBounded(10, 2, func(i int) bool {
-			mu.Lock()
-			got = append(got, i)
-			mu.Unlock()
-			if i == 0 {
-				time.Sleep(50 * time.Millisecond)
+		var calls atomic.Int32
+		n := forEachBounded(10, 2, func(i int, stop func()) {
+			calls.Add(1)
+			switch i {
+			case 0:
+				<-stopped
 				finished.Store(true)
-				return false
+			case 1:
+				stop()
+				close(stopped)
 			}
-			return i == 1
 		})
 		assert.Equal(t, 2, n, "止めた i までの連続した i だけを配る")
+		assert.Equal(t, int32(2), calls.Load())
 		assert.True(t, finished.Load(), "走っていた fn の終わりを待ってから返る")
-		slices.Sort(got)
-		assert.Equal(t, []int{0, 1}, got)
 	})
 
-	t.Run("jobs が 1 で止めを返すと、次の i を配らない", func(t *testing.T) {
+	t.Run("jobs が 1 で stop を呼ぶと、次の i を配らない", func(t *testing.T) {
 		t.Parallel()
 		var calls atomic.Int32
-		n := forEachBounded(5, 1, func(i int) bool { calls.Add(1); return i == 2 })
+		n := forEachBounded(5, 1, func(i int, stop func()) {
+			calls.Add(1)
+			if i == 2 {
+				stop()
+			}
+		})
 		assert.Equal(t, 3, n)
 		assert.Equal(t, int32(3), calls.Load())
 	})
