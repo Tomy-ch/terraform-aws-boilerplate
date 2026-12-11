@@ -1,6 +1,7 @@
 # deployment-identity の CI の role で、ARN の region を `*` にした Allow が、同じ role の inline policy か、同じ role に付く
 # customer managed policy の aws:RequestedRegion の Deny で宣言のリージョンに限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
 # 費用の掛かる検知と記録の service の Action は使うリージョンに、ほかは既定で有効な集合に限る（ADR-0209 決定1・8）。
+# region を名指す Allow の ARN は、使うリージョンのものに限ること（ADR-0208 決定4、ADR-0209 決定4）。
 package plan.deployment_identity_region_deny
 
 import data.plan.lib
@@ -116,6 +117,28 @@ checked_action(role, _) if role != "apply_identity"
 
 checked_action("apply_identity", a) if used_action(a)
 
+# region の部分が空でなく、* も ? も含まない ARN の、その region。
+named_region(arn) := region if {
+	is_string(arn)
+	parts := split(arn, ":")
+	count(parts) > 3
+	parts[0] == "arn"
+	region := parts[3]
+	region != ""
+	not regex.match(`[*?]`, region)
+}
+
+named_region_allows contains {"role": role, "path": r.document.path, "address": r.document.address, "resource": res, "region": region} if {
+	some role, cfg in roles
+	some r in lib.readable
+	r.document.attr == "policy"
+	r.document.address in array.concat([cfg.inline], cfg.managed)
+	some s in lib.statements(r.body)
+	s.Effect == "Allow"
+	some res in lib.as_array(object.get(s, "Resource", []))
+	region := named_region(res)
+}
+
 # リージョンを限る Deny: Resource が "*" だけで、条件が StringNotEquals の aws:RequestedRegion だけのもの。plan と apply の role
 # は inline policy からだけ（deployment-identity/ADR-0201 決定13）、apply-identity は inline policy と、その role に付く customer
 # managed policy から拾う（repository-wide/ADR-0209 決定4、委任管理者の Deny は ADR-0201 決定7 の -governance-2 に在る）。
@@ -189,6 +212,15 @@ deny contains msg if {
 	some d in region_denies
 	mixed(d)
 	msg := sprintf("[PLAN-REGION-04] %s: %s の role の aws:RequestedRegion の Deny %v が、使うリージョンに限る service（%v）の Action とほかの Action を混ぜています。集合ごとに Deny を分けてください（repository-wide/ADR-0209 決定4）", [d.path, d.role, sort(d.actions), sort(used_services)])
+}
+
+# Action を拒む Deny を置かずに Resource で使うリージョンに限る Allow（IAM Access Analyzer の analyzer の作成）は、region を
+# 名指す ARN でだけ限られる。名指す region が使うリージョンの外なら、その外へ届く。
+deny contains msg if {
+	well_formed_used_regions
+	some x in named_region_allows
+	not x.region in declared_used_regions
+	msg := sprintf("[PLAN-REGION-08] %s: %s の role の %s の Allow の Resource %s が、使うリージョン %v の外のリージョン %s を名指しています（CI の role の Allow が名指すリージョンは使うリージョンに限る。repository-wide/ADR-0208 決定4、ADR-0209 決定4）", [x.path, x.role, x.address, x.resource, sort(declared_used_regions), x.region])
 }
 
 # service の部分に wildcard を持つ Action（"*" など）は、どちらの集合に属すかを決められない。

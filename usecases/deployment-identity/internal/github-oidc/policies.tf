@@ -539,6 +539,13 @@ locals {
   # Config の組織の aggregator（決定13・14・18）。ARN の末尾は AWS が振る ID で、名前で名指せない（Service Authorization Reference）。
   config_aggregator_arn      = "arn:${data.aws_partition.current.partition}:config:${local.regional_arn_suffix}:config-aggregator/*"
   config_aggregator_role_arn = "${local.iam_arn_prefix}:role/${local.usecase_iam_all["security-tooling"].prefix}config-org"
+  # IAM Access Analyzer の組織の外部アクセスの analyzer（決定13、security-tooling/ADR-0303）。名前は security-tooling の公開契約。
+  # 同じ Action を account-baseline の analyzer が repository-wide/ADR-0209 の集合のすべてで使うので、Action を拒む Deny を置かず、
+  # Resource を使うリージョンの ARN に限る（ADR-0209 決定4）。削除と tag の書き込みは与えない（決定18）。
+  organization_analyzer_arns = [for r in local.used_regions : "arn:${data.aws_partition.current.partition}:access-analyzer:${r}:${data.aws_caller_identity.current.account_id}:analyzer/${trimsuffix(var.name_prefix, "-${var.env}")}-organization-external"]
+  # Provider は tag を GetAnalyzer の応答から取り、ListTagsForResource を呼ばない。
+  security_tooling_analyzer_manage_statements = [for s in [{ Sid = "CreateOrganizationAnalyzers", Effect = "Allow", Action = "access-analyzer:CreateAnalyzer", Resource = local.organization_analyzer_arns }] : s if length(local.used_regions) > 0]
+  security_tooling_analyzer_read_statements   = [for s in [{ Sid = "ReadOrganizationAnalyzers", Effect = "Allow", Action = "access-analyzer:GetAnalyzer", Resource = local.organization_analyzer_arns }] : s if length(local.used_regions) > 0]
   # trail の削除・logging の停止・selector と tag の書き込みは与えない（決定18）。CloudTrail が引き受ける role は inline policy
   # だけを持つので、customer managed policy の書き込みを置かない。
   security_tooling_manage_statements = concat(
@@ -567,6 +574,7 @@ locals {
     local.security_tooling_finding_export_manage_statements,
     local.security_tooling_finding_export_destination_statements,
     local.security_tooling_macie_manage_statements,
+    local.security_tooling_analyzer_manage_statements,
     [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
@@ -642,6 +650,7 @@ locals {
     ],
     local.security_tooling_finding_export_read_statements,
     local.security_tooling_macie_read_statements,
+    local.security_tooling_analyzer_read_statements,
     [
       # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
       # provider の region の endpoint への要求に限る。
