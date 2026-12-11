@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,6 +65,10 @@ func (f *fakeAWS) fn(args ...string) awsResult {
 	key := strings.Join(args, " ")
 	f.calls = append(f.calls, key)
 
+	if r, rejected := kmsAliasRejected(args); rejected {
+		return r
+	}
+
 	r, ok := f.responses[key]
 	if !ok && f.handler != nil {
 		r, ok = f.handler(args)
@@ -76,6 +81,38 @@ func (f *fakeAWS) fn(args ...string) awsResult {
 	}
 
 	return r
+}
+
+// kmsKeyIDOnly は、--key-id に key ID か key ARN だけを受け、alias を受けない KMS の操作。
+var kmsKeyIDOnly = map[string]bool{
+	"get-key-policy": true, "get-key-rotation-status": true, "list-key-policies": true, "list-grants": true, "list-resource-tags": true,
+}
+
+// isKMSAlias は、alias の名前（alias/...）か alias の ARN（arn:<partition>:kms:<region>:<account>:alias/...）であること。
+func isKMSAlias(id string) bool {
+	if strings.HasPrefix(id, "alias/") {
+		return true
+	}
+
+	parts := strings.SplitN(id, ":", 6)
+
+	return len(parts) == 6 && parts[0] == "arn" && parts[2] == "kms" && strings.HasPrefix(parts[5], "alias/")
+}
+
+// kmsAliasRejected は、alias を受けない KMS の操作に alias が渡されたとき、実物の KMS と同じ InvalidArnException を返す。
+// 応答の表に alias の鍵の応答を置いても、この形の呼び出しは通らない。
+func kmsAliasRejected(args []string) (awsResult, bool) {
+	if len(args) < 2 || args[0] != "kms" || !kmsKeyIDOnly[args[1]] {
+		return awsResult{}, false
+	}
+
+	i := slices.Index(args, "--key-id")
+	if i < 0 || i+1 >= len(args) || !isKMSAlias(args[i+1]) {
+		return awsResult{}, false
+	}
+
+	return failed("\nAn error occurred (InvalidArnException) when calling the " + args[1] +
+		" operation: Key Aliases are not supported for this operation.\n"), true
 }
 
 func jsonKey(args ...string) string {

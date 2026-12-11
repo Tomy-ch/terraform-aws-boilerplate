@@ -60,6 +60,19 @@ func expectWithKey(desc, label, alias string, pred func(v map[string]any, key st
 	}}
 }
 
+// withKeyARN は、alias の鍵の ARN を引いてから、その ARN で組んだ確認を評価する。KMS の get-key-rotation-status と
+// get-key-policy は alias を受けない。label は、ARN を読めないときの理由に添える鍵の呼び名。
+func withKeyARN(label, alias string, build func(key string) check) check {
+	return check{desc: build(alias).desc, eval: func(q *query) (verdict, error) {
+		key, reason, err := keyARN(q, alias)
+		if err != nil || reason != "" {
+			return verdict{reason: label + "の ARN を読めない: " + reason}, err
+		}
+
+		return build(key).eval(q)
+	}}
+}
+
 // singleRule は、規則がちょうど1つの配列ならその規則。
 func singleRule(v any, keys ...string) (any, bool) {
 	rules, ok := items(get(v, keys...))
@@ -566,18 +579,26 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 
 			return ok && len(stmts) > 0 && everyStatement(stmts, fieldEq("true", "Condition", "Bool", "aws:MultiFactorAuthPresent"))
 		}, "iam", "get-role", "--role-name", breakGlass)),
-		checkStep(expectJSON("state の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
-		checkStep(expectDocument("state の鍵の Key Policy が、アカウントへの委任・"+n.applyIdentity+" と "+n.apply+
-			" の state と lock file に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
-			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の7文だけ", func(v map[string]any) bool {
-			return keyPolicy(v, n)
-		}, "kms", "get-key-policy", "--key-id", n.keyAlias, "--policy-name", "default")),
-		checkStep(expectJSON("出力の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.outputKeyAlias)),
-		checkStep(expectDocument("出力の鍵の Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
-			" の書く object に限った S3 経由の暗号操作・permission set "+n.project+"-terraform-plan の role の、アカウントの内から S3 経由で"+
-			"2つの出力の Bucket の object に限った復号の5文だけ", func(v map[string]any) bool {
-			return outputKeyPolicy(v, n)
-		}, "kms", "get-key-policy", "--key-id", n.outputKeyAlias, "--policy-name", "default")),
+		checkStep(withKeyARN("state の鍵", n.keyAlias, func(key string) check {
+			return expectJSON("state の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", key)
+		})),
+		checkStep(withKeyARN("state の鍵", n.keyAlias, func(key string) check {
+			return expectDocument("state の鍵の Key Policy が、アカウントへの委任・"+n.applyIdentity+" と "+n.apply+
+				" の state と lock file に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
+				" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の7文だけ", func(v map[string]any) bool {
+				return keyPolicy(v, n)
+			}, "kms", "get-key-policy", "--key-id", key, "--policy-name", "default")
+		})),
+		checkStep(withKeyARN("出力の鍵", n.outputKeyAlias, func(key string) check {
+			return expectJSON("出力の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", key)
+		})),
+		checkStep(withKeyARN("出力の鍵", n.outputKeyAlias, func(key string) check {
+			return expectDocument("出力の鍵の Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
+				" の書く object に限った S3 経由の暗号操作・permission set "+n.project+"-terraform-plan の role の、アカウントの内から S3 経由で"+
+				"2つの出力の Bucket の object に限った復号の5文だけ", func(v map[string]any) bool {
+				return outputKeyPolicy(v, n)
+			}, "kms", "get-key-policy", "--key-id", key, "--policy-name", "default")
+		})),
 		checkStep(expectJSON("Chatbot の service-linked role の path が "+chatbotSLRPath, func(v map[string]any) bool {
 			return at(v, "Role", "Path") == chatbotSLRPath
 		}, "iam", "get-role", "--role-name", chatbotSLR)),

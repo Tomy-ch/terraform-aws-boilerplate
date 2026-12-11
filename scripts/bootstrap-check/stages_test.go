@@ -266,10 +266,10 @@ func stage4Responses(t *testing.T, bucketPolicy string) map[string]awsResult {
 
 	r[jsonKey("iam", "get-role", "--role-name", "tabp-break-glass")] = okResult(`{"Role":{"AssumeRolePolicyDocument":{"Statement":[` +
 		`{"Effect":"Allow","Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}},{"Effect":"Allow","Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}}]}}}`)
-	r[jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias)] = okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
-	r[jsonKey("kms", "get-key-policy", "--key-id", testAlias, "--policy-name", "default")] = policyResult(t, keyPolicyDoc())
-	r[jsonKey("kms", "get-key-rotation-status", "--key-id", testOutputAlias)] = okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
-	r[jsonKey("kms", "get-key-policy", "--key-id", testOutputAlias, "--policy-name", "default")] = policyResult(t, outputKeyPolicyDoc())
+	r[jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN)] = okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
+	r[jsonKey("kms", "get-key-policy", "--key-id", testKeyARN, "--policy-name", "default")] = policyResult(t, keyPolicyDoc())
+	r[jsonKey("kms", "get-key-rotation-status", "--key-id", testOutputKeyARN)] = okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
+	r[jsonKey("kms", "get-key-policy", "--key-id", testOutputKeyARN, "--policy-name", "default")] = policyResult(t, outputKeyPolicyDoc())
 	r[jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot")] = okResult(`{"Role":{"Path":"/aws-service-role/management.chatbot.amazonaws.com/"}}`)
 	r[jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty")] = okResult(`{"Role":{"Path":"/aws-service-role/guardduty.amazonaws.com/"}}`)
 
@@ -426,6 +426,104 @@ func Test_expectWithKey(t *testing.T) {
 			require.ErrorIs(t, err, errAWSStart)
 		})
 	}
+}
+
+func Test_withKeyARN(t *testing.T) {
+	t.Parallel()
+
+	describe := jsonKey("kms", "describe-key", "--key-id", testAlias)
+	rotation := func(key string) check {
+		return expectJSON("d", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", key)
+	}
+	rotationKey := jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN)
+	yearly := okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
+
+	for name, tc := range map[string]struct {
+		responses map[string]awsResult
+		want      verdict
+		calls     []string
+	}{
+		"alias の鍵の ARN で組んだ確認が満たされれば ok": {map[string]awsResult{describe: okResult(describeKeyBody), rotationKey: yearly}, verdict{ok: true},
+			[]string{describe, rotationKey}},
+		"ARN で組んだ確認が満たされなければ NG": {map[string]awsResult{describe: okResult(describeKeyBody),
+			rotationKey: okResult(`{"KeyRotationEnabled":false,"RotationPeriodInDays":365}`)}, verdict{}, []string{describe, rotationKey}},
+		"ARN の後の確認の応答が空なら、理由を添えた NG": {map[string]awsResult{describe: okResult(describeKeyBody), rotationKey: okResult("")},
+			verdict{reason: "応答を読めない"}, []string{describe, rotationKey}},
+		"鍵の ARN を読めなければ、確認を起動せずに鍵の呼び名と理由を添えた NG": {map[string]awsResult{describe: failed("denied")},
+			verdict{reason: "テストの鍵の ARN を読めない: 呼び出しが失敗: denied"}, []string{describe}},
+		"describe-key の応答に ARN が無ければ、確認を起動せずに NG": {map[string]awsResult{describe: okResult(`{"KeyMetadata":{}}`)},
+			verdict{reason: "テストの鍵の ARN を読めない: 応答を読めない"}, []string{describe}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := verifyFake(t, tc.responses, nil)
+
+			v, err := withKeyARN("テストの鍵", testAlias, rotation).eval(newQuery(f.fn, testRegion))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, v)
+			assert.Equal(t, tc.calls, f.calls)
+		})
+	}
+
+	t.Run("確認の行は組んだ確認の文", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "d", withKeyARN("テストの鍵", testAlias, rotation).desc)
+	})
+
+	aliasARN := "arn:aws:kms:" + testRegion + ":" + testAccount + ":" + testAlias
+
+	for _, op := range []string{"get-key-policy", "get-key-rotation-status", "list-key-policies", "list-grants", "list-resource-tags"} {
+		for form, id := range map[string]string{"alias の名前": testAlias, "alias の ARN": aliasARN} {
+			t.Run(op+" に"+form+"を渡すと、応答の表に置いても KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
+				t.Parallel()
+
+				args := []string{"kms", op, "--key-id", id}
+				f := verifyFake(t, map[string]awsResult{jsonKey(args...): okResult(`{}`)}, nil)
+
+				v, err := expectJSON("d", func(map[string]any) bool { return true }, args...).eval(newQuery(f.fn, testRegion))
+
+				require.NoError(t, err)
+				assert.Equal(t, verdict{reason: "呼び出しが失敗: An error occurred (InvalidArnException) when calling the " + op +
+					" operation: Key Aliases are not supported for this operation."}, v)
+			})
+		}
+	}
+
+	t.Run("鍵の読み取りで aws を起動できなければ、確認を起動せずに errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		var calls []string
+		q := newQuery(func(a ...string) awsResult {
+			calls = append(calls, a[1])
+
+			return awsResult{err: os.ErrNotExist}
+		}, testRegion)
+
+		_, err := withKeyARN("テストの鍵", testAlias, rotation).eval(q)
+
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Equal(t, []string{"describe-key"}, calls)
+	})
+
+	t.Run("ARN の後の確認で aws を起動できなければ errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		f := verifyFake(t, map[string]awsResult{describe: okResult(describeKeyBody)}, nil)
+		q := newQuery(func(a ...string) awsResult {
+			if a[1] == "get-key-rotation-status" {
+				return awsResult{err: os.ErrNotExist}
+			}
+
+			return f.fn(a...)
+		}, testRegion)
+
+		_, err := withKeyARN("テストの鍵", testAlias, rotation).eval(q)
+
+		require.ErrorIs(t, err, errAWSStart)
+	})
 }
 
 func Test_singleRule(t *testing.T) {
@@ -1258,7 +1356,7 @@ func Test_stage4Steps(t *testing.T) {
 			"state の鍵が有効な対称鍵（単一リージョン、AWS_KMS）"},
 		"出力の鍵が無効": {jsonKey("kms", "describe-key", "--key-id", testOutputAlias), strings.Replace(describeOutputKeyBody, `"Enabled"`, `"Disabled"`, 1),
 			"出力の鍵が有効な対称鍵（単一リージョン、AWS_KMS）"},
-		"出力の鍵の rotation が 90 日": {jsonKey("kms", "get-key-rotation-status", "--key-id", testOutputAlias), `{"KeyRotationEnabled":true,"RotationPeriodInDays":90}`,
+		"出力の鍵の rotation が 90 日": {jsonKey("kms", "get-key-rotation-status", "--key-id", testOutputKeyARN), `{"KeyRotationEnabled":true,"RotationPeriodInDays":90}`,
 			"出力の鍵の自動 rotation が 365 日"},
 		"組織が請求だけ":             {jsonKey("organizations", "describe-organization"), `{"Organization":{"FeatureSet":"CONSOLIDATED_BILLING"}}`, "組織の FeatureSet が ALL"},
 		"break-glass にアクセスキー": {jsonKey("iam", "list-access-keys", "--user-name", "break-glass-2"), `{"AccessKeyMetadata":[{}]}`, "IAM user break-glass-2 がアクセスキーを持たない"},
@@ -1266,8 +1364,8 @@ func Test_stage4Steps(t *testing.T) {
 			`{"Role":{"AssumeRolePolicyDocument":{"Statement":[{"Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}},{"Effect":"Allow"}]}}}`,
 			"role tabp-break-glass の信頼条件が MFA を求める"},
 		"信頼条件の文が無い":          {jsonKey("iam", "get-role", "--role-name", "tabp-break-glass"), `{"Role":{"AssumeRolePolicyDocument":{"Statement":[]}}}`, "role tabp-break-glass の信頼条件が MFA を求める"},
-		"rotation が 90 日":    {jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias), `{"KeyRotationEnabled":true,"RotationPeriodInDays":90}`, "state の鍵の自動 rotation が 365 日"},
-		"rotation が無効":       {jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias), `{"KeyRotationEnabled":false,"RotationPeriodInDays":365}`, "state の鍵の自動 rotation が 365 日"},
+		"rotation が 90 日":    {jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN), `{"KeyRotationEnabled":true,"RotationPeriodInDays":90}`, "state の鍵の自動 rotation が 365 日"},
+		"rotation が無効":       {jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN), `{"KeyRotationEnabled":false,"RotationPeriodInDays":365}`, "state の鍵の自動 rotation が 365 日"},
 		"lifecycle の保持日数が違う": {s3Key("get-bucket-lifecycle-configuration", testBucket), strings.Replace(lifecycleBody, `"NoncurrentDays":90`, `"NoncurrentDays":30`, 1), lifecycleDesc},
 		"ClientIDList が無い": {jsonKey("iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"),
 			`{}`, "OIDC provider の ClientIDList が sts.amazonaws.com だけ"},
@@ -1275,8 +1373,8 @@ func Test_stage4Steps(t *testing.T) {
 			`{"ClientIDList":null}`, "OIDC provider の ClientIDList が sts.amazonaws.com だけ"},
 		"AccessKeyMetadata が無い":    {jsonKey("iam", "list-access-keys", "--user-name", "break-glass-1"), `{}`, "IAM user break-glass-1 がアクセスキーを持たない"},
 		"AccessKeyMetadata が null": {jsonKey("iam", "list-access-keys", "--user-name", "break-glass-1"), `{"AccessKeyMetadata":null}`, "IAM user break-glass-1 がアクセスキーを持たない"},
-		"rotation の項目が無い":          {jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias), `{}`, "state の鍵の自動 rotation が 365 日"},
-		"rotation の日数が null":       {jsonKey("kms", "get-key-rotation-status", "--key-id", testAlias), `{"KeyRotationEnabled":true,"RotationPeriodInDays":null}`, "state の鍵の自動 rotation が 365 日"},
+		"rotation の項目が無い":          {jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN), `{}`, "state の鍵の自動 rotation が 365 日"},
+		"rotation の日数が null":       {jsonKey("kms", "get-key-rotation-status", "--key-id", testKeyARN), `{"KeyRotationEnabled":true,"RotationPeriodInDays":null}`, "state の鍵の自動 rotation が 365 日"},
 		"Chatbot の service-linked role の path が違う": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"),
 			`{"Role":{"Path":"/"}}`, "Chatbot の service-linked role の path が /aws-service-role/management.chatbot.amazonaws.com/"},
 		"Chatbot の service-linked role の path が無い": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"),
@@ -1302,7 +1400,7 @@ func Test_stage4Steps(t *testing.T) {
 		t.Parallel()
 
 		f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{
-			jsonKey("kms", "get-key-policy", "--key-id", testOutputAlias, "--policy-name", "default"): policyResult(t, keyPolicyDoc()),
+			jsonKey("kms", "get-key-policy", "--key-id", testOutputKeyARN, "--policy-name", "default"): policyResult(t, keyPolicyDoc()),
 		})
 
 		lines, err := runStepLines(t, f, stage4Steps(n, retentionReader(retentionFile)))
@@ -1316,7 +1414,7 @@ func Test_stage4Steps(t *testing.T) {
 		t.Parallel()
 
 		f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{
-			jsonKey("kms", "get-key-policy", "--key-id", testAlias, "--policy-name", "default"): policyResult(t, `{"Statement":[]}`),
+			jsonKey("kms", "get-key-policy", "--key-id", testKeyARN, "--policy-name", "default"): policyResult(t, `{"Statement":[]}`),
 		})
 
 		lines, err := runStepLines(t, f, stage4Steps(n, retentionReader(retentionFile)))
@@ -1324,6 +1422,32 @@ func Test_stage4Steps(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, lines, "NG  "+keyPolicyDesc)
 	})
+
+	for name, tc := range map[string]struct {
+		alias, label string
+		descs        []string
+		total        string
+	}{
+		"state の鍵": {testAlias, "state の鍵", []string{"state の鍵の自動 rotation が 365 日", keyPolicyDesc}, "4"},
+		"出力の鍵":     {testOutputAlias, "出力の鍵", []string{"出力の鍵の自動 rotation が 365 日", outputKeyPolicyDesc}, "5"},
+	} {
+		t.Run(name+"の ARN を読めなければ、rotation と Key Policy の行は理由を添えた NG", func(t *testing.T) {
+			t.Parallel()
+
+			f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{jsonKey("kms", "describe-key", "--key-id", tc.alias): awsError("NotFoundException")})
+
+			lines, err := runStepLines(t, f, stage4Steps(n, retentionReader(retentionFile)))
+
+			require.ErrorIs(t, err, errMismatch)
+
+			for _, d := range tc.descs {
+				assert.Contains(t, lines, "NG  "+d+"（"+tc.label+"の ARN を読めない: 呼び出しが失敗: An error occurred (NotFoundException) when calling the X operation: detail）")
+			}
+
+			// 鍵が有効な対称鍵の行と、既定の暗号化がその鍵の行も、同じ describe-key で NG になる。
+			assert.Equal(t, "# 結果: 28 件のうち NG "+tc.total+" 件", lines[len(lines)-1])
+		})
+	}
 
 	for name, tc := range map[string]struct {
 		r     awsResult
