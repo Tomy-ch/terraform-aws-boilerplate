@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -218,6 +219,93 @@ func Test_runEach(t *testing.T) {
 		require.NotErrorIs(t, err, errDirsFailed)
 		assert.Contains(t, err.Error(), "（それまでに落ちたディレクトリ: "+targets[0].path+"）")
 		assert.Len(t, f.Calls(), 2)
+	})
+}
+
+func Test_runEachN(t *testing.T) {
+	t.Parallel()
+
+	// shTargets は、名前ごとに sh -c で走らせる本文を持つ対象を作る。
+	shTargets := func(t *testing.T, bodies map[string]string, names ...string) ([]target, func(target) *exec.Cmd) {
+		t.Helper()
+		base := t.TempDir()
+		var targets []target
+		for _, n := range names {
+			targets = append(targets, target{rel: n, path: filepath.Join(base, n)})
+		}
+		return targets, func(tg target) *exec.Cmd {
+			body, ok := bodies[tg.rel]
+			if !ok {
+				return tooltest.Missing(context.Background(), base, nil, stepTest)
+			}
+			return exec.CommandContext(context.Background(), "/bin/sh", "-c", body) //nolint:gosec // G204: 本文はテストの固定の文字列
+		}
+	}
+
+	t.Run("並列でも、出力は targets の順に対象ごとにまとまり、混ざらない", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{
+			"a": "echo a1; sleep 0.3; echo a2",
+			"b": "echo b1; sleep 0.1; echo b2 >&2",
+			"c": "echo c1; echo c2",
+		}, "a", "b", "c")
+		var out bytes.Buffer
+		require.NoError(t, runEachN("tf-x", targets, &out, nil, 3, cmdOf))
+		assert.Equal(t, "a1\na2\nb1\nb2\nc1\nc2\n", out.String(), "後の対象が先に終わっても、targets の順に流す")
+	})
+
+	t.Run("並列でも、落ちたディレクトリは targets の順に名指し、全部走る", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "sleep 0.2; exit 1", "b": "exit 0", "c": "exit 4"}, "a", "b", "c")
+		var out bytes.Buffer
+		err := runEachN("tf-x", targets, &out, nil, 3, cmdOf)
+		require.ErrorIs(t, err, errDirsFailed)
+		assert.Equal(t, 1, exitCode(err))
+		assert.Contains(t, out.String(), "tf-x: "+targets[0].path+": exit status 1\ntf-x: "+targets[2].path+": exit status 4\n")
+		assert.Contains(t, out.String(), "❌ tf-x が落ちたディレクトリ: "+targets[0].path+" "+targets[2].path+"\n")
+	})
+
+	t.Run("並列で道具を起動できなければ、新しい対象を起動せず、先の失敗を文面にだけ名指して errTool", func(t *testing.T) {
+		t.Parallel()
+		mark := t.TempDir()
+		started := func(n string) string { return "touch '" + filepath.Join(mark, n) + "'" }
+		targets, cmdOf := shTargets(t, map[string]string{
+			"a": started("a") + "; sleep 0.3; exit 1",
+			"c": started("c"),
+			"d": started("d"),
+		}, "a", "b", "c", "d")
+		var out bytes.Buffer
+		err := runEachN("tf-x", targets, &out, nil, 2, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		require.NotErrorIs(t, err, errDirsFailed)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Contains(t, err.Error(), "tf-x: "+targets[1].path+" で打ち切りました（それまでに落ちたディレクトリ: "+targets[0].path+"）")
+		assert.FileExists(t, filepath.Join(mark, "a"), "起動済みの対象は終わりまで待つ")
+		assert.NoFileExists(t, filepath.Join(mark, "c"), "打ち切った後の対象を起動しない")
+		assert.NoFileExists(t, filepath.Join(mark, "d"))
+		assert.NotContains(t, out.String(), "❌")
+	})
+
+	t.Run("並列で detect に無い値なら、新しい対象を起動せずに errToolFailed", func(t *testing.T) {
+		t.Parallel()
+		mark := t.TempDir()
+		targets, cmdOf := shTargets(t, map[string]string{
+			"a": "exit 1",
+			"b": "sleep 0.2",
+			"c": "touch '" + filepath.Join(mark, "c") + "'",
+		}, "a", "b", "c")
+		err := runEachN("tf-x", targets, &bytes.Buffer{}, detectLint, 2, cmdOf)
+		require.ErrorIs(t, err, errToolFailed)
+		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" で打ち切りました")
+		assert.NoFileExists(t, filepath.Join(mark, "c"))
+	})
+
+	t.Run("対象が0件なら、何も起動せずに成功する（0件の判定は呼び出し側が持つ）", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, runEachN("tf-x", nil, &bytes.Buffer{}, nil, 4, func(target) *exec.Cmd {
+			t.Fatal("起動しない")
+			return nil
+		}))
 	})
 }
 
@@ -688,7 +776,7 @@ func Test_validateTargets(t *testing.T) {
 			}
 			return tool(ctx, d, env, step)
 		}
-		err = validateTargets("/d", out, targets, cmdOf)
+		err = validateTargets("/d", out, targets, 1, cmdOf)
 		require.ErrorIs(t, err, errTool)
 		require.NotErrorIs(t, err, errDirsFailed)
 		assert.Equal(t, 2, exitCode(err))
@@ -702,7 +790,7 @@ func Test_validateTargets(t *testing.T) {
 		f := tooltest.New(t)
 		f.Set(stepValidate, "kill", "")
 		out := tree(t, map[string]string{"manifest.tsv": "stale\n"})
-		err := validateTargets("/d", out, []target{{rel: "m", path: t.TempDir()}}, f.Tool())
+		err := validateTargets("/d", out, []target{{rel: "m", path: t.TempDir()}}, 1, f.Tool())
 		require.ErrorIs(t, err, errTool)
 		assert.Contains(t, err.Error(), "がシグナルで終わりました")
 		assert.NoFileExists(t, filepath.Join(out, "manifest.tsv"))
@@ -712,7 +800,7 @@ func Test_validateTargets(t *testing.T) {
 		t.Parallel()
 		out := tree(t, map[string]string{"manifest.tsv/f": ""})
 		tool, calls := fakeTool(t)
-		err := validateTargets("/d", out, []target{{rel: "m", path: t.TempDir()}}, tool)
+		err := validateTargets("/d", out, []target{{rel: "m", path: t.TempDir()}}, 1, tool)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, errTool)
 		assert.Contains(t, err.Error(), "manifest.tsv の削除")
@@ -724,7 +812,7 @@ func Test_validateTargets(t *testing.T) {
 		d := t.TempDir()
 		out := tree(t, map[string]string{"manifest.tsv": "stale\n"})
 		tool, _ := fakeTool(t)
-		require.NoError(t, validateTargets("/d", out, []target{{rel: "m", path: d}}, tool))
+		require.NoError(t, validateTargets("/d", out, []target{{rel: "m", path: d}}, 1, tool))
 		manifest, err := os.ReadFile(filepath.Join(out, "manifest.tsv"))
 		require.NoError(t, err)
 		assert.Equal(t, d+"\t0\t"+filepath.Join(out, "1.json")+"\t"+filepath.Join(out, "1.err")+"\n", string(manifest))
@@ -735,7 +823,84 @@ func Test_validateTargets(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "f")
 		require.NoError(t, os.WriteFile(file, nil, 0o600))
 		tool, _ := fakeTool(t)
-		require.Error(t, validateTargets("/d", filepath.Join(file, "v"), []target{{rel: "m", path: t.TempDir()}}, tool))
+		require.Error(t, validateTargets("/d", filepath.Join(file, "v"), []target{{rel: "m", path: t.TempDir()}}, 1, tool))
+	})
+
+	t.Run("並列でも、一覧は targets の順で、各対象の終了コードとファイルを持つ", func(t *testing.T) {
+		t.Parallel()
+		base := okTree(t, map[string]string{"usecases/b/fail-validate": ""})
+		targets, err := requireDirs(scan{base: base, roots: []string{"modules", "usecases", "env"}, log: io.Discard})
+		require.NoError(t, err)
+		out := t.TempDir()
+		tool, calls := fakeTool(t)
+		require.NoError(t, validateTargets("/d", out, targets, 3, tool))
+		assert.Len(t, calls(), 3)
+		manifest, err := os.ReadFile(filepath.Join(out, "manifest.tsv"))
+		require.NoError(t, err)
+		var want strings.Builder
+		for i, tg := range targets {
+			code := 0
+			if tg.rel == "usecases/b" {
+				code = 1
+			}
+			n := strconv.Itoa(i + 1)
+			fmt.Fprintf(&want, "%s\t%d\t%s\t%s\n", tg.path, code, filepath.Join(out, n+".json"), filepath.Join(out, n+".err"))
+		}
+		assert.Equal(t, want.String(), string(manifest))
+	})
+
+	t.Run("並列で道具を起動できなければ、一覧を書かずに、targets の順で最初の対象を名指す errTool", func(t *testing.T) {
+		t.Parallel()
+		base := okTree(t, nil)
+		targets, err := requireDirs(scan{base: base, roots: []string{"modules", "usecases", "env"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, targets, 3)
+		out := tree(t, map[string]string{"manifest.tsv": "stale\n"})
+		tool, _ := fakeTool(t)
+		cmdOf := func(ctx context.Context, d string, env []string, step string, _ ...string) *exec.Cmd {
+			if d == targets[1].path || d == targets[2].path {
+				return tooltest.Missing(ctx, d, env, step)
+			}
+			return tool(ctx, d, env, step)
+		}
+		err = validateTargets("/d", out, targets, 3, cmdOf)
+		require.ErrorIs(t, err, errTool)
+		assert.Contains(t, err.Error(), targets[1].path+" の validate で打ち切りました")
+		assert.NoFileExists(t, filepath.Join(out, "manifest.tsv"))
+	})
+}
+
+func Test_validateOne(t *testing.T) {
+	t.Parallel()
+
+	t.Run("i+1 番のファイルに stdout と stderr を置き、終了コードを返す", func(t *testing.T) {
+		t.Parallel()
+		d := tree(t, map[string]string{"validate.out": `{"valid":false}`, "rc-validate": "1"})
+		out := t.TempDir()
+		tool, calls := fakeTool(t)
+		r := validateOne("/d", out, 4, target{rel: "m", path: d}, tool)
+		require.NoError(t, r.err)
+		assert.Equal(t, 1, r.code)
+		assert.Equal(t, filepath.Join(out, "5.json"), r.jsonPath)
+		assert.Equal(t, filepath.Join(out, "5.err"), r.errPath)
+		assert.Equal(t, []string{d + " validate /d/m  "}, calls())
+	})
+
+	t.Run("出力のファイルを作れなければ、起動せずに失敗を返す", func(t *testing.T) {
+		t.Parallel()
+		tool, calls := fakeTool(t)
+		r := validateOne("/d", filepath.Join(t.TempDir(), "none"), 0, target{rel: "m", path: t.TempDir()}, tool)
+		require.Error(t, r.err)
+		assert.Contains(t, r.err.Error(), "1.json の作成")
+		assert.Empty(t, calls())
+	})
+
+	t.Run("道具を起動できなければ、対象を名指す errTool", func(t *testing.T) {
+		t.Parallel()
+		d := t.TempDir()
+		r := validateOne("/d", t.TempDir(), 0, target{rel: "m", path: d}, tooltest.Missing)
+		require.ErrorIs(t, r.err, errTool)
+		assert.Contains(t, r.err.Error(), d+" の validate で打ち切りました")
 	})
 }
 
@@ -746,11 +911,42 @@ func Test_runTest(t *testing.T) {
 		t.Parallel()
 		base := okTree(t, map[string]string{"modules/notest/main.tf": "", "modules/direct/main.tf": "", "modules/direct/d.tftest.hcl": ""})
 		tool, calls := fakeTool(t)
-		require.NoError(t, runTest([]string{"-base", base, "-data", "/d", "modules"}, &bytes.Buffer{}, tool))
-		assert.Equal(t, []string{
+		var out bytes.Buffer
+		require.NoError(t, runTest([]string{"-base", base, "-data", "/d", "modules"}, &out, tool))
+		assert.ElementsMatch(t, []string{
 			filepath.Join(base, "modules/a") + " test /d/modules__a  ",
 			filepath.Join(base, "modules/direct") + " test /d/modules__direct  ",
+		}, calls(), "並列に起動するので、起動の順は問わない")
+		assert.Contains(t, out.String(), "✅ tf-test: 2 ディレクトリで terraform test が通りました\n")
+	})
+
+	t.Run("-jobs 1 なら、ディレクトリの順に1つずつ起動する", func(t *testing.T) {
+		t.Parallel()
+		base := okTree(t, nil)
+		tool, calls := fakeTool(t)
+		require.NoError(t, runTest([]string{"-base", base, "-data", "/d", "-jobs", "1", "modules", "usecases", "env"}, &bytes.Buffer{}, tool))
+		assert.Equal(t, []string{
+			filepath.Join(base, "env/dev") + " test /d/env__dev  ",
+			filepath.Join(base, "modules/a") + " test /d/modules__a  ",
+			filepath.Join(base, "usecases/b") + " test /d/usecases__b  ",
 		}, calls())
+	})
+
+	t.Run("-jobs が負なら、起動せずに errUsage", func(t *testing.T) {
+		t.Parallel()
+		tool, calls := fakeTool(t)
+		err := runTest([]string{"-base", okTree(t, nil), "-data", "/d", "-jobs", "-1", "modules"}, &bytes.Buffer{}, tool)
+		require.ErrorIs(t, err, errUsage)
+		assert.Empty(t, calls())
+	})
+
+	t.Run("落ちたディレクトリがあれば、通った行を出さない", func(t *testing.T) {
+		t.Parallel()
+		base := okTree(t, map[string]string{"modules/a/fail-test": ""})
+		tool, _ := fakeTool(t)
+		var out bytes.Buffer
+		require.ErrorIs(t, runTest([]string{"-base", base, "-data", "/d", "modules"}, &out, tool), errDirsFailed)
+		assert.NotContains(t, out.String(), "✅")
 	})
 
 	t.Run("テストを持つディレクトリが0件なら errNoTargets", func(t *testing.T) {
