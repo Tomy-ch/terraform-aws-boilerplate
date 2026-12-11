@@ -56,7 +56,7 @@ deny contains msg if {
 	some c in alarms
 	some attr in action_attrs
 	some t in lib.as_array(object.get(c.rc.change.after, attr, []))
-	p := sns_topic_policy.alarm_prefix_of(t)
+	p := sns_topic_policy.alarm_prefix_at(c.path, t)
 	name := object.get(c.rc.change.after, "alarm_name", "")
 	not startswith(name, p)
 	msg := sprintf("[PLAN-ALARM-02] %s: %s の名前 %v が、%s の Topic Policy の Deny の接頭辞 %s で始まらないので、%s の通知が拒まれます", [c.path, c.rc.address, name, t, p, attr])
@@ -68,7 +68,7 @@ deny contains msg if {
 deny contains msg if {
 	some c in alarms
 	some t in targets(c)
-	sns_topic_policy.in_plan(t)
-	not sns_topic_policy.alarm_prefix_of(t)
+	sns_topic_policy.in_plan_at(c.path, t)
+	not sns_topic_policy.alarm_prefix_at(c.path, t)
 	msg := sprintf("[PLAN-ALARM-02] %s: %s の宛先 %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めないので、名前が接頭辞で始まるかを確かめられません", [c.path, c.rc.address, t])
 }

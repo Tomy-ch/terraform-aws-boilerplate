@@ -89,7 +89,7 @@ test_violation_unknown_budget_attributes if {
 }
 
 test_violation_unknown_target_attributes if {
-	every attr in ["arn", "rule"] {
+	every attr in ["arn", "rule", "event_bus_name"] {
 		rc := json.patch(target("tabp-x", topic), [{"op": "replace", "path": "/change/after_unknown", "value": {attr: true}}])
 		fixture.has(sprintf("%s の %s が plan で決まらない", [rule02, attr]), p.deny) with input as fixture.plan([topic_rc, good_policy, rc])
 	}
@@ -117,4 +117,22 @@ test_violation_only_cloudwatch_deny_does_not_cover_other_senders if {
 	msgs := p.deny with input as fixture.plan([topic_rc, only_alarm, budget("tabp-x", [topic]), target("tabp-x", topic)])
 	fixture.has(budget01, msgs)
 	fixture.has(rule02, msgs)
+}
+
+test_pass_sender_in_other_file_than_topic if {
+	files := [
+		{"path": "p.json", "contents": {"plan_format_version": "1.2", "resource_changes": [topic_rc, good_policy]}},
+		{"path": "q.json", "contents": {"plan_format_version": "1.2", "resource_changes": [budget("itae1-x", [topic]), target("itae1-x", topic)]}},
+	]
+	count(p.deny) == 0 with input as files
+}
+
+test_violation_target_on_custom_bus if {
+	rc := json.patch(target("tabp-x", topic), [{"op": "add", "path": "/change/after/event_bus_name", "value": "tabp-bus"}])
+	fixture.has(sprintf("%s の event_bus_name tabp-bus が default でない", [rule02]), p.deny) with input as fixture.plan([topic_rc, good_policy, rc])
+}
+
+test_pass_target_on_default_bus if {
+	rc := json.patch(target("tabp-x", topic), [{"op": "add", "path": "/change/after/event_bus_name", "value": "default"}])
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy, rc])
 }

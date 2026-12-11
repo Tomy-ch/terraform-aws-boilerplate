@@ -181,18 +181,40 @@ name_deny(s, arn, svc) if {
 }
 
 # 送り手の主体に掛かる Deny（TLS の Deny を除く）。正しい形の1つのほかに別の Deny が在ると、それが正しい通知まで拒みうる。
+# NotPrincipal と NotAction の Deny も、その送り手の publish を除いていなければ掛かるものとして数える。
 sender_denies(body, svc) := [s |
 	some s in lib.statements(body)
 	s.Effect == "Deny"
-	reaches_sender(object.get(s, "Principal", null), svc)
-	some a in lib.lower_all(object.get(s, "Action", []))
-	lib.iam_match(a, "sns:publish")
+	reaches_sender(s, svc)
+	hits_publish(s)
 	not tls_deny_any(s)
 ]
 
-reaches_sender(p, _) if any_principal(p)
+reaches_sender(s, _) if any_principal(object.get(s, "Principal", null))
 
-reaches_sender(p, svc) if named_senders[svc].principal in lib.as_array(object.get(p, "Service", []))
+reaches_sender(s, svc) if named_senders[svc].principal in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+
+reaches_sender(s, svc) if {
+	np := object.get(s, "NotPrincipal", null)
+	np != null
+	not named_senders[svc].principal in lib.as_array(object.get(np, "Service", []))
+}
+
+hits_publish(s) if {
+	some a in lib.lower_all(object.get(s, "Action", []))
+	lib.iam_match(a, "sns:publish")
+}
+
+hits_publish(s) if {
+	na := object.get(s, "NotAction", null)
+	na != null
+	not excludes_publish(na)
+}
+
+excludes_publish(na) if {
+	some a in lib.lower_all(na)
+	lib.iam_match(a, "sns:publish")
+}
 
 # TLS の Deny は、付け先の ARN を問わずに形だけで除く（PLAN-SNS-01 が付け先を見る）。
 tls_deny_any(s) if {
@@ -226,11 +248,12 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNS-06] %s: %s が、%s の主体の名前の接頭辞の Deny を2つ以上持ちます", [r.document.path, r.document.address, n.label])
 }
 
-# 送り手が指す Topic の、その送り手の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 と sns_sender_names が読む）。付け先の
-# ARN が決まらない作成の plan では、文書の文の Resource で Topic を見分ける。その送り手の主体の Deny が名前の接頭辞の1文だけの
-# ときに限る。
-prefix_of(arn, svc) := p if {
+# 送り手が指す Topic の、その送り手の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 と sns_sender_names が読む）。送り手と
+# 同じ plan のファイル（path）の Topic Policy だけを読む。付け先の ARN が決まらない作成の plan では、文書の文の Resource で Topic を
+# 見分ける。その送り手の主体の Deny が名前の接頭辞の1文だけのときに限る。
+prefix_at(path, arn, svc) := p if {
 	some r in topic_policies
+	r.document.path == path
 	policy_for(r, arn)
 	denies := sender_denies(r.body, svc)
 	count(denies) == 1
@@ -238,7 +261,7 @@ prefix_of(arn, svc) := p if {
 	p := topic_prefix(arn)
 }
 
-alarm_prefix_of(arn) := prefix_of(arn, "cloudwatch")
+alarm_prefix_at(path, arn) := prefix_at(path, arn, "cloudwatch")
 
 policy_for(r, arn) if topic_arn(r) == arn
 
@@ -247,6 +270,7 @@ policy_for(r, arn) if topic_arn(r) == arn
 policy_for(r, arn) if {
 	not raw_arn(r)
 	some c in lib.changes
+	c.path == r.document.path
 	c.rc.type == "aws_sns_topic"
 	module_of(c.rc.address) == module_of(r.document.address)
 	object.get(object.get(c.rc.change, "after", {}), "name", null) == split(arn, ":")[5]
@@ -256,7 +280,7 @@ module_of(address) := regex.replace(address, `\.?aws_sns_topic(_policy)?\.[^.]+$
 
 # 同じ plan に在る Topic（送り手の側の検査が、宛先の Topic Policy を同じ plan で読めるはずかを見分ける）。作成の plan では
 # Topic の ARN が決まらないので、名前で見分ける。
-plan_topics contains arn if {
+plan_topics contains [c.path, arn] if {
 	some c in lib.changes
 	c.rc.type == "aws_sns_topic"
 	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
@@ -264,7 +288,7 @@ plan_topics contains arn if {
 }
 
 # 作成の plan で ARN が決まらない Topic だけを、名前で見分ける。ARN が決まる Topic は ARN だけで比べる。
-plan_topic_names contains name if {
+plan_topic_names contains [c.path, name] if {
 	some c in lib.changes
 	c.rc.type == "aws_sns_topic"
 	after := object.get(c.rc.change, "after", {})
@@ -273,6 +297,6 @@ plan_topic_names contains name if {
 	is_string(name)
 }
 
-in_plan(t) if t in plan_topics
+in_plan_at(path, t) if [path, t] in plan_topics
 
-in_plan(t) if split(t, ":")[5] in plan_topic_names
+in_plan_at(path, t) if [path, split(t, ":")[5]] in plan_topic_names

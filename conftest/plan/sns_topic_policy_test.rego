@@ -257,15 +257,15 @@ test_violation_two_budget_denies if {
 
 test_prefix_of_reads_topic_project_for_each_sender if {
 	every svc in ["budgets", "cloudwatch", "events"] {
-		gate.prefix_of(arn, svc) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
+		gate.prefix_at("p.json", arn, svc) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
 	}
 }
 
 test_prefix_of_undefined_without_that_senders_deny if {
 	statements := [tls_statement, alarm_deny, allow("cloudwatch"), allow("events"), allow("budgets")]
-	gate.prefix_of(arn, "cloudwatch") == "tabp-" with input as fixture.plan([topic, policy(policy_address, statements)])
-	not gate.prefix_of(arn, "events") with input as fixture.plan([topic, policy(policy_address, statements)])
-	not gate.prefix_of(arn, "budgets") with input as fixture.plan([topic, policy(policy_address, statements)])
+	gate.prefix_at("p.json", arn, "cloudwatch") == "tabp-" with input as fixture.plan([topic, policy(policy_address, statements)])
+	not gate.prefix_at("p.json", arn, "events") with input as fixture.plan([topic, policy(policy_address, statements)])
+	not gate.prefix_at("p.json", arn, "budgets") with input as fixture.plan([topic, policy(policy_address, statements)])
 }
 
 test_violation_cloudwatch_without_alarm_deny if {
@@ -326,18 +326,18 @@ test_violation_two_alarm_denies if {
 }
 
 test_alarm_prefix_of_reads_topic_project if {
-	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
+	gate.alarm_prefix_at("p.json", arn) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
 }
 
 test_alarm_prefix_of_undefined_without_alarm_deny if {
-	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, policy(policy_address, [tls_statement, allow("events")])])
+	not gate.alarm_prefix_at("p.json", arn) with input as fixture.plan([topic, policy(policy_address, [tls_statement, allow("events")])])
 }
 
 test_alarm_prefix_of_needs_policy_attached_to_that_topic if {
 	other := "arn:aws:sns:ap-northeast-1:123456789012:tabp-sandbox-other"
 	attached_elsewhere := json.patch(policy(policy_address, good), [{"op": "replace", "path": "/change/after/arn", "value": other}])
 	other_topic := json.patch(topic, [{"op": "replace", "path": "/change/after/arn", "value": other}])
-	not gate.alarm_prefix_of(arn) with input as fixture.plan([topic, other_topic, attached_elsewhere])
+	not gate.alarm_prefix_at("p.json", arn) with input as fixture.plan([topic, other_topic, attached_elsewhere])
 }
 
 test_violation_extra_star_deny_on_publish if {
@@ -352,7 +352,7 @@ test_pass_tls_deny_with_aws_star_is_not_extra if {
 test_alarm_prefix_of_reads_policy_with_unknown_attachment if {
 	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
 	named_topic := object.union(topic, {"change": {"after": {"name": "tabp-sandbox-ops-notification"}}})
-	gate.alarm_prefix_of(arn) == "tabp-" with input as fixture.plan([named_topic, unknown])
+	gate.alarm_prefix_at("p.json", arn) == "tabp-" with input as fixture.plan([named_topic, unknown])
 }
 
 test_violation_extra_wildcard_action_deny if {
@@ -369,11 +369,40 @@ test_pass_deny_on_other_action_is_not_counted if {
 test_alarm_prefix_of_unknown_attachment_needs_topic_in_same_module if {
 	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
 	other_module_topic := object.union(json.patch(topic, [{"op": "replace", "path": "/address", "value": "module.z.module.sns.aws_sns_topic.this"}]), {"change": {"after": {"name": "tabp-sandbox-ops-notification"}}})
-	not gate.alarm_prefix_of(arn) with input as fixture.plan([other_module_topic, unknown])
+	not gate.alarm_prefix_at("p.json", arn) with input as fixture.plan([other_module_topic, unknown])
 }
 
 test_alarm_prefix_of_unknown_attachment_needs_topic_name_match if {
 	unknown := json.patch(policy(policy_address, good), [{"op": "remove", "path": "/change/after/arn"}])
 	renamed_topic := object.union(topic, {"change": {"after": {"name": "tabp-sandbox-other"}}})
-	not gate.alarm_prefix_of(arn) with input as fixture.plan([renamed_topic, unknown])
+	not gate.alarm_prefix_at("p.json", arn) with input as fixture.plan([renamed_topic, unknown])
+}
+
+test_violation_not_action_deny_reaching_publish if {
+	extra := {"Sid": "NotSub", "Effect": "Deny", "Principal": {"Service": "events.amazonaws.com"}, "NotAction": "sns:Subscribe", "Resource": arn}
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、EventBridge の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（NotSub）", with_statements(array.concat(good, [extra])))
+}
+
+test_pass_not_action_deny_excluding_publish if {
+	extra := {"Sid": "NotPub", "Effect": "Deny", "Principal": {"Service": "events.amazonaws.com"}, "NotAction": ["sns:Publish"], "Resource": arn, "Condition": {"Bool": {"aws:ViaAWSService": "true"}}}
+	count(with_statements(array.concat(good, [extra]))) == 0
+}
+
+test_violation_not_principal_deny if {
+	extra := {"Sid": "NotP", "Effect": "Deny", "NotPrincipal": {"Service": "cloudwatch.amazonaws.com"}, "Action": "sns:Publish", "Resource": arn}
+	msgs := with_statements(array.concat(good, [extra]))
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、Budgets の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（NotP）", msgs)
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、EventBridge の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（NotP）", msgs)
+	not fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、CloudWatch の主体に", msgs)
+}
+
+test_prefix_at_reads_only_same_path if {
+	files := [
+		{"path": "p.json", "contents": {"plan_format_version": "1.2", "resource_changes": [topic, policy(policy_address, good)]}},
+		{"path": "q.json", "contents": {"plan_format_version": "1.2", "resource_changes": []}},
+	]
+	gate.prefix_at("p.json", arn, "events") == "tabp-" with input as files
+	not gate.prefix_at("q.json", arn, "events") with input as files
+	gate.in_plan_at("p.json", arn) with input as files
+	not gate.in_plan_at("q.json", arn) with input as files
 }
