@@ -46,7 +46,7 @@ Security Hub の構成物は、このユースケースに無い（委任管理�
 
 | 入力 | 型 | 意味 |
 | --- | --- | --- |
-| `project` | `string`（英小文字と数字の 1-35 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` を組む |
+| `project` | `string`（英小文字で始まる、英小文字と数字の 1-35 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` と、組織の analyzer の名前 `<project>-organization-external` を組む。analyzer の名前は英字で始まるので、先頭を英小文字に限る（[security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md) 決定1） |
 | `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
 | `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |
@@ -74,6 +74,7 @@ Security Hub の構成物は、このユースケースに無い（委任管理�
 | `audit_reader_role_arn` | 証跡の保管庫を読む調査用の role の ARN。`audit_reader_permission_set_name` が `null` のときは `null`。購読する消費者はまだ無い（`audit-evidence` は名前から組む） |
 | `macie_regions` | Macie の組織の設定と、security の Macie の session を置くリージョンの集合（`modules/default-regions` の `used_by_partition` の、provider の partition の集合）。呼ぶ root（`env/security`）が、このリージョンごとに session を `import` で取り込む |
 
+- `project` の先頭を英小文字に限る規則は、account-baseline の `project` と同じである。長さの上限は違う（security-tooling は35文字、account-baseline は234文字）。数字で始まる `project` を受けていた入力を狭める変更で、security-tooling が experimental であること（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md)）を後方互換の根拠にする。木の `env/security` は両方に `tabp` を渡しており影響しない
 - ログの所在: 組織のすべてのアカウントの管理イベントは、`log_group_arn` の Log Group と、`audit-evidence` の Bucket が持つ
 - 基盤系アラームの通知先 Topic ARN: `notify_topic_arn` で受ける
 - `ops-notification` の Topic Policy は、名前が `<project>-` で始まらない alarm と EventBridge の rule からの通知を拒む。alarm と rule の名前はその接頭辞で始まる（`conftest/plan` の `PLAN-ALARM-02` と `PLAN-SNSNAME-02` が同じ plan で見る）
@@ -171,7 +172,7 @@ mock では検出できない故障モード:
 - 委任管理者の指定が、使うリージョンのそれぞれで security の Macie を有効にしていること（無いリージョンでは、session の import が plan で落ちる）
 - Macie の組織の設定の `auto_enable` が、組織に新しく加わるアカウントで Macie を有効にすること
 - security の Macie の session に引数を書かないこと。引数を書く変更は、Provider が `UpdateMacieSession` を呼び、apply が権限の不足で落ちる（検査は無い）
-- 委任管理者の security から、CI の role の `CreateAnalyzer` だけで組織の analyzer を作れること（作成で、IAM Access Analyzer が呼び手の資格情報で Organizations を読むかは、公式の文書で決まらない）。security の apply の role は、ほかの構成物の分として Access Analyzer の service-linked role の作成と、`organizations:ListAccounts`・`ListDelegatedAdministrators` を持つので、最初の apply の成功が示すのは、それらを含む実効の権限での成否である。組織の各アカウントに service-linked role が作られ、analyzer が `ACTIVE` になること
+- 委任管理者の security から、CI の role の `CreateAnalyzer` だけで組織の analyzer を作れること（作成で、IAM Access Analyzer が呼び手の資格情報で Organizations を読むかは、公式の文書で決まらない）。security の apply の role には、ほかの構成物のために、条件付きの Access Analyzer の service-linked role の作成と、Organizations の `ListAccounts`・`ListAWSServiceAccessForOrganization`・`ListDelegatedAdministrators`・`DescribeOrganization` の Allow がある。最初の apply で作成が成功しても、確認できるのは、その時点の service-linked role・委任の設定・実効の権限の下で作成できたことまでで、使った個々の権限や、`CreateAnalyzer` 単独で足りることは特定できない。組織の各アカウントに service-linked role が作られ、analyzer が `ACTIVE` になること
 
 ## 失敗の表
 
@@ -220,7 +221,7 @@ mock では検出できない故障モード:
 - GuardDuty の finding の通知について: GuardDuty が有効であること、provider の region のほかのリージョンの finding の通知、EventBridge が dead-letter queue へ書けること、alarm の通知が人に届くこと（alarm は finding と同じ Topic に依る）、Topic が受け取った後の配送、経路が壊れていた間の通知の送り直し、通知がちょうど1回届くこと。一覧は [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の保証範囲が持つ
 - GuardDuty の finding が保管庫へ書き出されること。書き出しを外している間、このユースケースは書き出し先を置かない
 - Config の aggregator について: 委任管理者から、いまの登録のまま作れること、Config が role を引き受けられること、集まるアカウントとリージョンの範囲、集めたデータが残ること、`deny-detection-stop` を Security の OU に付けるまでの間に、security のほかの主体が role と aggregator を変えないこと。一覧は [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の保証範囲が持つ
-- IAM Access Analyzer の組織の analyzer について: 組織の各アカウントの資源の外部アクセスが finding になること、使うリージョンの外の資源の外部アクセス（organization-baseline/ADR-0101 決定12 が、メンバーアカウントでその外の資源の作成を拒む）、finding が人に知らされること（通知は置かない）。一覧は [security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md) の保証範囲が持つ
+- IAM Access Analyzer の組織の analyzer について: 組織の各アカウントの資源の外部アクセスが finding になること、使うリージョンの外の資源の外部アクセス（そのリージョンには組織の analyzer を置かない）、finding が人に知らされること（通知は置かない）。一覧は [security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 - Macie について: 組織の設定が新しいアカウントで Macie を有効にすること、既に在るメンバーアカウントがメンバーであり続けること（入口で足した後は、確かめの入口だけが見る）、メンバーの Bucket の監視が動くこと、自動の機微データ検出が `ENABLED`・`ALL` であり続けること（確かめの入口を打ったときだけ分かる）、自動の機微データ検出が鍵の外の object を実際に検査すること、Macie の料金。一覧は [security-tooling/ADR-0403](docs/adr/0403-macie-organization-configuration.md) の保証範囲が持つ
 
@@ -279,7 +280,7 @@ mock では検出できない故障モード:
 - 既に在るメンバーアカウントを、Terraform（`aws_macie2_member`）で Macie のメンバーにすること: [Macie のメンバーを入口で足す理由](#macie-のメンバーを入口で足す理由)
 - 組織の analyzer を作る主体に Organizations の読み取り（`IAMAccessAnalyzerFullAccess` の Organizations の文）と `iam:CreateServiceLinkedRole` を与えること: managed policy の説明は、Organizations の読み取りを組織の finding を見るためのものとし、Service Authorization Reference は `CreateAnalyzer` の依存の Action を挙げない。security の apply の role は、`account-baseline` の分として Access Analyzer の service-linked role の作成の権限を持つ（2つの analyzer の作成の順は決まっていない）。apply が拒まれたら、CloudTrail で確かめてから足す（[失敗の表](#失敗の表)）
 - 組織の内部アクセスの analyzer と未使用のアクセスの analyzer（IAM User Guide）: 課金される。[security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md) の「範囲に入れないもの」
-- 組織の analyzer を、組織のすべてのリージョンに置くこと: 使うリージョンの外では、メンバーアカウントで資源を作れる主体が CI の role に限られ、その finding を読む人の主体が無い（[security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md)）
+- 組織の analyzer を、組織のすべてのリージョンに置くこと: 全リージョンへの配置は採らない。組織の analyzer は使うリージョンに置く。リージョン外への要求には SCP の例外があり、その外の資源の外部アクセスは監視対象外とする（[security-tooling/ADR-0303](docs/adr/0303-organization-access-analyzer.md)）
 - trail の `kms_key_id` に alias の ARN を渡すこと（API は受ける）: CloudTrail は key の ARN を返すので、plan に差分が残り続ける
 - provider の文書の「`is_organization_trail` は管理アカウントでだけ作れる」: AWS の文書（Delegated administrator）は委任管理者からの作成を認める。AWS の文書に従う
 - 組織の trail を作る主体の最小権限のうち4つ（信頼アクセスの有効化と無効化、service-linked role の作成、S3 の暗号化の設定）: deployment-identity/ADR-0201 の「公式推奨からの逸脱」
