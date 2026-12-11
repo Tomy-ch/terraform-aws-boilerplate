@@ -26,6 +26,7 @@ func Test_command(t *testing.T) {
 		stepResolve:      {"git", "-c", "core.hooksPath=/dev/null", "cat-file", "--batch-check=%(objectname) %(objecttype)"},
 		stepNumstatRange: {"git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", sha + "..HEAD"},
 		stepNumstatHead:  {"git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", "HEAD"},
+		stepNumstatLine:  {"git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", sha},
 		stepLsFiles:      {"git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "ls-files", "-z", "-co", "--exclude-standard"},
 		stepInit:         {"git", "-c", "core.hooksPath=/dev/null", "init", "-q"},
 		stepCommitBase:   join([]string{"git", "-c", "core.hooksPath=/dev/null"}, identity, []string{"commit", "-q", "--allow-empty", "-m", "base"}),
@@ -34,6 +35,7 @@ func Test_command(t *testing.T) {
 
 		stepGitleaksRange:   join([]string{"gitleaks"}, gitleaksFlags, []string{"--log-opts=" + sha + "..HEAD", "."}),
 		stepGitleaksHistory: join([]string{"gitleaks"}, gitleaksFlags, []string{"."}),
+		stepGitleaksLine:    join([]string{"gitleaks"}, gitleaksFlags, []string{"--log-opts=" + sha, "."}),
 
 		stepTrufflehogRange: join([]string{"trufflehog", "git", "file://.", "--since-commit", sha, "--branch", "HEAD"}, trufflehogFlags,
 			[]string{"--exclude-paths=tmp/secret-scan/trufflehog-range/exclude-paths.txt"}),
@@ -41,6 +43,8 @@ func Test_command(t *testing.T) {
 			[]string{"--exclude-paths=tmp/secret-scan/trufflehog-range/exclude-paths.txt", "--json"}),
 		stepTrufflehogHistory:        join([]string{"trufflehog", "git", "file://."}, trufflehogFlags, []string{"--exclude-paths=tmp/secret-scan/trufflehog-history/exclude-paths.txt"}),
 		stepTrufflehogHistoryJSON:    join([]string{"trufflehog", "git", "file://."}, trufflehogFlags, []string{"--exclude-paths=tmp/secret-scan/trufflehog-history/exclude-paths.txt", "--json"}),
+		stepTrufflehogLine:           join([]string{"trufflehog", "git", "file://.", "--branch", sha}, trufflehogFlags, []string{"--exclude-paths=tmp/secret-scan/trufflehog-line/exclude-paths.txt"}),
+		stepTrufflehogLineJSON:       join([]string{"trufflehog", "git", "file://.", "--branch", sha}, trufflehogFlags, []string{"--exclude-paths=tmp/secret-scan/trufflehog-line/exclude-paths.txt", "--json"}),
 		stepTrufflehogFilesystem:     join([]string{"trufflehog", "filesystem", "."}, trufflehogFlags),
 		stepTrufflehogFilesystemJSON: join([]string{"trufflehog", "filesystem", "."}, trufflehogFlags, []string{"--json"}),
 
@@ -58,7 +62,7 @@ func Test_command(t *testing.T) {
 		})
 	}
 
-	for _, step := range []string{stepNumstatRange, stepGitleaksRange, stepTrufflehogRange, stepTrufflehogRangeJSON} {
+	for _, step := range []string{stepNumstatRange, stepGitleaksRange, stepTrufflehogRange, stepTrufflehogRangeJSON, stepNumstatLine, stepGitleaksLine, stepTrufflehogLine, stepTrufflehogLineJSON} {
 		for name, rev := range map[string]string{"空": "", "ref の名前": "HEAD", "短い sha": sha[:8], "選択肢の形": "--all", "大文字": strings.ToUpper(strings.Repeat("abcdef0123", 4))} {
 			t.Run(step+": rev が "+name+"なら起動せずに落ちる", func(t *testing.T) {
 				t.Parallel()

@@ -18,10 +18,19 @@ import (
 func Test_trufflehogExcludeFile(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, trufflehogRangeExclude, trufflehogExcludeFile(stepTrufflehogRange))
-	assert.Equal(t, trufflehogRangeExclude, trufflehogExcludeFile(stepTrufflehogRangeJSON))
-	assert.Equal(t, trufflehogHistoryExclude, trufflehogExcludeFile(stepTrufflehogHistory))
-	assert.Equal(t, trufflehogHistoryExclude, trufflehogExcludeFile(stepTrufflehogHistoryJSON))
+	for name, c := range map[string]struct{ step, want string }{
+		"範囲のテキストの段":            {stepTrufflehogRange, trufflehogRangeExclude},
+		"範囲の JSON の段":          {stepTrufflehogRangeJSON, trufflehogRangeExclude},
+		"全履歴のテキストの段":           {stepTrufflehogHistory, trufflehogHistoryExclude},
+		"全履歴の JSON の段":         {stepTrufflehogHistoryJSON, trufflehogHistoryExclude},
+		"線のテキストの段は線の抑止のファイル":   {stepTrufflehogLine, trufflehogLineExclude},
+		"線の JSON の段は線の抑止のファイル": {stepTrufflehogLineJSON, trufflehogLineExclude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, trufflehogExcludeFile(c.step))
+		})
+	}
 }
 
 func Test_trufflehogExcludes(t *testing.T) {
@@ -98,7 +107,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		s.passingCanaries()
 		run := r.runner(s)
 		run.environ = leaked(outer.dir)
-		require.NoError(t, runTrufflehogGit(nil, false, &bytes.Buffer{}, &bytes.Buffer{}, run))
+		require.NoError(t, runTrufflehogGit(nil, modeHistory, &bytes.Buffer{}, &bytes.Buffer{}, run))
 		assert.Equal(t, before, outer.snapshot())
 		calls := s.calls()
 		require.Len(t, calls, 3)
@@ -107,7 +116,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		}
 	})
 
-	for name, ranged := range map[string]bool{"全履歴": false, "範囲": true} {
+	for name, mode := range map[string]scanMode{"全履歴": modeHistory, "線": modeLine, "範囲": modeRange} {
 		t.Run(name+": 全履歴の抑止を解釈できなければ errExclude で、本走査を起動しない", func(t *testing.T) {
 			t.Parallel()
 			r, _ := rangeRepo(t)
@@ -115,10 +124,10 @@ func Test_runTrufflehogGit(t *testing.T) {
 			s := newScanner(t)
 			s.passingCanaries()
 			args := []string(nil)
-			if ranged {
+			if mode == modeRange {
 				args = []string{"-from", "HEAD~1"}
 			}
-			require.ErrorIs(t, runTrufflehogGit(args, ranged, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errExclude)
+			require.ErrorIs(t, runTrufflehogGit(args, mode, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errExclude)
 			for _, step := range s.steps() {
 				assert.NotContains(t, step, r.name()+" ", "本走査を起動した")
 			}
@@ -132,7 +141,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		s.passingCanaries()
 		s.set(stepTrufflehogRange, "out", "MAIN\n")
 		var stdout, log bytes.Buffer
-		require.NoError(t, runTrufflehogGit([]string{"-from", "HEAD~1", "-format", "text"}, true, &stdout, &log, r.runner(s)))
+		require.NoError(t, runTrufflehogGit([]string{"-from", "HEAD~1", "-format", "text"}, modeRange, &stdout, &log, r.runner(s)))
 
 		assert.Equal(t, "MAIN\n", stdout.String(), "canary の出力を stdout へ出した")
 		assert.Equal(t, []string{"canary-git " + stepTrufflehogRangeJSON, "canary-fs " + stepTrufflehogFilesystemJSON, r.name() + " " + stepTrufflehogRange}, s.steps())
@@ -154,7 +163,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		s.passingCanaries()
 		s.set(stepTrufflehogHistoryJSON+"@"+r.name(), "out", "{}\n")
 		var stdout bytes.Buffer
-		require.NoError(t, runTrufflehogGit([]string{"-format", "json"}, false, &stdout, &bytes.Buffer{}, r.runner(s)))
+		require.NoError(t, runTrufflehogGit([]string{"-format", "json"}, modeHistory, &stdout, &bytes.Buffer{}, r.runner(s)))
 		assert.Equal(t, "{}\n", stdout.String())
 		assert.Equal(t, []string{"canary-git " + stepTrufflehogHistoryJSON, "canary-fs " + stepTrufflehogFilesystemJSON, r.name() + " " + stepTrufflehogHistoryJSON}, s.steps())
 		assert.Empty(t, s.calls()[0].rev)
@@ -176,7 +185,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 			s := newScanner(t)
 			s.passingCanaries()
 			s.set(stepTrufflehogRange+"@"+r.name(), "rc", c.rc)
-			require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, true, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), c.want)
+			require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, modeRange, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), c.want)
 		})
 	}
 
@@ -198,7 +207,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 			s.set(c.key, "out", c.out)
 			s.set(c.key, "rc", c.rc)
 			var stdout bytes.Buffer
-			require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, true, &stdout, &bytes.Buffer{}, r.runner(s)), c.want)
+			require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, modeRange, &stdout, &bytes.Buffer{}, r.runner(s)), c.want)
 			for _, step := range s.steps() {
 				assert.NotEqual(t, r.name()+" "+stepTrufflehogRange, step, "本走査を起動した")
 			}
@@ -207,13 +216,64 @@ func Test_runTrufflehogGit(t *testing.T) {
 		})
 	}
 
+	t.Run("線: canary を線の段で走らせてから、HEAD を解決した sha と和集合の抑止で本走査を起動する", func(t *testing.T) {
+		t.Parallel()
+		r, from := rangeRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		s.set(stepTrufflehogLineJSON+"@"+r.name(), "out", "{}\n")
+		var stdout bytes.Buffer
+		require.NoError(t, runTrufflehogGit([]string{"-format", "json"}, modeLine, &stdout, &bytes.Buffer{}, r.runner(s)))
+		assert.Equal(t, "{}\n", stdout.String())
+		assert.Equal(t, []string{"canary-git " + stepTrufflehogLineJSON, "canary-fs " + stepTrufflehogFilesystemJSON, r.name() + " " + stepTrufflehogLineJSON}, s.steps())
+		calls := s.calls()
+		require.Len(t, calls, 3)
+		assert.Equal(t, r.head(), calls[2].rev, "本走査は HEAD を解決した完全な sha を受ける")
+		assert.NotEqual(t, from, calls[2].rev)
+		assert.Equal(t, s.read("head-"+stepTrufflehogLineJSON+"@canary-git"), calls[0].rev+"\n", "線の canary は偽のキーを足した HEAD の sha を受ける")
+		assert.Equal(t, "# base\n^base-excluded$\n# history\n^history-excluded$\n", s.read("exclude-"+stepTrufflehogLineJSON+"@"+r.name()),
+			"線の本走査は履歴にだけ残る検出の抑止も読む")
+		assert.Equal(t, "# base\n^base-excluded$\n# history\n^history-excluded$\n", s.read("exclude-"+stepTrufflehogLineJSON+"@canary-git"))
+		noWork(t, r.dir, "trufflehog-line")
+	})
+
+	t.Run("線: commit の無いリポジトリでは HEAD を解決できず、走査器を起動せずに落とす", func(t *testing.T) {
+		t.Parallel()
+		r := unbornRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		err := runTrufflehogGit(nil, modeLine, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s))
+		require.ErrorIs(t, err, errFromUnresolved)
+		assert.Contains(t, err.Error(), "push した commit（HEAD）")
+		assert.Nil(t, s.calls())
+		noWork(t, r.dir, "trufflehog-line")
+	})
+
+	t.Run("線: canary が検出しなければ、本走査を起動しない", func(t *testing.T) {
+		t.Parallel()
+		r, _ := rangeRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		s.set(stepTrufflehogLineJSON+"@canary-git", "rc", "0")
+		require.ErrorIs(t, runTrufflehogGit(nil, modeLine, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errCanary)
+		assert.Equal(t, []string{"canary-git " + stepTrufflehogLineJSON}, s.steps())
+	})
+
+	t.Run("線: -from は受けず errUsage で、走査器を起動しない", func(t *testing.T) {
+		t.Parallel()
+		r, _ := rangeRepo(t)
+		s := newScanner(t)
+		require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, modeLine, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errUsage)
+		assert.Nil(t, s.calls())
+	})
+
 	t.Run("範囲: 起点が空・解決できないなら、走査器を起動せずに落とす", func(t *testing.T) {
 		t.Parallel()
 		r, _ := rangeRepo(t)
 		for from, want := range map[string]error{"": errFromEmpty, "origin/does-not-exist": errFromUnresolved, "HEAD\nHEAD": errFromUnresolved} {
 			s := newScanner(t)
 			s.passingCanaries()
-			require.ErrorIs(t, runTrufflehogGit([]string{"-from", from}, true, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), want, from)
+			require.ErrorIs(t, runTrufflehogGit([]string{"-from", from}, modeRange, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), want, from)
 			assert.Nil(t, s.calls(), "%q で走査器を起動した", from)
 		}
 	})
@@ -223,7 +283,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		r, _ := rangeRepo(t)
 		require.NoError(t, os.Remove(filepath.Join(r.dir, trufflehogExcludeHistory)))
 		s := newScanner(t)
-		require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, true, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errInput)
+		require.ErrorIs(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, modeRange, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s)), errInput)
 		assert.Nil(t, s.calls())
 	})
 
@@ -236,7 +296,7 @@ func Test_runTrufflehogGit(t *testing.T) {
 		s.passingCanaries()
 		run := r.runner(s)
 		run.environ = leaked(outer.dir)
-		require.NoError(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, true, &bytes.Buffer{}, &bytes.Buffer{}, run))
+		require.NoError(t, runTrufflehogGit([]string{"-from", "HEAD~1"}, modeRange, &bytes.Buffer{}, &bytes.Buffer{}, run))
 		assert.Equal(t, before, outer.snapshot())
 		calls := s.calls()
 		assert.Equal(t, from, calls[2].rev)
