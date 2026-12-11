@@ -120,7 +120,6 @@ run "policies" {
       protect-governance-roles       = "SERVICE_CONTROL_POLICY"
       deny-guardduty-stop            = "SERVICE_CONTROL_POLICY"
       deny-detection-stop            = "SERVICE_CONTROL_POLICY"
-      protect-identity-center-roles  = "SERVICE_CONTROL_POLICY"
       deny-root-user                 = "SERVICE_CONTROL_POLICY"
       deny-iam-user                  = "SERVICE_CONTROL_POLICY"
       deny-baseline-stop             = "SERVICE_CONTROL_POLICY"
@@ -349,7 +348,6 @@ run "attachments" {
       "data-perimeter-prod-resources",
       "ec2-defaults",
       "deny-detection-stop",
-      "protect-identity-center-roles",
       "protect-governance-roles",
       "deny-root-user",
       "deny-guardduty-stop",
@@ -359,7 +357,7 @@ run "attachments" {
       "inspector-scans",
       "guardduty-enablement",
     ])
-    error_message = "PolicyStaging に付けるのは、試している deny-detection-stop・protect-identity-center-roles と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している deny-detection-stop と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試している policy は、PolicyStaging の外に付かない。
@@ -368,15 +366,10 @@ run "attachments" {
     error_message = "deny-detection-stop は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4）。"
   }
 
-  assert {
-    condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "protect-identity-center-roles" || a.policy_id == aws_organizations_policy.this["protect-identity-center-roles"].id } == { "protect-identity-center-roles/policy-staging" = "ou-exam-stagingx" } && aws_organizations_policy_attachment.this["protect-identity-center-roles/policy-staging"].policy_id == aws_organizations_policy.this["protect-identity-center-roles"].id
-    error_message = "protect-identity-center-roles は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4・決定5）。"
-  }
-
   # Identity Center は、メンバーで role と SAML provider を service-linked role で置く（SCP を受けない）ので、例外を置かない。
   # Action を * にすると、role の ARN を Resource に持つ引き受けまで文に入る（organization-baseline/ADR-0101 決定5）。
   assert {
-    condition = jsondecode(aws_organizations_policy.this["protect-identity-center-roles"].content).Statement == [{
+    condition = slice(jsondecode(aws_organizations_policy.this["protect-governance-roles"].content).Statement, 3, 5) == [{
       Sid      = "DenyIdentityCenterRoleChange"
       Effect   = "Deny"
       Action   = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
@@ -387,7 +380,12 @@ run "attachments" {
       Action   = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
       Resource = "arn:aws:iam::*:saml-provider/AWSSSO_*"
     }]
-    error_message = "protect-identity-center-roles は、メンバーの IAM Identity Center の role と SAML provider への書き込みの動詞を、例外なしに拒む2つの文です（organization-baseline/ADR-0101 決定5）。"
+    error_message = "protect-governance-roles の4つ目と5つ目の文は、メンバーの IAM Identity Center の role と SAML provider への書き込みの動詞を、例外なしに拒みます（organization-baseline/ADR-0101 決定5）。"
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_organizations_policy.this["protect-governance-roles"].content).Statement) == 5
+    error_message = "protect-governance-roles の文は、break-glass の role・StackSet の実行の role・立ち上げの読み取りの role・IAM Identity Center の role・SAML provider の5つです。"
   }
 
   # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
@@ -510,8 +508,8 @@ run "attachments" {
   }
 
   assert {
-    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "protect-identity-center-roles/policy-staging"]
-    error_message = "PolicyStaging で試している policy は deny-detection-stop と protect-identity-center-roles です。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging"]
+    error_message = "PolicyStaging で試している policy は deny-detection-stop です。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
