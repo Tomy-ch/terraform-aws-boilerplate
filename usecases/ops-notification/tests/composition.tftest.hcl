@@ -100,8 +100,13 @@ run "wiring" {
   }
 
   assert {
-    condition     = local.sns_args == { name = "t4bp-dev-ops-notification", kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab", publishers = toset(["budgets", "cloudwatch", "costalerts", "events"]) }
-    error_message = "modules/sns に、Topic の名前・鍵の key_arn・固定の送り手が渡っていません。"
+    condition     = local.sns_args == { name = "t4bp-dev-ops-notification", kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab", publishers = toset(["budgets", "cloudwatch", "costalerts", "events"]), publisher_name_prefix = "t4bp-" }
+    error_message = "modules/sns に、Topic の名前・鍵の key_arn・固定の送り手・project の alarm の接頭辞が渡っていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.us_east_1_topic.topic_policy).Statement : s.Condition if s.Sid == "DenyCloudWatchPublishFromOtherAlarms"] == [{ ArnNotLike = { "aws:SourceArn" = "arn:aws:cloudwatch:us-east-1:123456789012:alarm:t4bp-*" } }]
+    error_message = "us-east-1 の Topic の alarm を拒む Deny に、project の接頭辞が渡っていません。"
   }
 
   # 心拍と Chatbot の構成が Topic を指すことは、Policy Test（PLAN-NOTIFY-05・06）が plan の値で見る。

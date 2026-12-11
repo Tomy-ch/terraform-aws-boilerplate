@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton" }
+  replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton", security-tooling = "itst" }
   name_prefix             = "tabp-admin"
   env                     = "admin"
   bootstrap_read_role     = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
@@ -240,5 +240,19 @@ run "role_arns_do_not_read_computed_arn" {
   assert {
     condition     = output.role_arns["plan"] == "arn:aws:iam::123456789012:role/tabp-admin-ci-plan" && output.role_arns["apply_identity"] == "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
     error_message = "role_arns が、role の名前ではなく computed の arn から組まれています。"
+  }
+}
+
+run "oidc_provider_arn_does_not_read_computed_arn" {
+  command = plan
+
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws:iam::210987654321:oidc-provider/computed" }
+  }
+
+  assert {
+    condition     = output.oidc_provider_arn == "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+    error_message = "oidc_provider_arn が、issuer の URL ではなく computed の arn から組まれています。"
   }
 }

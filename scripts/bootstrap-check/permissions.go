@@ -558,6 +558,12 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 	inslr := iam + ":role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"
 	inAgentlessSlr := iam + ":role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless"
 	inAmiSlr := iam + ":role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
+	// 管理アカウントの GuardDuty の SLR（organization-baseline/ADR-0101 決定14）。名前で引く GetRole は、role が見えないと
+	// path を持たない ARN で評価される。
+	gdslr := iam + ":role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"
+	gdslrByName := iam + ":role/AWSServiceRoleForAmazonGuardDuty"
+	// どの role にも与えない、GuardDuty の SLR の更新・tag・削除（deployment-identity/ADR-0201 決定3）。
+	gdslrWrites := []string{"iam:UpdateRole", "iam:UpdateRoleDescription", "iam:TagRole", "iam:UntagRole", "iam:DeleteServiceLinkedRole", "iam:GetServiceLinkedRoleDeletionStatus"}
 	delegatedRegional := []string{"guardduty:EnableOrganizationAdminAccount", "guardduty:DisableOrganizationAdminAccount", "inspector2:EnableDelegatedAdminAccount", "inspector2:DisableDelegatedAdminAccount", "macie2:EnableOrganizationAdminAccount", "macie2:DisableOrganizationAdminAccount"}
 	delegatedLists := []string{"guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "macie2:ListOrganizationAdminAccounts"}
 	// 委任管理者の指定の読み取りは、plan と apply-identity の role が共有する governance-read-3 に置く（deployment-identity/ADR-0201 決定7・21）。
@@ -809,6 +815,15 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				sim(explicitDeny, apply, orgAccount, "organizations:RegisterDelegatedAdministrator", "organizations:DeregisterDelegatedAdministrator"),
 				sim(explicitDeny, apply, gp2, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, gr3, "iam:CreatePolicyVersion"),
+				sim(allowed, plan, gdslr, "iam:GetRole"),
+				sim(allowed, ai, gdslr, "iam:GetRole"),
+				simCtx(implicitDeny, plan, gdslr, serviceName("guardduty.amazonaws.com"), "iam:CreateServiceLinkedRole"),
+				sim(allowed, plan, gdslrByName, "iam:GetRole"),
+				sim(allowed, ai, gdslrByName, "iam:GetRole"),
+				simCtx(implicitDeny, apply, gdslr, serviceName("guardduty.amazonaws.com"), "iam:CreateServiceLinkedRole"),
+				sim(implicitDeny, ai, gdslr, gdslrWrites...),
+				sim(implicitDeny, plan, gdslr, gdslrWrites...),
+				sim(implicitDeny, apply, gdslr, gdslrWrites...),
 			},
 			gate: gateDelegatedAdmin,
 			gated: []simRow{
@@ -833,6 +848,9 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(implicitDeny, ai, inslr, serviceName("guardduty.amazonaws.com"), "iam:CreateServiceLinkedRole"),
 				simCtx(allowed, ai, inAgentlessSlr, serviceName("agentless.inspector2.amazonaws.com"), "iam:CreateServiceLinkedRole"),
 				simCtx(allowed, ai, inAmiSlr, serviceName("ami.inspector2.amazonaws.com"), "iam:CreateServiceLinkedRole"),
+				simCtx(allowed, ai, gdslr, serviceName("guardduty.amazonaws.com"), "iam:CreateServiceLinkedRole"),
+				simCtx(implicitDeny, ai, gdslr, serviceName("inspector2.amazonaws.com"), "iam:CreateServiceLinkedRole"),
+				sim(implicitDeny, ai, gdslr, "iam:CreateServiceLinkedRole"),
 			},
 			absentNote:  "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）",
 			unknownNote: "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない",

@@ -31,6 +31,7 @@ decl := {
 		"private-aws-access": {"prefix": "itpa", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-private-aws-access\"]"])]},
 		"image-registry": {"prefix": "itir", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-image-registry\"]"])]},
 		"ops-notification": {"prefix": "iton"},
+		"security-tooling": {"prefix": "itst"},
 	},
 }
 
@@ -98,7 +99,11 @@ schedule_denial := {"Sid": "DenyResidentSchedules", "Effect": "Deny", "Action": 
 
 chat_denial := {"Sid": "DenyResidentChatConfigurations", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*"}
 
-resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial]
+events_denial := {"Sid": "DenyResidentEventRules", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:events:*:111111111111:rule/tabp-*"}
+
+sqs_denial := {"Sid": "DenyResidentQueues", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"}
+
+resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial, events_denial, sqs_denial]
 
 # resource type を持たない Action は Resource "*" の文で許す。
 unscoped := [{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
@@ -269,25 +274,26 @@ test_violation_replica_usecases_malformed if {
 	every u in [
 		{},
 		[],
-		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
+		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
 		{"state-backend": {"prefix": "itsb"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "aeitx"}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-private-aws-access\"]"]}, "ops-notification": {"prefix": "zzon"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "aeitx"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-private-aws-access\"]"]}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "security-tooling": {"prefix": "zzst"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}},
 	] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(usecases_message, msgs)
@@ -298,7 +304,7 @@ test_violation_replica_usecases_malformed if {
 
 # 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
 test_violation_prefix_follows_declaration if {
-	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}}))
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}}))
 	not fixture.has(usecases_message, msgs)
 	fixture.has("[PLAN-CLEAN-03]", msgs)
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
@@ -308,7 +314,7 @@ test_violation_prefix_follows_declaration if {
 # 接頭辞の長さの境界（2文字と8文字）は受ける。
 test_pass_prefix_length_bounds if {
 	every prefix in ["it", "itsbitsb"] {
-		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}})))
+		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}, "private-aws-access": {"prefix": "paws"}, "ops-notification": {"prefix": "zzon"}, "security-tooling": {"prefix": "zzst"}})))
 	}
 }
 
@@ -763,6 +769,7 @@ test_violation_allow_on_account_baseline_replica if {
 		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 	] {
 		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+
 		# region が決まらない入力でも黙らない。
 		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
 	}
@@ -1118,7 +1125,7 @@ ops_resident := {"DenyResidentTopics": "topic", "DenyResidentSchedules": "schedu
 
 only_ops_resident_missing(msgs, kind) if {
 	fixture.has(resident_message(kind), msgs)
-	every other in {"topic", "schedule", "chat", "Logs", "alarm", "trail", "S3", "IAM", "alias", "key"} - {kind} {
+	every other in {"topic", "schedule", "chat", "rule", "queue", "Logs", "alarm", "trail", "S3", "IAM", "alias", "key"} - {kind} {
 		not fixture.has(resident_message(other), msgs)
 	}
 }
@@ -1156,6 +1163,7 @@ test_violation_allow_on_ops_notification_replica if {
 		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}},
 	] {
 		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+
 		# region が決まらない入力でも黙らない。
 		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
 	}
@@ -1176,4 +1184,107 @@ test_violation_ops_schedule_denial_form_dropped if {
 		x := object.union(schedule_denial, {"Resource": [r | some r in schedule_denial.Resource; r != dropped]})
 		only_ops_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentSchedules", x))), "schedule")
 	}
+}
+
+# --- security-tooling の複製（常駐を守る Deny と、掃除が消さない usecase） ---
+
+st_resident := {"DenyResidentEventRules": "rule", "DenyResidentQueues": "queue"}
+
+test_violation_security_tooling_resident_deny_missing if {
+	every sid, kind in st_resident {
+		only_ops_resident_missing(messages_for(input_with(without(valid, sid))), kind)
+	}
+}
+
+test_violation_security_tooling_resident_deny_weakened if {
+	every c in [
+		["DenyResidentEventRules", object.union(events_denial, {"Resource": "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-*"}), "rule"],
+		["DenyResidentEventRules", object.union(events_denial, {"Resource": "arn:aws:events:*:111111111111:rule/tabp-security-sec-guardduty"}), "rule"],
+		["DenyResidentEventRules", object.union(events_denial, {"Action": ["events:DeleteRule", "events:PutRule"]}), "rule"],
+		["DenyResidentEventRules", object.union(events_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}), "rule"],
+		["DenyResidentQueues", object.union(sqs_denial, {"Resource": "arn:aws:sqs:ap-northeast-1:111111111111:tabp-*"}), "queue"],
+		["DenyResidentQueues", object.union(sqs_denial, {"Action": "sqs:DeleteQueue"}), "queue"],
+		["DenyResidentQueues", object.union(sqs_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}), "queue"],
+	] {
+		only_ops_resident_missing(messages_for(input_with(replaced(valid, c[0], c[1]))), c[2])
+	}
+}
+
+test_violation_allow_on_security_tooling_replica if {
+	named := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase security-tooling の複製の名前（itst*）か tag の値を名指しています", [policy_address])
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": ["events:DeleteRule", "events:RemoveTargets"], "Resource": "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "sqs:DeleteQueue", "Resource": "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "sns:DeleteTopic", "Resource": "arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "cloudwatch:DeleteAlarms", "Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-failed"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-sec-guardduty-dlq"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}},
+	] {
+		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+
+		# region が決まらない入力でも黙らない。
+		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
+	}
+}
+
+cleanup_closed_set_message(label) := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy の Deny（%s）が、決定24 の Deny の一覧のどの文とも", [policy_address, label])
+
+# 常駐 ARN の有無だけを検査すると、同じ Deny に複製 ARN を足しても通る。両 role に同じ文を置き、両 role の一致の検査と切り分ける。
+test_violation_cleanup_denial_widened_to_replica if {
+	every c in [
+		[events_denial, "arn:aws:events:ap-northeast-1:111111111111:rule/itst*-security-sec-guardduty"],
+		[sqs_denial, "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"],
+		[topic_denial, "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"],
+	] {
+		x := object.union(c[0], {"Resource": [c[0].Resource, c[1]]})
+		msgs := messages_for(with_both(replaced(valid, c[0].Sid, x), replaced(resident_denials, c[0].Sid, x)))
+		fixture.has(cleanup_closed_set_message(sprintf("Sid %s", [c[0].Sid])), msgs)
+		not fixture.has(differs_message_exact(x), msgs)
+	}
+}
+
+differs_message_exact(x) := sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny %s が", [policy_address, json.marshal(x)])
+
+custom_bus_denial := {"Sid": "DenyCustomBusRules", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:events:*:111111111111:rule/*/*"}
+
+integration_with_custom_bus := integration_policy(array.concat(resident_denials, [custom_bus_denial, {"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]))
+
+custom_bus_input(statements) := fixture.plan([role, policy(statements), integration_with_custom_bus, plan_policy, exclusive([])])
+
+test_pass_custom_bus_denial_only_in_integration if {
+	count(messages_for(custom_bus_input(valid))) == 0
+}
+
+# 検証の role にだけ置く Deny は、Sid と Resource の綴りに依らず、掃除の role に置けない。両 role に同じ文を置いても落ちる。
+test_violation_custom_bus_denial_copied_to_cleanup if {
+	every x in [
+		custom_bus_denial,
+		object.union(custom_bus_denial, {"Sid": "Other"}),
+		object.union(custom_bus_denial, {"Resource": "arn:aws:events:*:111111111111:rule/?*/*"}),
+		object.remove(custom_bus_denial, ["Sid"]),
+	] {
+		msgs := messages_for(with_both(array.concat(valid, [x]), array.concat(resident_denials, [x])))
+		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy の Deny（", [policy_address]), msgs)
+	}
+	fixture.has(cleanup_closed_set_message("Sid Other"), messages_for(custom_bus_input(array.concat(valid, [object.union(custom_bus_denial, {"Sid": "Other"})]))))
+}
+
+# Action の "?" は "*" の1文字に当たるが、すべての Action ではない。
+test_violation_cleanup_resident_denial_action_not_all if {
+	every c in [[events_denial, "rule"], [sqs_denial, "queue"]] {
+		fixture.has(resident_message(c[1]), messages_for(input_with(replaced(valid, c[0].Sid, object.union(c[0], {"Action": "?"})))))
+	}
+}
+
+# 検証の role にだけ置く鍵の lockout の迂回の Deny を、両 role に同じ形で置くと、掃除の role の一覧の外として落ちる。
+test_violation_lockout_denial_in_cleanup if {
+	x := {"Sid": "DenyLockoutSafetyBypass", "Effect": "Deny", "Action": ["kms:CreateKey", "kms:PutKeyPolicy"], "Resource": "*", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}}
+	msgs := messages_for(with_both(array.concat(valid, [x]), array.concat(resident_denials, [x])))
+	fixture.has(cleanup_closed_set_message("Sid DenyLockoutSafetyBypass"), msgs)
+	not fixture.has(differs_message_exact(x), msgs)
+}
+
+test_violation_cleanup_denial_missing if {
+	fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy に、決定24 の Deny（Action [\"*\"]、NotAction []、Resource [\"arn:aws:sqs:*:111111111111:tabp-*\"]", [policy_address]), messages_for(input_with(without(valid, "DenyResidentQueues"))))
 }

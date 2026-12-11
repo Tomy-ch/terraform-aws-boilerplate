@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa", image-registry = "itir", ops-notification = "iton", security-tooling = "itst" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -49,7 +49,7 @@ run "cleanup_role_in_sandbox" {
       "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
       "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
       "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-      "DenyResidentSchedules", "DenyResidentChatConfigurations",
+      "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
       "DescribeRegions", "ListAccountAliases", "DescribeOrganization", "ReadAccountIdsParameter",
     ]
     error_message = "掃除の role の文が、決定24 の並びになっていません。"

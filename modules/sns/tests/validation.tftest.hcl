@@ -14,6 +14,8 @@ variables {
   name        = "tabp-dev-ops-notification"
   kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   publishers  = ["cloudwatch"]
+
+  publisher_name_prefix = "tabp-"
 }
 
 run "name_accepts_256_characters" {
@@ -128,7 +130,8 @@ run "publishers_accepts_empty" {
   command = plan
 
   variables {
-    publishers = []
+    publishers            = []
+    publisher_name_prefix = null
   }
 }
 
@@ -176,6 +179,102 @@ run "publishers_accepts_costalerts" {
   command = plan
 
   variables {
+    publishers            = ["costalerts"]
+    publisher_name_prefix = null
+  }
+}
+
+run "publisher_name_prefix_accepts_dash_only" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "-"
+  }
+}
+
+run "publisher_name_prefix_accepts_63_characters" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "${format("%062d", 0)}-"
+  }
+}
+
+run "publisher_name_prefix_rejects_64_characters" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "${format("%063d", 0)}-"
+  }
+
+  expect_failures = [var.publisher_name_prefix]
+}
+
+run "publisher_name_prefix_rejects_without_trailing_dash" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "tabp"
+  }
+
+  expect_failures = [var.publisher_name_prefix]
+}
+
+run "publisher_name_prefix_rejects_empty" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = ""
+  }
+
+  expect_failures = [var.publisher_name_prefix]
+}
+
+run "publisher_name_prefix_rejects_wildcard" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "tabp*-"
+  }
+
+  expect_failures = [var.publisher_name_prefix]
+}
+
+run "publisher_name_prefix_rejects_non_ascii" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = "タブ-"
+  }
+
+  expect_failures = [var.publisher_name_prefix]
+}
+
+run "rejects_cloudwatch_without_publisher_name_prefix" {
+  command = plan
+
+  variables {
+    publisher_name_prefix = null
+  }
+
+  expect_failures = [aws_sns_topic_policy.this]
+}
+
+run "rejects_publisher_name_prefix_without_named_publisher" {
+  command = plan
+
+  variables {
     publishers = ["costalerts"]
+  }
+
+  expect_failures = [aws_sns_topic_policy.this]
+}
+
+run "accepts_no_publisher_name_prefix_without_named_publisher" {
+  command = plan
+
+  variables {
+    publishers            = ["costalerts"]
+    publisher_name_prefix = null
   }
 }

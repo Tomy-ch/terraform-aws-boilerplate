@@ -168,6 +168,15 @@ var (
 		"apply arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111: 2 件が explicitDeny",
 		"apply $policy/apply-identity-governance-2: 1 件が explicitDeny",
 		"apply $policy/governance-read-3: 1 件が explicitDeny",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
+		"plan $iam:role/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply-identity $iam:role/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
+		"apply $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
 	}
 	permDelegatedGatedDescs = []string{
 		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=guardduty.amazonaws.com]: 2 件が allowed",
@@ -191,6 +200,9 @@ var (
 		"apply-identity $iam:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2 [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
 		"apply-identity $iam:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless [iam:AWSServiceName=agentless.inspector2.amazonaws.com]: 1 件が allowed",
 		"apply-identity $iam:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami [iam:AWSServiceName=ami.inspector2.amazonaws.com]: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=inspector2.amazonaws.com]: 1 件が implicitDeny",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が implicitDeny",
 	}
 	permIdentityCenterDescs = []string{
 		"apply-identity $policy/apply-identity-governance-3: 7 件が allowed",
@@ -356,7 +368,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase     = 169
+	permissionsBase     = 178
 	identityCenterGated = 21
 	// governance-4 が付いていないときだけ評価する行の数と、付き方を決められないときの注記。
 	keyPropertyRows      = 2
@@ -365,7 +377,7 @@ const (
 	keyPropertyUnknown   = "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない"
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 39
-	delegatedGated       = 21
+	delegatedGated       = 24
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
 	workloadGatedCount   = 30
@@ -577,6 +589,15 @@ var permRowActions = []string{
 	"organizations:RegisterDelegatedAdministrator organizations:DeregisterDelegatedAdministrator",
 	"iam:CreatePolicyVersion",
 	"iam:CreatePolicyVersion",
+	"iam:GetRole",
+	"iam:GetRole",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:GetRole",
+	"iam:GetRole",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
 	"organizations:RegisterDelegatedAdministrator organizations:DeregisterDelegatedAdministrator ; organizations:ServicePrincipal = guardduty.amazonaws.com (string)",
 	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = config.amazonaws.com (string)",
 	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = sso.amazonaws.com (string)",
@@ -598,6 +619,9 @@ var permRowActions = []string{
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = agentless.inspector2.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = ami.inspector2.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = inspector2.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole",
 	// IAM Identity Center
 	"$manage",
 	"$manage",

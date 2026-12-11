@@ -10,6 +10,7 @@ mock_provider "aws" {
 variables {
   name               = "tabp-sandbox-ops-notification-us-east-1"
   heartbeat_role_arn = "arn:aws:iam::123456789012:role/tabp-sandbox-ops-heartbeat"
+  alarm_name_prefix  = "tabp-"
 }
 
 run "rejects_name_with_slash" {
@@ -94,4 +95,24 @@ run "rejects_partition_outside_aws" {
   }
 
   expect_failures = [aws_kms_key.this]
+}
+
+run "alarm_name_prefix_rejects_without_trailing_dash" {
+  command = plan
+
+  variables {
+    alarm_name_prefix = "tabp"
+  }
+
+  expect_failures = [var.alarm_name_prefix]
+}
+
+run "alarm_name_prefix_rejects_wildcard" {
+  command = plan
+
+  variables {
+    alarm_name_prefix = "tabp*-"
+  }
+
+  expect_failures = [var.alarm_name_prefix]
 }

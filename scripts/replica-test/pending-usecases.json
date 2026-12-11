@@ -1,3 +1,4 @@
 [
-  { "usecase": "ops-notification", "expires": "2027-01-08" }
+  { "usecase": "ops-notification", "expires": "2027-01-08" },
+  { "usecase": "security-tooling", "expires": "2027-03-10" }
 ]

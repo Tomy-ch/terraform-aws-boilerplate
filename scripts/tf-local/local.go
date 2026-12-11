@@ -174,7 +174,7 @@ func permissionsCommand(ctx context.Context, root string, operands []string) *ex
 		return cmd
 	}
 
-	return exec.CommandContext(ctx, bin, "plan-permissions", "-plan", "plan.json", "-decl", "decl.json", "-project="+operands[0], "-region="+operands[1]) //nolint:gosec // G204: 道具は tmp/bin の bootstrap-check、option はリテラルで、project と region は呼び出し側が形を確かめた値を option の値にだけ置く
+	return exec.CommandContext(ctx, bin, "plan-permissions", "-plan", "plan.json", "-decl", "decl.json", "-detail", permissionsDetail, "-project="+operands[0], "-region="+operands[1]) //nolint:gosec // G204: 道具は tmp/bin の bootstrap-check、option はリテラルで、project と region は呼び出し側が形を確かめた値を option の値にだけ置く
 }
 
 // localEnv は、aws と terraform に渡す環境です。資格情報・引数・対象の state・provider を変える変数を外し

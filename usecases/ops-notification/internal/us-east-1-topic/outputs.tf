@@ -10,3 +10,8 @@ output "key_policy" {
   description = "Key Policy の文書（JSON の文字列）。呼び出し側のテストが文を確かめるための出力。"
   value       = aws_kms_key_policy.this.policy
 }
+
+output "topic_policy" {
+  description = "Topic Policy の文書（JSON の文字列）。呼び出し側のテストが CloudWatch の Deny の接頭辞を確かめるための出力。"
+  value       = aws_sns_topic_policy.this.policy
+}

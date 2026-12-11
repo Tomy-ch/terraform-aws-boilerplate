@@ -10,6 +10,7 @@ mock_provider "aws" {
 variables {
   name               = "tabp-sandbox-ops-notification-us-east-1"
   heartbeat_role_arn = "arn:aws:iam::123456789012:role/tabp-sandbox-ops-heartbeat"
+  alarm_name_prefix  = "tabp-"
 }
 
 run "region" {

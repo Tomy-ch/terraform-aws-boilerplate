@@ -14,6 +14,8 @@ variables {
   name        = "tabp-dev-ops-notification"
   kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   publishers  = ["cloudwatch"]
+
+  publisher_name_prefix = "tabp-"
 }
 
 run "fixes_topic_attributes" {

@@ -222,7 +222,7 @@ func destroyed(t *testing.T) map[string]replicatest.Result {
 }
 
 // forbidden は、公開の面に出てはならない合成の値。
-var forbidden = []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"}
+var forbidden = []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, eventsRun, eventsPast, "security-sec-guardduty", "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"}
 
 func assertPublic(t *testing.T, out string) {
 	t.Helper()
@@ -317,4 +317,14 @@ func diagLine(t *testing.T, summary, detail, address string) string {
 
 func sdkError(service, operation string, status int, code string) string {
 	return fmt.Sprintf("operation error %s: %s, https response error StatusCode: %d, RequestID: R, HostID: H, api error %s: x", service, operation, status, code)
+}
+
+// parentsOf は、親の名前だけを持つ（id を持たない）子の列。
+func parentsOf(names ...string) []child {
+	out := make([]child, 0, len(names))
+	for _, n := range names {
+		out = append(out, child{parent: n})
+	}
+
+	return out
 }
