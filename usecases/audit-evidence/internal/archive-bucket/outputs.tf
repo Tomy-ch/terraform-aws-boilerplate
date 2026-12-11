@@ -22,3 +22,8 @@ output "force_destroy" {
   description = "destroy のとき保持中の版を含む object を消すか。"
   value       = aws_s3_bucket.this.force_destroy
 }
+
+output "bucket_policy" {
+  description = "Bucket Policy の文書。usecase が渡した読み手の配線を Unit Test が見る。"
+  value       = aws_s3_bucket_policy.this.policy
+}

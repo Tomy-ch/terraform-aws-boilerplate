@@ -72,6 +72,8 @@ module "audit_evidence" {
   access_log_retention_days = 365
   notify_topic_arn          = module.ops_notification.topic_arn
   permissions_boundary_arn  = local.audit_evidence_boundary_arn
+  # 証跡を読む調査用の role は、security のアカウントの security-tooling が作る（security-tooling/ADR-0501）。
+  audit_reader_account_id = local.account_ids["security"]
 }
 
 module "finops" {

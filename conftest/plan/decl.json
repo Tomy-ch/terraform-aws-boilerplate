@@ -1387,6 +1387,7 @@
         ]
       },
       "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
+      "cross_account_readers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
       "named_administrators": ["module.organization_baseline.module.ec2_report.aws_kms_key_policy.this"],
       "named_user_statement_sids": ["BootstrapExecutorKeyAdministration"]
     },
@@ -1449,6 +1450,11 @@
           "module.account_baseline_admin": "admin"
         }
       }
+    },
+    "audit_evidence_reader": {
+      "fixed": {"audit-evidence": "222222222222"},
+      "shared": {"address": "data.aws_ssm_parameter.account_ids", "key": "security", "roots": ["log-archive-workload"]},
+      "optional_roots": []
     },
     "audit_evidence": {
       "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",
