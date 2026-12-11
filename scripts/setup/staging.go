@@ -71,7 +71,6 @@ var stagingProbePlan = stagingPlan{
 		{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
-		{"DenyIdentityCenterRoleChange", "存在しない role は path を持たず、名前だけを取る要求では Resource に path が入らない。path を取る iam:CreateRole は打たない（所有者の決定、#821）。既存の Identity Center の role への要求は、Identity Center の保護より先に SCP の拒否が応答に出ることを確かめられない。文の形は PLAN-ORG-16 と Unit Test が見る"},
 		{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
 	},
 }
@@ -834,25 +833,6 @@ var stagingProbes = []stagingProbe{
 	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
 	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
-	absentProbe(stagingProbe{
-		policy: "protect-identity-center-roles", sid: "DenyIdentityCenterSamlProviderChange", action: "iam:DeleteSAMLProvider", operation: "DeleteSAMLProvider",
-		resource: identityCenterProbeSamlARN,
-		args: func(n stagingNames) []string {
-			return []string{"iam", "delete-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
-		},
-	}, "NoSuchEntity", "GetSAMLProvider", func(n stagingNames) []string {
-		return []string{"iam", "get-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
-	}, func(n stagingNames) string { return "SAML provider " + identityCenterProbeSamlName(n) }),
-}
-
-// identityCenterProbeSamlName は、IAM Identity Center の SAML provider の名前の形をした、存在しないはずの名前。
-func identityCenterProbeSamlName(n stagingNames) string {
-	return "AWSSSO_" + n.probeName() + "_DO_NOT_DELETE"
-}
-
-// identityCenterProbeSamlARN は、identityCenterProbeSamlName の SAML provider の ARN。
-func identityCenterProbeSamlARN(n stagingNames) string {
-	return n.arn("iam", "", "saml-provider/"+identityCenterProbeSamlName(n))
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。

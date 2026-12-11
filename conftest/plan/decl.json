@@ -1019,7 +1019,6 @@
         "protect-governance-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-governance-roles\"]",
         "deny-guardduty-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-guardduty-stop\"]",
         "deny-detection-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-detection-stop\"]",
-        "protect-identity-center-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-identity-center-roles\"]",
         "deny-root-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-root-user\"]",
         "deny-iam-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-iam-user\"]",
         "deny-baseline-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-baseline-stop\"]",
@@ -1054,9 +1053,6 @@
           "PolicyStaging"
         ],
         "deny-detection-stop": [
-          "PolicyStaging"
-        ],
-        "protect-identity-center-roles": [
           "PolicyStaging"
         ],
         "deny-root-user": [

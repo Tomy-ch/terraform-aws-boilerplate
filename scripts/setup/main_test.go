@@ -93,7 +93,6 @@ func Test_entries(t *testing.T) {
 				"guardduty update-filter", "inspector2 update-filter", "macie2 update-findings-filter", "securityhub delete-finding-aggregator",
 				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
 				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
-				"iam delete-saml-provider",
 			},
 			"account-baseline-preflight-check": nil,
 			"account-baseline-deny-probe": {
