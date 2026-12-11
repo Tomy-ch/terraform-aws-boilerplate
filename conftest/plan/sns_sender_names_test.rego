@@ -1,0 +1,120 @@
+package plan.sns_sender_names_test
+
+import data.plan.fixture
+import data.plan.sns_sender_names as p
+
+topic := "arn:aws:sns:ap-northeast-1:123456789012:tabp-sandbox-ops-notification"
+
+statement(sid, effect, service, condition) := {"Sid": sid, "Effect": effect, "Principal": {"Service": service}, "Action": "sns:Publish", "Resource": topic, "Condition": condition}
+
+allow(service) := statement(sprintf("Allow%s", [service]), "Allow", service, {"StringEquals": {"aws:SourceAccount": "123456789012"}})
+
+policy_doc(statements) := {
+	"address": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
+	"type": "aws_sns_topic_policy",
+	"change": {
+		"actions": ["create"], "after": {"arn": topic, "policy": json.marshal({"Version": "2012-10-17", "Statement": array.concat(
+			[{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": topic, "Condition": {"Bool": {"aws:SecureTransport": "false"}}}],
+			statements,
+		)})},
+		"after_unknown": {},
+	},
+}
+
+budget_deny := statement("DenyBudgetsPublishFromOtherBudgets", "Deny", "budgets.amazonaws.com", {"ArnNotLike": {"aws:SourceArn": "arn:aws:budgets::123456789012:budget/tabp-*"}})
+
+rule_deny := statement("DenyEventsPublishFromOtherRules", "Deny", "events.amazonaws.com", {"ArnNotLike": {"aws:SourceArn": "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-*"}})
+
+good_policy := policy_doc([budget_deny, rule_deny, allow("budgets.amazonaws.com"), allow("events.amazonaws.com")])
+
+topic_rc := {"address": "module.ops_notification.module.sns.aws_sns_topic.this", "type": "aws_sns_topic", "change": {"actions": ["update"], "after": {"arn": topic, "policy": null}, "after_unknown": {}}}
+
+budget(name, topics) := {
+	"address": "module.finops.module.budget.aws_budgets_budget.this",
+	"type": "aws_budgets_budget",
+	"change": {
+		"actions": ["create"], "after": {"name": name, "notification": [
+			{"notification_type": "ACTUAL", "subscriber_sns_topic_arns": topics},
+			{"notification_type": "FORECASTED", "subscriber_sns_topic_arns": topics},
+		]},
+		"after_unknown": {},
+	},
+}
+
+target(rule, arn) := {
+	"address": "module.notification.aws_cloudwatch_event_target.this",
+	"type": "aws_cloudwatch_event_target",
+	"change": {"actions": ["create"], "after": {"rule": rule, "arn": arn}, "after_unknown": {}},
+}
+
+budget01 := "[PLAN-SNSNAME-01] p.json: module.finops.module.budget.aws_budgets_budget.this"
+
+rule02 := "[PLAN-SNSNAME-02] p.json: module.notification.aws_cloudwatch_event_target.this"
+
+test_pass_names_within_topic_prefix if {
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy, budget("tabp-sandbox-monthly-cost", [topic]), target("tabp-security-sec-guardduty", topic)])
+}
+
+test_pass_no_budget_or_target if {
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy])
+}
+
+test_pass_sender_to_topic_outside_plan if {
+	other := "arn:aws:sns:ap-northeast-1:123456789012:other-topic"
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy, budget("itae1-x", [other]), target("itae1-x", other)])
+}
+
+test_violation_budget_name_outside_topic_prefix if {
+	msgs := p.deny with input as fixture.plan([topic_rc, good_policy, budget("itae1-sandbox-monthly-cost", [topic])])
+	fixture.has(sprintf("%s の名前 itae1-sandbox-monthly-cost が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、通知が拒まれます", [budget01, topic]), msgs)
+}
+
+test_violation_rule_name_outside_topic_prefix if {
+	msgs := p.deny with input as fixture.plan([topic_rc, good_policy, target("itae1-security-sec-guardduty", topic)])
+	fixture.has(sprintf("%s の rule itae1-security-sec-guardduty が、%s の Topic Policy の Deny の接頭辞 tabp- で始まらないので、通知が拒まれます", [rule02, topic]), msgs)
+}
+
+test_violation_name_prefix_is_not_substring if {
+	every name in ["xtabp-sandbox", "tabp", ""] {
+		fixture.has(budget01, p.deny) with input as fixture.plan([topic_rc, good_policy, budget(name, [topic])])
+		fixture.has(rule02, p.deny) with input as fixture.plan([topic_rc, good_policy, target(name, topic)])
+	}
+}
+
+test_violation_unknown_budget_attributes if {
+	every attr in ["name", "notification"] {
+		rc := json.patch(budget("tabp-x", [topic]), [{"op": "replace", "path": "/change/after_unknown", "value": {attr: true}}])
+		fixture.has(sprintf("%s の %s が plan で決まらない", [budget01, attr]), p.deny) with input as fixture.plan([topic_rc, good_policy, rc])
+	}
+}
+
+test_violation_unknown_target_attributes if {
+	every attr in ["arn", "rule"] {
+		rc := json.patch(target("tabp-x", topic), [{"op": "replace", "path": "/change/after_unknown", "value": {attr: true}}])
+		fixture.has(sprintf("%s の %s が plan で決まらない", [rule02, attr]), p.deny) with input as fixture.plan([topic_rc, good_policy, rc])
+	}
+}
+
+# 宛先の Topic が同じ plan に在るのに、送り手の Deny を読めない（Policy が無い・その送り手の Deny が無い・接頭辞が違う）と、名前の
+# 検査が黙る。
+test_violation_topic_in_plan_without_readable_sender_deny if {
+	every policies in [
+		[],
+		[policy_doc([allow("budgets.amazonaws.com"), allow("events.amazonaws.com")])],
+		[policy_doc([
+			json.patch(budget_deny, [{"op": "replace", "path": "/Condition/ArnNotLike/aws:SourceArn", "value": "arn:aws:budgets::123456789012:budget/other-*"}]),
+			json.patch(rule_deny, [{"op": "replace", "path": "/Condition/ArnNotLike/aws:SourceArn", "value": "arn:aws:events:ap-northeast-1:123456789012:rule/other-*"}]),
+		])],
+	] {
+		msgs := p.deny with input as fixture.plan(array.concat(array.concat([topic_rc], policies), [budget("tabp-x", [topic]), target("tabp-x", topic)]))
+		fixture.has(sprintf("%s の宛先 %s の Topic Policy から、Budgets の Deny の接頭辞を同じ plan で読めない", [budget01, topic]), msgs)
+		fixture.has(sprintf("%s の宛先 %s の Topic Policy から、EventBridge の Deny の接頭辞を同じ plan で読めない", [rule02, topic]), msgs)
+	}
+}
+
+test_violation_only_cloudwatch_deny_does_not_cover_other_senders if {
+	only_alarm := policy_doc([statement("DenyCloudWatchPublishFromOtherAlarms", "Deny", "cloudwatch.amazonaws.com", {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}})])
+	msgs := p.deny with input as fixture.plan([topic_rc, only_alarm, budget("tabp-x", [topic]), target("tabp-x", topic)])
+	fixture.has(budget01, msgs)
+	fixture.has(rule02, msgs)
+}

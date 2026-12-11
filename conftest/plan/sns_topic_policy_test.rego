@@ -35,7 +35,25 @@ alarm_deny := {
 	"Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*"}},
 }
 
-good := [tls_statement, alarm_deny, allow("budgets"), allow("cloudwatch"), allow("costalerts"), allow("events")]
+rule_deny := {
+	"Sid": "DenyEventsPublishFromOtherRules",
+	"Effect": "Deny",
+	"Principal": {"Service": "events.amazonaws.com"},
+	"Action": "sns:Publish",
+	"Resource": arn,
+	"Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-*"}},
+}
+
+budget_deny := {
+	"Sid": "DenyBudgetsPublishFromOtherBudgets",
+	"Effect": "Deny",
+	"Principal": {"Service": "budgets.amazonaws.com"},
+	"Action": "sns:Publish",
+	"Resource": arn,
+	"Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:budgets::123456789012:budget/tabp-*"}},
+}
+
+good := [tls_statement, budget_deny, alarm_deny, rule_deny, allow("budgets"), allow("cloudwatch"), allow("costalerts"), allow("events")]
 
 topic := {"address": topic_address, "type": "aws_sns_topic", "change": {"actions": ["create"], "after": {"arn": arn, "policy": null}, "after_unknown": {}}}
 
@@ -106,7 +124,7 @@ test_violation_action_beyond_publish if {
 }
 
 test_pass_action_case_insensitive if {
-	count(with_statements([tls_statement, object.union(allow("events"), {"Action": ["SNS:Publish"]})])) == 0
+	count(with_statements([tls_statement, rule_deny, object.union(allow("events"), {"Action": ["SNS:Publish"]})])) == 0
 }
 
 test_violation_resource_beyond_topic if {
@@ -178,7 +196,76 @@ test_pass_forgotten_policy_is_not_read if {
 sns06 := "[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が CloudWatch の publish を許すのに"
 
 test_pass_no_alarm_deny_without_cloudwatch if {
-	count(with_statements([tls_statement, allow("budgets"), allow("events")])) == 0
+	count(with_statements([tls_statement, budget_deny, rule_deny, allow("budgets"), allow("events")])) == 0
+}
+
+test_pass_no_name_deny_for_costalerts if {
+	count(with_statements([tls_statement, allow("costalerts")])) == 0
+}
+
+test_violation_events_without_rule_deny if {
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が EventBridge の publish を許すのに、名前が Topic の project の接頭辞で始まらない rule を拒む Deny（ArnNotLike aws:SourceArn = arn:aws:events:ap-northeast-1:123456789012:rule/tabp-*）を持ちません", with_statements([tls_statement, allow("events")]))
+}
+
+test_violation_budgets_without_budget_deny if {
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が Budgets の publish を許すのに、名前が Topic の project の接頭辞で始まらない budget を拒む Deny（ArnNotLike aws:SourceArn = arn:aws:budgets::123456789012:budget/tabp-*）を持ちません", with_statements([tls_statement, allow("budgets")]))
+}
+
+sns06_events := "[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が EventBridge の publish を許すのに"
+
+sns06_budgets := "[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が Budgets の publish を許すのに"
+
+test_violation_malformed_rule_deny if {
+	every v in [
+		"arn:aws:events:ap-northeast-1:123456789012:rule/*",
+		"arn:aws:events:ap-northeast-1:123456789012:rule/tabp-",
+		"arn:aws:events:us-east-1:123456789012:rule/tabp-*",
+		"arn:aws:events:ap-northeast-1:210987654321:rule/tabp-*",
+		"arn:aws:events:ap-northeast-1:123456789012:rule/other-*",
+		"arn:aws:events:ap-northeast-1:123456789012:rule:tabp-*",
+		"arn:aws:cloudwatch:ap-northeast-1:123456789012:alarm:tabp-*",
+	] {
+		fixture.has(sns06_events, with_statements([tls_statement, object.union(rule_deny, {"Condition": {"ArnNotLike": {"aws:SourceArn": v}}}), allow("events")]))
+	}
+}
+
+test_violation_malformed_budget_deny if {
+	every v in [
+		"arn:aws:budgets::123456789012:budget/*",
+		"arn:aws:budgets::123456789012:budget/tabp-",
+		"arn:aws:budgets:ap-northeast-1:123456789012:budget/tabp-*",
+		"arn:aws:budgets::210987654321:budget/tabp-*",
+		"arn:aws:budgets::123456789012:budget/other-*",
+		"arn:aws:budgets::123456789012:*",
+	] {
+		fixture.has(sns06_budgets, with_statements([tls_statement, object.union(budget_deny, {"Condition": {"ArnNotLike": {"aws:SourceArn": v}}}), allow("budgets")]))
+	}
+}
+
+test_violation_rule_deny_on_other_principal if {
+	fixture.has(sns06_events, with_statements([tls_statement, object.union(rule_deny, {"Principal": {"Service": "budgets.amazonaws.com"}}), allow("events")]))
+}
+
+test_violation_extra_events_deny_beside_correct_one if {
+	extra := object.union(rule_deny, {"Sid": "Extra", "Condition": {"ArnNotLike": {"aws:SourceArn": "arn:aws:events:ap-northeast-1:123456789012:rule/other-*"}}})
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、EventBridge の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（Extra）", with_statements(array.concat(good, [extra])))
+}
+
+test_violation_two_budget_denies if {
+	fixture.has("[PLAN-SNS-06] p.json: module.x.module.sns.aws_sns_topic_policy.this が、Budgets の主体の名前の接頭辞の Deny を2つ以上持ちます", with_statements(array.concat(good, [object.union(budget_deny, {"Sid": "Twice"})])))
+}
+
+test_prefix_of_reads_topic_project_for_each_sender if {
+	every svc in ["budgets", "cloudwatch", "events"] {
+		gate.prefix_of(arn, svc) == "tabp-" with input as fixture.plan([topic, policy(policy_address, good)])
+	}
+}
+
+test_prefix_of_undefined_without_that_senders_deny if {
+	statements := [tls_statement, alarm_deny, allow("cloudwatch"), allow("events"), allow("budgets")]
+	gate.prefix_of(arn, "cloudwatch") == "tabp-" with input as fixture.plan([topic, policy(policy_address, statements)])
+	not gate.prefix_of(arn, "events") with input as fixture.plan([topic, policy(policy_address, statements)])
+	not gate.prefix_of(arn, "budgets") with input as fixture.plan([topic, policy(policy_address, statements)])
 }
 
 test_violation_cloudwatch_without_alarm_deny if {

@@ -65,31 +65,10 @@ deny contains msg if {
 # 同じ plan に宛先の Topic が在るのに、その Topic Policy から CloudWatch の Deny の接頭辞を読めない（Policy が無い・文書が
 # 決まらない・付け先が別・Deny が崩れている）と、PLAN-ALARM-02 は黙る。そこで止める。作成の plan では Topic の ARN が
 # 決まらないので、名前で見分ける。
-plan_topics contains arn if {
-	some c in lib.changes
-	c.rc.type == "aws_sns_topic"
-	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
-	is_string(arn)
-}
-
-# 作成の plan で ARN が決まらない Topic だけを、名前で見分ける。ARN が決まる Topic は ARN だけで比べる。
-plan_topic_names contains name if {
-	some c in lib.changes
-	c.rc.type == "aws_sns_topic"
-	after := object.get(c.rc.change, "after", {})
-	not is_string(object.get(after, "arn", null))
-	name := object.get(after, "name", null)
-	is_string(name)
-}
-
-in_plan(t) if t in plan_topics
-
-in_plan(t) if split(t, ":")[5] in plan_topic_names
-
 deny contains msg if {
 	some c in alarms
 	some t in targets(c)
-	in_plan(t)
+	sns_topic_policy.in_plan(t)
 	not sns_topic_policy.alarm_prefix_of(t)
 	msg := sprintf("[PLAN-ALARM-02] %s: %s の宛先 %s の Topic Policy から、CloudWatch の Deny の接頭辞を同じ plan で読めないので、名前が接頭辞で始まるかを確かめられません", [c.path, c.rc.address, t])
 }

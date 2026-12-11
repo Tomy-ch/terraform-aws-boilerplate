@@ -142,46 +142,57 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SNS-05] %s: %s が、入力に無い Topic %s を指します", [r.document.path, r.document.address, arn])
 }
 
-# CloudWatch の Allow を持つ Topic Policy は、名前が Topic の project の接頭辞で始まらない alarm からの publish を拒む Deny を
-# ちょうど1つ持つ（modules/sns、#956）。Allow は固定値のまま（SNS.4）、名前の限定は Deny が持つ。ARN の partition・リージョン・
-# アカウントは Topic と同じにする。
-cloudwatch_allowed(body) if {
-	some s in allows(body)
-	"cloudwatch.amazonaws.com" in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+# 名前で限る送り手（CloudWatch の alarm・EventBridge の rule・Budgets の budget）の Allow を持つ Topic Policy は、名前が Topic の
+# project の接頭辞で始まらない送り手からの publish を拒む Deny を、送り手ごとにちょうど1つ持つ（modules/sns、#956）。Allow は
+# 固定値のまま（SNS.4）、名前の限定は Deny が持つ。ARN の partition・リージョン・アカウントは Topic と同じにする。
+named_senders := {
+	"budgets": {"principal": "budgets.amazonaws.com", "label": "Budgets", "noun": "budget"},
+	"cloudwatch": {"principal": "cloudwatch.amazonaws.com", "label": "CloudWatch", "noun": "alarm"},
+	"events": {"principal": "events.amazonaws.com", "label": "EventBridge", "noun": "rule"},
 }
 
-alarm_arn_head(arn) := sprintf("arn:%s:cloudwatch:%s:%s:alarm:", [split(arn, ":")[1], split(arn, ":")[3], account_of(arn)])
+sender_allowed(body, svc) if {
+	some s in allows(body)
+	named_senders[svc].principal in lib.as_array(object.get(object.get(s, "Principal", {}), "Service", []))
+}
+
+# 送り手の aws:SourceArn の、名前の前までの部分。Budgets の ARN はリージョンを持たない。
+source_arn_head(arn, "budgets") := sprintf("arn:%s:budgets::%s:budget/", [split(arn, ":")[1], account_of(arn)])
+
+source_arn_head(arn, "cloudwatch") := sprintf("arn:%s:cloudwatch:%s:%s:alarm:", [split(arn, ":")[1], split(arn, ":")[3], account_of(arn)])
+
+source_arn_head(arn, "events") := sprintf("arn:%s:events:%s:%s:rule/", [split(arn, ":")[1], split(arn, ":")[3], account_of(arn)])
 
 # Topic の名前の先頭の要素（`<project>-<env>-<purpose>` の project。project は - を含まない）に - を続けたもの。
 topic_prefix(arn) := sprintf("%s-", [split(split(arn, ":")[5], "-")[0]])
 
-alarm_deny(s, arn) if {
+name_deny(s, arn, svc) if {
 	s.Effect == "Deny"
-	s.Principal == {"Service": "cloudwatch.amazonaws.com"}
+	s.Principal == {"Service": named_senders[svc].principal}
 	publish_only(s)
 	lib.as_array(s.Resource) == [arn]
 	object.keys(s.Condition) == {"ArnNotLike"}
 	object.keys(s.Condition.ArnNotLike) == {"aws:SourceArn"}
 	v := s.Condition.ArnNotLike["aws:SourceArn"]
 	is_string(v)
-	head := alarm_arn_head(arn)
+	head := source_arn_head(arn, svc)
 	startswith(v, head)
 	substring(v, count(head), -1) == sprintf("%s*", [topic_prefix(arn)])
 }
 
-# CloudWatch の主体に掛かる Deny（TLS の Deny を除く）。正しい形の1つのほかに別の Deny が在ると、それが正しい通知まで拒みうる。
-cloudwatch_denies(body) := [s |
+# 送り手の主体に掛かる Deny（TLS の Deny を除く）。正しい形の1つのほかに別の Deny が在ると、それが正しい通知まで拒みうる。
+sender_denies(body, svc) := [s |
 	some s in lib.statements(body)
 	s.Effect == "Deny"
-	reaches_cloudwatch(object.get(s, "Principal", null))
+	reaches_sender(object.get(s, "Principal", null), svc)
 	some a in lib.lower_all(object.get(s, "Action", []))
 	lib.iam_match(a, "sns:publish")
 	not tls_deny_any(s)
 ]
 
-reaches_cloudwatch(p) if any_principal(p)
+reaches_sender(p, _) if any_principal(p)
 
-reaches_cloudwatch(p) if "cloudwatch.amazonaws.com" in lib.as_array(object.get(p, "Service", []))
+reaches_sender(p, svc) if named_senders[svc].principal in lib.as_array(object.get(p, "Service", []))
 
 # TLS の Deny は、付け先の ARN を問わずに形だけで除く（PLAN-SNS-01 が付け先を見る）。
 tls_deny_any(s) if {
@@ -192,38 +203,42 @@ tls_deny_any(s) if {
 deny contains msg if {
 	some r in topic_policies
 	arn := topic_arn(r)
-	cloudwatch_allowed(r.body)
-	count([s | some s in lib.statements(r.body); alarm_deny(s, arn)]) == 0
-	msg := sprintf("[PLAN-SNS-06] %s: %s が CloudWatch の publish を許すのに、名前が Topic の project の接頭辞で始まらない alarm を拒む Deny（ArnNotLike aws:SourceArn = %s%s*）を持ちません", [r.document.path, r.document.address, alarm_arn_head(arn), topic_prefix(arn)])
+	some svc, n in named_senders
+	sender_allowed(r.body, svc)
+	count([s | some s in lib.statements(r.body); name_deny(s, arn, svc)]) == 0
+	msg := sprintf("[PLAN-SNS-06] %s: %s が %s の publish を許すのに、名前が Topic の project の接頭辞で始まらない %s を拒む Deny（ArnNotLike aws:SourceArn = %s%s*）を持ちません", [r.document.path, r.document.address, n.label, n.noun, source_arn_head(arn, svc), topic_prefix(arn)])
 }
 
 deny contains msg if {
 	some r in topic_policies
 	arn := topic_arn(r)
-	denies := cloudwatch_denies(r.body)
-	some s in denies
-	not alarm_deny(s, arn)
-	msg := sprintf("[PLAN-SNS-06] %s: %s が、CloudWatch の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（%v）", [r.document.path, r.document.address, object.get(s, "Sid", "Sid なし")])
+	some svc, n in named_senders
+	some s in sender_denies(r.body, svc)
+	not name_deny(s, arn, svc)
+	msg := sprintf("[PLAN-SNS-06] %s: %s が、%s の主体に、名前の接頭辞で限る1文のほかの Deny を持ちます（%v）", [r.document.path, r.document.address, n.label, object.get(s, "Sid", "Sid なし")])
 }
 
 deny contains msg if {
 	some r in topic_policies
 	arn := topic_arn(r)
-	count([s | some s in cloudwatch_denies(r.body); alarm_deny(s, arn)]) > 1
-	msg := sprintf("[PLAN-SNS-06] %s: %s が、CloudWatch の主体の名前の接頭辞の Deny を2つ以上持ちます", [r.document.path, r.document.address])
+	some svc, n in named_senders
+	count([s | some s in sender_denies(r.body, svc); name_deny(s, arn, svc)]) > 1
+	msg := sprintf("[PLAN-SNS-06] %s: %s が、%s の主体の名前の接頭辞の Deny を2つ以上持ちます", [r.document.path, r.document.address, n.label])
 }
 
-# alarm の action が指す Topic の、CloudWatch の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 が読む）。付け先の ARN が
-# 決まらない作成の plan では、文書の文の Resource で Topic を見分ける。CloudWatch の主体の Deny が名前の接頭辞の1文だけの
+# 送り手が指す Topic の、その送り手の Deny の接頭辞（metric_alarm_actions の PLAN-ALARM-02 と sns_sender_names が読む）。付け先の
+# ARN が決まらない作成の plan では、文書の文の Resource で Topic を見分ける。その送り手の主体の Deny が名前の接頭辞の1文だけの
 # ときに限る。
-alarm_prefix_of(arn) := p if {
+prefix_of(arn, svc) := p if {
 	some r in topic_policies
 	policy_for(r, arn)
-	denies := cloudwatch_denies(r.body)
+	denies := sender_denies(r.body, svc)
 	count(denies) == 1
-	alarm_deny(denies[0], arn)
+	name_deny(denies[0], arn, svc)
 	p := topic_prefix(arn)
 }
+
+alarm_prefix_of(arn) := prefix_of(arn, "cloudwatch")
 
 policy_for(r, arn) if topic_arn(r) == arn
 
@@ -239,3 +254,25 @@ policy_for(r, arn) if {
 
 module_of(address) := regex.replace(address, `\.?aws_sns_topic(_policy)?\.[^.]+$`, "")
 
+# 同じ plan に在る Topic（送り手の側の検査が、宛先の Topic Policy を同じ plan で読めるはずかを見分ける）。作成の plan では
+# Topic の ARN が決まらないので、名前で見分ける。
+plan_topics contains arn if {
+	some c in lib.changes
+	c.rc.type == "aws_sns_topic"
+	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
+	is_string(arn)
+}
+
+# 作成の plan で ARN が決まらない Topic だけを、名前で見分ける。ARN が決まる Topic は ARN だけで比べる。
+plan_topic_names contains name if {
+	some c in lib.changes
+	c.rc.type == "aws_sns_topic"
+	after := object.get(c.rc.change, "after", {})
+	not is_string(object.get(after, "arn", null))
+	name := object.get(after, "name", null)
+	is_string(name)
+}
+
+in_plan(t) if t in plan_topics
+
+in_plan(t) if split(t, ":")[5] in plan_topic_names
