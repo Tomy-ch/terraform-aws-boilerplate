@@ -1,7 +1,8 @@
 # deployment-identity の CI の role で、ARN の region を `*` にした Allow が、同じ role の inline policy か、同じ role に付く
 # customer managed policy の aws:RequestedRegion の Deny で宣言のリージョンに限られていること（repository-wide/ADR-0209 決定4、ADR-0301 決定11 の但し書き）。
 # 費用の掛かる検知と記録の service の Action は使うリージョンに、ほかは既定で有効な集合に限る（ADR-0209 決定1・8）。
-# region を名指す Allow の ARN は、使うリージョンのものに限ること（ADR-0208 決定4、ADR-0209 決定4）。
+# region を名指す Allow の ARN は、使うリージョンのものに限ること（ADR-0208 決定4、ADR-0209 決定4）。security の組織の
+# analyzer の作成と読み取りの Allow は、使うリージョンのその名前の ARN のちょうどの集合であること（security-tooling/ADR-0303 決定3）。
 package plan.deployment_identity_region_deny
 
 import data.plan.lib
@@ -221,6 +222,138 @@ deny contains msg if {
 	some x in named_region_allows
 	not x.region in declared_used_regions
 	msg := sprintf("[PLAN-REGION-08] %s: %s の role の %s の Allow の Resource %s が、使うリージョン %v の外のリージョン %s を名指しています（CI の role の Allow が名指すリージョンは使うリージョンに限る。repository-wide/ADR-0208 決定4、ADR-0209 決定4）", [x.path, x.role, x.address, x.resource, sort(declared_used_regions), x.region])
+}
+
+# security の組織の analyzer（security-tooling/ADR-0303 決定3）の作成と読み取りは、Action を拒む Deny を持たず、Resource の
+# ARN だけで使うリージョンに限られる（ADR-0209 決定4）。region が `?` を含む ARN と Resource "*" は 08 が見ないので、
+# 作成の文と読み取りの文がそれぞれ1つ在り、Resource が使うリージョンのこの名前の ARN の集合にちょうど一致することと、
+# この名前の analyzer に当たるほかの Allow が、使うリージョンの、この名前の ARN だけを名指すことを見る。
+oa := object.get(di, "organization_analyzer", null)
+
+well_formed_oa if {
+	is_object(oa)
+	object.keys(oa) == {"name_suffix", "policy_suffix", "statements"}
+	is_string(oa.name_suffix)
+	regex.match(`^-[a-z0-9-]+$`, oa.name_suffix)
+	is_string(oa.policy_suffix)
+	regex.match(`^-[a-z0-9-]+$`, oa.policy_suffix)
+	is_object(oa.statements)
+	object.keys(oa.statements) == {"security_tooling", "security_tooling_read"}
+	every _, x in oa.statements {
+		is_object(x)
+		object.keys(x) == {"sid", "action"}
+		is_string(x.sid)
+		is_string(x.action)
+	}
+}
+
+oa_actions := {"access-analyzer:createanalyzer", "access-analyzer:getanalyzer"}
+
+# 評価している instance に在る、組織の analyzer の文を持つべき policy（env を限った policy のうち、ほかの env の分を除く）。
+oa_policy_changes[key] := c if {
+	well_formed_oa
+	some key, _ in oa.statements
+	address := object.get(wl, key, "")
+	address != ""
+	not address in lib.env_excluded
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy"
+	c.rc.address == address
+	is_object(c.rc.change.after)
+}
+
+# project は管理の policy の名前（<project>-<env>-ci-apply-security-tooling）から、末尾の宣言の接尾辞を外して読む。
+oa_name := concat("", [project, oa.name_suffix]) if {
+	name := object.get(oa_policy_changes.security_tooling.rc.change.after, "name", null)
+	is_string(name)
+	endswith(name, oa.policy_suffix)
+	project := trim_suffix(name, oa.policy_suffix)
+	project != ""
+}
+
+oa_arn_parts(arn) := {"partition": m[0][1], "region": m[0][2], "account": m[0][3], "name": m[0][4]} if {
+	is_string(arn)
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):access-analyzer:([a-z]{2}(?:-[a-z]+)+-[0-9]+):([0-9]{12}):analyzer/(.+)$`, arn, 1)
+	count(m) == 1
+}
+
+# 使うリージョンの、この名前の ARN だけで、partition とアカウントが1つずつ。
+oa_resources_ok(resources) if {
+	count(resources) > 0
+	every res in resources {
+		p := oa_arn_parts(res)
+		p.name == oa_name
+		p.region in declared_used_regions
+	}
+	count({oa_arn_parts(res).partition | some res in resources}) == 1
+	count({oa_arn_parts(res).account | some res in resources}) == 1
+}
+
+# 文が、この名前の analyzer の作成か読み取りを許しうる（Action と Resource の wildcard を含めて）。
+oa_grants(s) if {
+	s.Effect == "Allow"
+	some a in lib.lower_all(object.get(s, "Action", []))
+	some want in oa_actions
+	glob.match(a, [], want)
+	some res in lib.as_array(object.get(s, "Resource", []))
+	oa_resource_matches(res)
+}
+
+oa_resource_matches("*")
+
+oa_resource_matches(res) if {
+	is_string(res)
+	parts := split(res, ":")
+	count(parts) == 6
+	glob.match(parts[2], [], "access-analyzer")
+	glob.match(parts[5], [], concat("", ["analyzer/", oa_name]))
+}
+
+deny contains msg if {
+	well_formed_used_regions
+	well_formed_oa
+	some key, x in oa.statements
+	c := oa_policy_changes[key]
+	oa_name
+	found := [s |
+		some r in lib.readable
+		r.document.attr == "policy"
+		r.document.address == c.rc.address
+		some s in lib.statements(r.body)
+		s.Effect == "Allow"
+		object.get(s, "Sid", null) == x.sid
+	]
+	not oa_statement_ok(found, x.action)
+	msg := sprintf("[PLAN-REGION-09] %s: %s に、Sid %s の Allow がちょうど1つ在り、Action が %s だけで、Resource が使うリージョン %v の analyzer %s の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [c.path, c.rc.address, x.sid, x.action, sort(declared_used_regions), oa_name])
+}
+
+oa_statement_ok(found, action) if {
+	count(found) == 1
+	s := found[0]
+	lib.lower_all(object.get(s, "Action", [])) == [lower(action)]
+	resources := lib.as_array(object.get(s, "Resource", []))
+	count(resources) == count(declared_used_regions)
+	oa_resources_ok(resources)
+	{oa_arn_parts(res).region | some res in resources} == declared_used_regions
+}
+
+deny contains msg if {
+	well_formed_used_regions
+	well_formed_oa
+	oa_name
+	some role, cfg in roles
+	some r in lib.readable
+	r.document.attr == "policy"
+	r.document.address in array.concat([cfg.inline], cfg.managed)
+	some s in lib.statements(r.body)
+	oa_grants(s)
+	not oa_resources_ok(lib.as_array(object.get(s, "Resource", [])))
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、組織の analyzer %s の作成か読み取りを、使うリージョン %v の、この名前の ARN の外まで許しています（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [r.document.path, role, r.document.address, object.get(s, "Sid", null), oa_name, sort(declared_used_regions)])
+}
+
+deny contains msg if {
+	not well_formed_oa
+	msg := sprintf("[PLAN-REGION-10] data.policy_plan.deployment_identity.organization_analyzer が、name_suffix・policy_suffix（- で始まる英小文字・数字・ハイフン）と、statements（security_tooling と security_tooling_read を key にした、sid と action の object）だけを持つ形ではありません: %v", [oa])
 }
 
 # service の部分に wildcard を持つ Action（"*" など）は、どちらの集合に属すかを決められない。

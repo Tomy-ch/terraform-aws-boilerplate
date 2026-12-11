@@ -25,6 +25,8 @@ const (
 	analyzerRegionsVariable = "regions"
 	analyzerNameVariable    = "name"
 	analyzerNameLocal       = "organization_analyzer_name"
+	// analyzerRegionsOutput は、analyzerRegionsVariable が引く modules/default-regions の出力（使うリージョン）。
+	analyzerRegionsOutput = "used_by_partition"
 )
 
 // 組織の外部アクセスの analyzer の type と状態の値（IAM Access Analyzer API Reference の AnalyzerSummary）。
@@ -96,6 +98,12 @@ func readAnalyzerDecl(o options) (analyzerDecl, error) {
 		return analyzerDecl{}, xerrors.Wrap(errDeclShape, analyzerResource+" の type が \""+analyzerTypeOrganization+"\" の literal ではありません")
 	}
 
+	// 使うリージョンの外を読まない（security-tooling/ADR-0303 決定5）。同じ module の by_partition（既定で有効な全リージョン）を
+	// 引く宣言は、読めたものとして進めない。
+	if !refsUsedRegions(module.Body.Attributes[analyzerRegionsVariable]) {
+		return analyzerDecl{}, xerrors.Wrap(errDeclShape, "module "+analyzerModule+" の "+analyzerRegionsVariable+" が module.<name>."+analyzerRegionsOutput+"[<partition>] ではありません")
+	}
+
 	regionsBody, err := parseFile(o.readFile, path.Join(o.usecase, sectoolRegionsFile))
 	if err != nil {
 		return analyzerDecl{}, err
@@ -130,6 +138,27 @@ func isLocalRef(attr *hclsyntax.Attribute, name string) bool {
 	a, ok := ref.Traversal[1].(hcl.TraverseAttr)
 
 	return ok && a.Name == name
+}
+
+// refsUsedRegions は、attr が module.<name>.<output>[<添字>] の形で、output が analyzerRegionsOutput か。
+func refsUsedRegions(attr *hclsyntax.Attribute) bool {
+	if attr == nil {
+		return false
+	}
+
+	index, ok := attr.Expr.(*hclsyntax.IndexExpr)
+	if !ok {
+		return false
+	}
+
+	coll, ok := index.Collection.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(coll.Traversal) != 3 || coll.Traversal.RootName() != "module" {
+		return false
+	}
+
+	a, ok := coll.Traversal[2].(hcl.TraverseAttr)
+
+	return ok && a.Name == analyzerRegionsOutput
 }
 
 // orgAnalyzer は、list-analyzers が返す analyzer の1つ。reason は statusReason の code（無ければ空）。
