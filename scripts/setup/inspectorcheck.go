@@ -424,7 +424,7 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return r.result()
 	}
 
-	targetIDs, targetsOK, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets)
+	targetIDs, targetsOK, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets, nil)
 	if err != nil {
 		return err
 	}

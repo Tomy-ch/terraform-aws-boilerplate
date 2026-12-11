@@ -228,14 +228,17 @@ func (d guardDutyDetector) observed(declared []string) (string, []string) {
 	return joinOrNone(parts), extra
 }
 
-// requireGuardDutyMember は、-env が宣言のメンバーの env であり（管理アカウントの env を含めない。違えば AWS を呼ばずに
-// errDeclShape）、資格情報のアカウント（sts get-caller-identity の Account）が、管理アカウントが組織へ共有するアカウントの
-// ID の対応表（readAccountIDs）の -env の ID と同じで、ACTIVE であることを確かめ、資格情報の partition を返す。名前では
-// 確かめない（別のアカウントが同じ名前を持ちうる）。対応表が memberEnvsByID に通らなければ errAWSResponse、対応表に -env が
-// 無いか、ID が違うか、ACTIVE でなければ errPrecondition。ID は出力にもエラーの文にも出さない。
+// requireGuardDutyMember は、-env が宣言のメンバーの env か管理アカウントの env（managementEnv）であり（違えば AWS を呼ばずに
+// errDeclShape）、資格情報のアカウント（sts get-caller-identity の Account）が、メンバーでは管理アカウントが組織へ共有する
+// アカウントの ID の対応表（readAccountIDs）の -env の ID と、管理アカウントの env では組織の管理アカウント（readOrgIdentity）と
+// 同じで（管理アカウントの env でも対応表を読み、memberEnvsByID に通し、宣言のメンバーの env がすべて在ることを求める。この
+// project の対応表を持たない組織の管理アカウントでは止まる）、ACTIVE であることを確かめ、資格情報の partition を返す。名前では確かめない（別のアカウントが同じ名前を持ちうる）。
+// 対応表が memberEnvsByID に通らなければ errAWSResponse、対応表に -env が無いか、ID が違うか、ACTIVE でなければ
+// errPrecondition。ID は出力にもエラーの文にも出さない。
 func requireGuardDutyMember(o options, c *client, org organization) (string, error) {
-	if !slices.ContainsFunc(org.members, func(d memberAccount) bool { return d.env == o.env }) {
-		return "", xerrors.Wrap(errDeclShape, "-env "+o.env+" は、宣言のメンバーアカウントの env ではありません")
+	management := o.env == managementEnv
+	if !management && !slices.ContainsFunc(org.members, func(d memberAccount) bool { return d.env == o.env }) {
+		return "", xerrors.Wrap(errDeclShape, "-env "+o.env+" は、宣言のメンバーアカウントの env でも管理アカウントの env（"+managementEnv+"）でもありません")
 	}
 
 	caller, err := readCaller(c)
@@ -248,6 +251,12 @@ func requireGuardDutyMember(o options, c *client, org organization) (string, err
 		return "", err
 	}
 
+	if management && caller.account != ident.management {
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織の管理アカウントではありません。管理アカウントの read-only の profile を渡してください")
+	}
+
+	// 管理アカウントでも対応表を読む。対応表は organization-baseline がその組織の管理アカウントに置くので、読めることが、
+	// 資格情報のアカウントがこの project の組織の管理アカウントであることの裏づけになる。
 	ids, err := readAccountIDs(c, caller.partition, o.project, ident.management)
 	if err != nil {
 		return "", err
@@ -258,6 +267,22 @@ func requireGuardDutyMember(o options, c *client, org organization) (string, err
 	envOf, err := memberEnvsByID(ids, ident.management)
 	if err != nil {
 		return "", err
+	}
+
+	if management {
+		var missing []string
+
+		for _, m := range org.members {
+			if _, ok := ids[m.env]; !ok {
+				missing = append(missing, m.env)
+			}
+		}
+
+		if len(missing) > 0 {
+			return "", xerrors.Wrap(errPrecondition, "組織が共有するアカウントの ID の対応表に、宣言のメンバーの env "+strings.Join(missing, "・")+" がありません")
+		}
+
+		return caller.partition, requireActiveAccount(c, accountName(o.project, o.env))
 	}
 
 	if _, ok := ids[o.env]; !ok {
@@ -273,26 +298,32 @@ func requireGuardDutyMember(o options, c *client, org organization) (string, err
 		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織が共有する対応表の "+want+" の ID ではありません（今: "+now+"）。そのアカウントの read-only の profile を渡してください")
 	}
 
+	return caller.partition, requireActiveAccount(c, want)
+}
+
+// requireActiveAccount は、資格情報のアカウント（name は文言に出す名前）が ACTIVE であることを確かめる。読めなければその誤り、
+// ACTIVE でなければ errPrecondition。
+func requireActiveAccount(c *client, name string) error {
 	var account struct {
 		State string `json:"AccountState"`
 	}
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return "", quietAWS("account get-account-information", err)
+		return quietAWS("account get-account-information", err)
 	}
 
 	if account.State != "ACTIVE" {
-		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウント "+want+" が ACTIVE ではありません（今: "+account.State+"）")
+		return xerrors.Wrap(errPrecondition, "資格情報のアカウント "+name+" が ACTIVE ではありません（今: "+account.State+"）")
 	}
 
-	return caller.partition, nil
+	return nil
 }
 
-// checkGuardDutyMember は、メンバーの側の受け入れの確認: 資格情報が ACTIVE の <project>-<env> のアカウントのもので
-// あること（requireGuardDutyMember）を確かめてから、宣言のリージョン（資格情報の partition の集合）のそれぞれで、detector がちょうど1つ ENABLED で在り、宣言の
+// checkGuardDutyMember は、アカウント（メンバーと管理アカウント）の側の受け入れの確認: 資格情報が ACTIVE の <project>-<env> の
+// アカウントのものであること（requireGuardDutyMember）を確かめてから、宣言のリージョン（資格情報の partition の集合）のそれぞれで、detector がちょうど1つ ENABLED で在り、宣言の
 // 保護プランと Runtime Monitoring の agent の管理が ENABLED であることと、GuardDuty の service-linked role が在ることを見る。
-// 保護プランごとの ManagedBy と、宣言の外の保護プランは判定せずに出す。ほかのリージョンは読まない（使うリージョンの外では
-// SCP が人の要求を拒む）。GuardDuty の有効化の policy を付ける前は、detector の行が ❌ になるのが期待の観測である。宣言の
+// 保護プランごとの ManagedBy と、宣言の外の保護プランは判定せずに出す。ほかのリージョンは読まない（メンバーでは使うリージョンの
+// 外への人の要求を SCP が拒む。管理アカウントでは宣言したリージョンだけを読む）。GuardDuty の有効化の policy を付ける前は、detector の行が ❌ になるのが期待の観測である。宣言の
 // key が対応表に無ければ AWS を呼ばずに errDeclShape、読み取りの失敗と読めない応答では止まる。
 func checkGuardDutyMember(o options, c *client, w io.Writer, org organization) error {
 	d, err := readGuardDutyDecl(o)
@@ -316,7 +347,12 @@ func checkGuardDutyMember(o options, c *client, w io.Writer, org organization) e
 	}
 
 	r := newReport(w, accountName(o.project, o.env)+" の GuardDuty のメンバーの側の確認")
-	fmt.Fprintf(w, "# 読むリージョン: %d（%s）。ほかのリージョンは読まない（使うリージョンの外では SCP が人の要求を拒む）\n", len(regions), strings.Join(regions, "・"))
+	why := "（使うリージョンの外では SCP が人の要求を拒む）"
+	if o.env == managementEnv {
+		why = "（宣言したリージョンだけを読む）"
+	}
+
+	fmt.Fprintf(w, "# 読むリージョン: %d（%s）。ほかのリージョンは読まない%s\n", len(regions), strings.Join(regions, "・"), why)
 
 	for _, region := range regions {
 		det, n, err := readGuardDutyDetector(c, region)
