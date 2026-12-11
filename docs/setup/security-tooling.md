@@ -193,11 +193,11 @@ make setup-security-tooling-alarm-notify PROFILE=<security の break-glass の r
 ```
 
 - profile は 3.2 と同じ形である。入口は、資格情報の role が break-glass の role であることは確かめない。出した主体の名前を、打ち込みの前に人が見る
-- alarm の名前は、`usecases/security-tooling` の Log Group の名前と、`internal/trail-log-group` の metric filter の種類（`locals` の `patterns` の key）から組む。名前の配線（module に渡す名前、metric filter と alarm の `for_each` と名前）が決めた形でなければ、何も読まずに止まる。既定は宣言の先頭の種類（`root-usage`）で、`KIND=<種類>` で別の種類を選べる。5つの alarm は同じ Topic を宛先に持つので、1つで経路を確かめられる
+- alarm の名前は、`usecases/security-tooling` の Log Group の名前と、`internal/trail-log-group` の metric filter の種類（`locals` の `patterns` の key）から組む。名前の配線（module に渡す名前、metric filter と alarm の `for_each` と名前）が決めた形でなければ、CloudWatch の alarm を読まずに、状態も書き換えずに止まる。既定は宣言の先頭の種類（`root-usage`）で、`KIND=<種類>` で別の種類を選べる。5つの alarm は同じ Topic を宛先に持つので、1つで経路を確かめられる
 - break-glass の role を引き受けると、その事象で `break-glass-assume-role` などの alarm が鳴りうる。鳴っている alarm は選ばない
 - 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、書かずに止まる。その alarm が無いか、provider の region に無いか、`OK` でないか、action が無効か、ALARM・OK・INSUFFICIENT_DATA の宛先のどれかが同じアカウントの security の `ops-notification` の Topic の1件でなければ、書かずに止まる。`ALARM` なら、実際の事象かもしれないので、先に CloudTrail で読む
-- 主体の名前とアカウント ID の末尾を出し、project の名前の入力を求める。打ち込みの後にもう一度同じ形を確かめてから、その alarm の状態を `ALARM` にする（`set-alarm-state`）。security の Slack の channel に、選んだ alarm の名前の ALARM の通知が1通届くことを見る。同じ channel には、ほかの使用の alarm の通知も届きうるので、名前で見分ける
-- 手で変えた状態は、次の評価で metric の値から決め直される。事象が無ければ `OK` に戻るが、事象が続けば `ALARM` のままになる。入口は、書いてから alarm の1回の評価の長さ（宣言の `period` × `evaluation_periods`）の5倍の期限まで、15秒ごとに状態を読み直す。書く前と状態の時刻が違う `OK` が期限までに読めれば `✅` を出す。そのとき、選んだ alarm の名前の OK の通知も1通届くことを見る。期限までに読めなければ、状態を出して NG で終わる
+- 主体の名前とアカウント ID の末尾を出し、project の名前の入力を求める。打ち込みの後にもう一度同じ形を確かめ、alarm の ARN が打ち込みの前と同じであることを確かめてから、その alarm の状態を `ALARM` にする（`set-alarm-state`）。security の Slack の channel に、選んだ alarm の名前の ALARM の通知が1通届くことを見る。同じ channel には、ほかの使用の alarm の通知も届きうるので、名前で見分ける
+- 手で変えた状態は、次の評価で metric の値から決め直される。事象が無ければ `OK` に戻るが、事象が続けば `ALARM` のままになる。入口は、書いてから alarm の1回の評価の長さ（宣言の `period` × `evaluation_periods`）の5倍の期限まで、15秒ごとに状態を読み直す。書く直前より状態の時刻が新しい `OK` が期限までに読めれば `✅` を出す。そのとき、選んだ alarm の名前の OK の通知も1通届くことを見る。期限までに読めなければ、状態を出して NG で終わる
 - 入口が確かめるのは、書き換えの要求が成功したことと、`OK` に戻ったことまでである。届いたことは、人が Slack で見る。事象に filter が当たることは、毎月の break-glass の試験（[`organization-baseline.md`](organization-baseline.md) の 3.6）で確かめる
 
 ## 4. 確かめていないこと
