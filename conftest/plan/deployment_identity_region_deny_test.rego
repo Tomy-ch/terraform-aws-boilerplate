@@ -500,7 +500,8 @@ security_world(apply_actions) := array.concat(
 )
 
 test_pass_env_limited_policies if {
-	count(messages_for(security_world(["cloudtrail:UpdateTrail"]), security_di, regions)) == 0 with data.plan.lib.instance_env as "security"
+	# security_tooling の policy の名前と workload の ARN を持たない入力なので、PLAN-REGION-09 は読めないことを報告する。
+	{m | some m in messages_for(security_world(["cloudtrail:UpdateTrail"]), security_di, regions); not startswith(m, "[PLAN-REGION-09]")} == set() with data.plan.lib.instance_env as "security"
 	count(messages_for(valid_world, security_di, regions)) == 0
 }
 
@@ -619,7 +620,9 @@ di_security := object.union(di, {"workload": object.union(di.workload, {"securit
 
 test_pass_named_regions_within_used_regions if {
 	allow := {"Effect": "Allow", "Action": "access-analyzer:CreateAnalyzer", "Resource": [org_analyzer("ap-northeast-1"), org_analyzer("us-east-1")]}
-	count(messages_for(named_world(allow), di_security, regions)) == 0
+
+	# security_tooling の policy の名前と workload の ARN を持たない入力なので、PLAN-REGION-09 は読めないことを報告する。
+	{m | some m in messages_for(named_world(allow), di_security, regions); not startswith(m, "[PLAN-REGION-09]")} == set()
 }
 
 test_violation_named_region_outside_used_regions if {

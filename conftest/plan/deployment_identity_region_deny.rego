@@ -271,65 +271,124 @@ oa_name := concat("", [project, oa.name_suffix]) if {
 	project != ""
 }
 
+# partition とアカウントは、その instance の workload の policy の ARN から読む（plan.deployment_identity_workload_policy と同じ）。
+oa_workload_parts := m[0] if {
+	some c in lib.changes
+	c.rc.address == object.get(wl, "policy", "")
+	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
+	is_string(arn)
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/`, arn, 1)
+	count(m) == 1
+}
+
+oa_partition := oa_workload_parts[1]
+
+oa_account := oa_workload_parts[2]
+
+oa_target if oa_policy_changes.security_tooling
+
+oa_readable if {
+	oa_name
+	oa_account
+}
+
+# 使うリージョンの集合（宣言 default_regions）を持つ partition だけで、Terraform は2つの文を置く。
+oa_supported if {
+	region_sets := object.get(data.policy_plan, "default_regions", null)
+	is_object(region_sets)
+	oa_partition in object.keys(region_sets)
+}
+
 oa_arn_parts(arn) := {"partition": m[0][1], "region": m[0][2], "account": m[0][3], "name": m[0][4]} if {
 	is_string(arn)
 	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):access-analyzer:([a-z]{2}(?:-[a-z]+)+-[0-9]+):([0-9]{12}):analyzer/(.+)$`, arn, 1)
 	count(m) == 1
 }
 
-# 使うリージョンの、この名前の ARN だけで、partition とアカウントが1つずつ。
+# 使うリージョンの、この instance の partition とアカウントの、この名前の ARN だけ。
 oa_resources_ok(resources) if {
 	count(resources) > 0
 	every res in resources {
 		p := oa_arn_parts(res)
 		p.name == oa_name
 		p.region in declared_used_regions
+		p.partition == oa_partition
+		p.account == oa_account
 	}
-	count({oa_arn_parts(res).partition | some res in resources}) == 1
-	count({oa_arn_parts(res).account | some res in resources}) == 1
 }
 
-# 文が、この名前の analyzer の作成か読み取りを許しうる（Action と Resource の wildcard を含めて）。
+# 文が、この名前の analyzer の作成か読み取りを許しうる（Action と Resource の wildcard と、policy 変数を含めて）。リージョンは、
+# 既定で有効な集合のそれぞれと、Resource が名指すリージョンと、どれにも当たらない名前で試す（region が wildcard の Resource を拾う）。
+oa_candidate_regions(pattern) := (declared_regions | {"zz-none-0"}) | {parts[3] |
+	parts := split(pattern, ":")
+	count(parts) > 3
+	parts[3] != ""
+}
+
 oa_grants(s) if {
 	s.Effect == "Allow"
 	some a in lib.lower_all(object.get(s, "Action", []))
 	some want in oa_actions
-	glob.match(a, [], want)
+	lib.iam_match(lib.policy_variable_as_wildcard(a), want)
 	some res in lib.as_array(object.get(s, "Resource", []))
 	oa_resource_matches(res)
 }
 
-oa_resource_matches("*")
-
 oa_resource_matches(res) if {
 	is_string(res)
-	parts := split(res, ":")
-	count(parts) == 6
-	glob.match(parts[2], [], "access-analyzer")
-	glob.match(parts[5], [], concat("", ["analyzer/", oa_name]))
+	pattern := lib.policy_variable_as_wildcard(res)
+	some region in oa_candidate_regions(pattern)
+	lib.iam_match(pattern, sprintf("arn:%s:access-analyzer:%s:%s:analyzer/%s", [oa_partition, region, oa_account, oa_name]))
+}
+
+# 同じ文が2つ在っても数え分けるよう、文の位置を持つ。
+oa_target_statements contains {"path": c.path, "address": c.rc.address, "key": key, "index": i, "statement": st} if {
+	some key, _ in oa.statements
+	c := oa_policy_changes[key]
+	some r in lib.readable
+	r.document.attr == "policy"
+	r.document.address == c.rc.address
+	some i, st in lib.statements(r.body)
+}
+
+oa_role_statements contains {"role": role, "path": r.document.path, "address": r.document.address, "statement": st} if {
+	some role, cfg in roles
+	some r in lib.readable
+	r.document.attr == "policy"
+	r.document.address in array.concat([cfg.inline], cfg.managed)
+	some st in lib.statements(r.body)
+}
+
+deny contains msg if {
+	well_formed_oa
+	oa_target
+	not oa_readable
+	c := oa_policy_changes.security_tooling
+	msg := sprintf("[PLAN-REGION-09] %s: %s の名前（接尾辞 %s）か、%s の ARN から、組織の analyzer の project・partition・アカウントを読めません（security-tooling/ADR-0303 決定3）", [c.path, c.rc.address, oa.policy_suffix, object.get(wl, "policy", "")])
 }
 
 deny contains msg if {
 	well_formed_used_regions
 	well_formed_oa
+	oa_readable
+	oa_supported
 	some key, x in oa.statements
 	c := oa_policy_changes[key]
-	oa_name
-	found := [s |
-		some r in lib.readable
-		r.document.attr == "policy"
-		r.document.address == c.rc.address
-		some s in lib.statements(r.body)
-		s.Effect == "Allow"
-		object.get(s, "Sid", null) == x.sid
+	found := [t.statement |
+		some t in oa_target_statements
+		t.key == key
+		t.statement.Effect == "Allow"
+		object.get(t.statement, "Sid", null) == x.sid
 	]
 	not oa_statement_ok(found, x.action)
 	msg := sprintf("[PLAN-REGION-09] %s: %s に、Sid %s の Allow がちょうど1つ在り、Action が %s だけで、Resource が使うリージョン %v の analyzer %s の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [c.path, c.rc.address, x.sid, x.action, sort(declared_used_regions), oa_name])
 }
 
+# Condition は、使うリージョンのどれかを外しうるので持たない。
 oa_statement_ok(found, action) if {
 	count(found) == 1
 	s := found[0]
+	not "Condition" in object.keys(s)
 	lib.lower_all(object.get(s, "Action", [])) == [lower(action)]
 	resources := lib.as_array(object.get(s, "Resource", []))
 	count(resources) == count(declared_used_regions)
@@ -340,15 +399,33 @@ oa_statement_ok(found, action) if {
 deny contains msg if {
 	well_formed_used_regions
 	well_formed_oa
-	oa_name
-	some role, cfg in roles
-	some r in lib.readable
-	r.document.attr == "policy"
-	r.document.address in array.concat([cfg.inline], cfg.managed)
-	some s in lib.statements(r.body)
-	oa_grants(s)
-	not oa_resources_ok(lib.as_array(object.get(s, "Resource", [])))
-	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、組織の analyzer %s の作成か読み取りを、使うリージョン %v の、この名前の ARN の外まで許しています（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [r.document.path, role, r.document.address, object.get(s, "Sid", null), oa_name, sort(declared_used_regions)])
+	oa_readable
+	oa_supported
+	some t in oa_role_statements
+	oa_grants(t.statement)
+	not oa_resources_ok(lib.as_array(object.get(t.statement, "Resource", [])))
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、組織の analyzer %s の作成か読み取りを、使うリージョン %v の、この名前の ARN の外まで許しています（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_name, sort(declared_used_regions)])
+}
+
+# 使うリージョンの集合を持たない partition では、Terraform は2つの文を置かない。宣言の Sid の文と、この名前の analyzer に
+# 当たりうる Allow のどちらも無いことを求める。
+oa_unsupported_hit(t) if {
+	some x in oa.statements
+	object.get(t.statement, "Sid", null) == x.sid
+	some p in oa_policy_changes
+	p.rc.address == t.address
+}
+
+oa_unsupported_hit(t) if oa_grants(t.statement)
+
+deny contains msg if {
+	well_formed_oa
+	oa_readable
+	not oa_supported
+	some t in oa_role_statements
+	t.statement.Effect == "Allow"
+	oa_unsupported_hit(t)
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition %s で、組織の analyzer %s の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_partition, oa_name])
 }
 
 deny contains msg if {
