@@ -66,6 +66,7 @@ func Test_run(t *testing.T) {
 		listed := "usecases/a/internal/m/.terraform.lock.hcl\nusecases/a/reference/.terraform.lock.hcl\n"
 		ok := filepath.Join(t.TempDir(), "schema")
 		require.NoError(t, run([]string{"prepare", "-provider", awsProvider, "-out", ok, "-base", base, "-listed", writeFile(t, t.TempDir(), "found.txt", listed), "usecases"}, &bytes.Buffer{}))
+		assert.Equal(t, awsBlock("6.2.0", "h1:a="), readFile(t, filepath.Join(ok, "6.2.0", lockName)), "版は追跡している lock から取り出す")
 
 		writeFile(t, base, "other/.terraform.lock.hcl", awsLock("6.2.0", "h1:o="))
 		bad := filepath.Join(t.TempDir(), "schema")
