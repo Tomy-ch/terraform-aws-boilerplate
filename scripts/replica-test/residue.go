@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -44,14 +45,31 @@ type inventory struct {
 	repositories         []string
 	recorders            []string
 	deliveryChannels     []string
+	rules                []string
+	queues               []string
 
-	// subscriptions は、宣言の接頭辞で始まる名前の topic への購読の、1件ごとの topic の名前。
-	subscriptions []string
+	// children は、親の名前で見分ける種類ごとの、宣言の接頭辞で始まる名前の親に属する資源。
+	children map[string][]child
 
 	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
 	// 作るものを除く前）。
 	tagged  map[string][]ec2Item
 	members map[string][]ec2Item
+}
+
+// child は、親の名前で見分ける種類の1件。id は、親の中での識別子（購読は持たず空）。
+type child struct {
+	parent string
+	id     string
+}
+
+// held は、消さない余剰の報告の識別子（親の名前。id を持てば `<親の名前>/<id>`）を返します。
+func (c child) held() string {
+	if c.id == "" {
+		return c.parent
+	}
+
+	return c.parent + "/" + c.id
 }
 
 // named は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前の欄を返します。名前で見分ける種類でなければ nil。
@@ -89,6 +107,10 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.recorders
 	case "config-delivery-channel":
 		return &inv.deliveryChannels
+	case ruleKind:
+		return &inv.rules
+	case "sqs-queue":
+		return &inv.queues
 	}
 
 	return nil
@@ -96,8 +118,8 @@ func (inv *inventory) named(kind string) *[]string {
 
 // listed は、名前か親の名前で見分ける種類 kind の、宣言の接頭辞で見つけた資源の数を返します。
 func (inv inventory) listed(kind string) int {
-	if kind == subscriptionKind {
-		return len(inv.subscriptions)
+	if k, _ := replica.LookupKind(kind); k.Identity == replica.ByParent {
+		return len(inv.children[kind])
 	}
 
 	return len(inv.names(kind))
@@ -106,6 +128,8 @@ func (inv inventory) listed(kind string) int {
 const (
 	subscriptionKind = "sns-subscription"
 	topicKind        = "sns-topic"
+	ruleKind         = "events-rule"
+	targetKind       = "events-target"
 )
 
 // listedKinds は、宣言した種類のうち、名前か親の名前で見分けるものを、種類の表の順で返します。
@@ -156,13 +180,21 @@ func enumerate(aws replica.AWSFunc, d declaration, region string, vpcs func(tagg
 		*inv.named(k.Name) = names
 	}
 
-	if _, ok := d.Kinds[subscriptionKind]; ok {
-		topic, _ := replica.LookupKind(topicKind)
+	for _, k := range listedKinds(d) {
+		if k.Identity != replica.ByParent {
+			continue
+		}
 
-		var err error
-		if inv.subscriptions, err = listSubscriptions(aws, topic.Lead(d.NamePrefix), region); err != nil {
+		found, err := childListers[k.Name](aws, d, k, region, inv)
+		if err != nil {
 			return inventory{}, err
 		}
+
+		if inv.children == nil {
+			inv.children = map[string][]child{}
+		}
+
+		inv.children[k.Name] = found
 	}
 
 	if _, ok := d.Kinds[keyKind]; ok {
@@ -294,6 +326,34 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	"chatbot-slack-channel": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listNames(aws, "SlackChannelConfigurations", "ConfigurationName", k.Lead(d.NamePrefix), true,
 			"chatbot", "describe-slack-channel-configurations", "--region", region, "--output", "json")
+	},
+	ruleKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listRules(aws, k.Lead(d.NamePrefix), region)
+	},
+	"sqs-queue": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listQueues(aws, k.Lead(d.NamePrefix), region)
+	},
+}
+
+// childListers は、親の名前で見分ける種類ごとの列挙。inv は、名前で見分ける親を列挙した後のもの。
+var childListers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv inventory) ([]child, error){
+	subscriptionKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ inventory) ([]child, error) {
+		topic, _ := replica.LookupKind(k.Parent)
+
+		topics, err := listSubscriptions(aws, topic.Lead(d.NamePrefix), region)
+		if err != nil {
+			return nil, err
+		}
+
+		out := make([]child, 0, len(topics))
+		for _, name := range topics {
+			out = append(out, child{parent: name})
+		}
+
+		return out, nil
+	},
+	targetKind: func(aws replica.AWSFunc, _ declaration, _ replica.Kind, region string, inv inventory) ([]child, error) {
+		return listTargets(aws, inv.names(ruleKind), region)
 	},
 }
 
@@ -513,6 +573,54 @@ func truncated(body map[string]json.RawMessage, strict bool) bool {
 	return false
 }
 
+// responseQuery は、aws CLI に、応答を Response の欄に包んで出させる。一覧の欄の無い応答（0件）も `{"Response":{}}` になり、
+// 空の stdout は、該当が無いとは読まない。
+const responseQuery = "{Response: @}"
+
+// wrappedList は、responseQuery を通した aws の応答から、list の欄の配列を返します。Response の中が持てる欄は list と
+// NextToken だけで、list の欄が無ければ空の配列。JSON でないか、Response だけを持つ object でないか、どの object でも同じ key の
+// 重なりが在るか、NextToken が在って null でないか、ほかの続きの頁の欄（truncated）か、ほかの欄を持つか、list の欄が配列で
+// ない（null も）なら replica.ErrResponse。
+func wrappedList(raw []byte, call, list string) (json.RawMessage, error) {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &outer); err != nil || len(outer) != 1 {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 応答を Response に包んだ object でない")
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 同じ object に、同じ key が2回在る")
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(outer["Response"], &body); err != nil || body == nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": Response が object でない")
+	}
+
+	token, ok := body["NextToken"]
+	delete(body, "NextToken")
+
+	if (ok && string(token) != "null") || truncated(body, true) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 続きの頁が在るか、頁の欄を読めない")
+	}
+
+	for key := range body {
+		if key != list {
+			return nil, xerrors.Wrap(replica.ErrResponse, call+": Response が "+list+" と NextToken のほかの欄を持つ")
+		}
+	}
+
+	items, ok := body[list]
+	if !ok {
+		return json.RawMessage("[]"), nil
+	}
+
+	if !bytes.HasPrefix(bytes.TrimSpace(items), []byte("[")) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": "+list+" が配列でない")
+	}
+
+	return items, nil
+}
+
 // readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag を持つものを返します。run の tag が複製の project の
 // 形に当たらない鍵は run を空にして返し、checkResidue が余剰に数える。AWS 管理の鍵は tag を読まない。
 func readKeys(aws replica.AWSFunc, d declaration, region string) ([]replicaKey, error) {
@@ -601,9 +709,9 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 			per[parent.Lead(run)+"-"+suffix] = 0
 		}
 
-		for _, name := range inv.subscriptions {
-			if strings.HasPrefix(name, parent.Lead(run)+"-") {
-				per[name]++
+		for _, c := range inv.children[k.Name] {
+			if strings.HasPrefix(c.parent, parent.Lead(run)+"-") {
+				per[c.parent]++
 				got[k.Name]++
 			}
 		}
@@ -786,7 +894,7 @@ var kindLabels = map[string]string{
 	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", topicKind: "topic",
 	"iam-policy": "policy", "scheduler-schedule-group": "schedule group", "scheduler-schedule": "schedule",
 	"chatbot-slack-channel": "chat の構成", subscriptionKind: "購読", "ecr-repository": "repository",
-	"config-recorder": "recorder", "config-delivery-channel": "delivery channel",
+	"config-recorder": "recorder", "config-delivery-channel": "delivery channel", ruleKind: "rule", targetKind: "rule の target", "sqs-queue": "queue",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
