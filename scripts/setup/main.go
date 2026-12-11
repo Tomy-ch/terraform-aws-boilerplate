@@ -99,6 +99,13 @@
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
 //	sectool-export-check        使うリージョン（-region と us-east-1）の各リージョンに GuardDuty の detector と finding の書き出し先が
 //	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
+//	sectool-macie-check         使うリージョン（-region と us-east-1）の各リージョンで、security の Macie の session が ENABLED で、
+//	                            委任管理者の組織の設定の autoEnable が true で、共有のアカウントの ID の一覧の security のほかの
+//	                            アカウントのそれぞれがメンバーとして Enabled であることを、読み取りだけで確かめる。自動の機微データ
+//	                            検出の状態は判定せずに出す（-usecase）
+//	sectool-macie-members       security の資格情報と、-org-profile の管理アカウントの資格情報で、使うリージョンの各リージョンの、
+//	                            共有のアカウントの ID の一覧の security のほかのアカウントのうち Macie のメンバーでないものを、
+//	                            組織の一覧のメールで委任管理者のメンバーに足す。メールは引数にも出力にも載せない（-usecase）
 //	sectool-retired-regions-check   security の資格情報で、使うリージョン（-region と us-east-1）の外の各リージョンに GuardDuty の
 //	                            detector と Security Hub が無いことを、読み取りだけで確かめる
 //	sectool-retired-regions-disable security の break-glass の role の資格情報で、使うリージョンの外の各リージョンの finding の無い
@@ -493,6 +500,18 @@ var entries = map[string]entry{
 			return checkFindingExport(o, c, t.out)
 		},
 	},
+	"sectool-macie-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkMacie(o, c, t.out)
+		},
+	},
+	"sectool-macie-members": {
+		writes: []string{macieCreateMember}, terraform: true, account: true, needsOrgProfile: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return addMacieMembers(o, c, t)
+		},
+	},
 	"sectool-retired-regions-check": {
 		terraform: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -834,7 +853,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsOrgProfile != (o.orgProfile != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact・ec2-defaults-check・inspector-status・inspector-check にだけ必ず渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact・ec2-defaults-check・inspector-status・inspector-check・sectool-macie-members にだけ必ず渡します")
 	case e.needsDenyProfiles != (o.denyProfiles != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-deny-profiles は output-read-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):

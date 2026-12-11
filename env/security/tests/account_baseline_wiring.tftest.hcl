@@ -57,6 +57,10 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
+}
+
 override_data {
   target = data.aws_ssm_parameter.security_contact
   values = {
