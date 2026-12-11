@@ -83,7 +83,11 @@ state に載らず、session が止まったことが plan に現れない。採
 
 ### 案F: 自動の機微データ検出を、人の書き込みの入口で無効にするか、範囲を絞る
 
-Security Hub の Macie.2 を FAILED にし、公式の既定（`ALL`）から外れる。書き込み（UpdateAutomatedDiscoveryConfiguration・BatchUpdateAutomatedDiscoveryAccounts・UpdateClassificationScope・UpdateSensitivityInspectionTemplate）は Provider に resource が無く、宣言にも drift の検出にも載らない。`deny-detection-stop` を Security へ広げた後は、break-glass を含めて拒まれる（security-tooling/ADR-0201 決定5）。逸脱の1つ目により、いまの Bucket の本文は検査されず、節約は object の監視の料金に限られる。採らなかった。
+無効にする（UpdateAutomatedDiscoveryConfiguration で `DISABLED`）と、Security Hub の Macie.2 が FAILED になり、公式の既定から外れる。節約は、object の監視の料金と、分類の条件を満たし Macie が読める object の本文の検査の料金である。逸脱の1つ目の鍵で暗号化した object は、もともと本文を検査しない。
+
+範囲を絞る（UpdateClassificationScope で Bucket を除く、UpdateSensitivityInspectionTemplate で data identifier を選ぶ）なら、status の `ENABLED` と `ALL` は保て、決定8 の判定も通る。アカウントごとに外す（BatchUpdateAutomatedDiscoveryAccounts）には、先に `ALL` を `NEW` か `NONE` に変える必要があり、公式の既定から外れる。範囲を絞る要件は立っていない。
+
+どちらの書き込みも Provider に resource が無く、宣言にも drift の検出にも載らない。`deny-detection-stop` を Security へ広げた後は、break-glass を含めて拒まれる（security-tooling/ADR-0201 決定5）。採らなかった。
 
 ## 保証範囲
 
