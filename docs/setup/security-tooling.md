@@ -194,7 +194,7 @@ make setup-security-tooling-access-analyzer-check PROFILE=<security の profile>
 ```
 
 - 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
-- analyzer の名前と使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の analyzer の module の宣言から読む。宣言が読めないか、type が `ORGANIZATION` の literal でなければ、AWS を読まずに止まる。使うリージョンの外は読まない
+- analyzer の名前と使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の analyzer の module の宣言から読む。宣言が読めないか、type が `ORGANIZATION` の literal でないか、リージョンの集合が使うリージョン（`used_by_partition`）でなければ、analyzer の一覧を読まずに止まる。使うリージョンの外は読まない
 - 使うリージョンごとに、type が `ORGANIZATION` の analyzer の一覧を読み、ちょうど1つで、名前が宣言の名前で、type が `ORGANIZATION` で、状態が `ACTIVE` であることを見る。0件・2件以上・名前の違い・type の違い・`ACTIVE` でない状態と、読めなかった一覧は `❌` で、ほかのリージョンへ進む。宣言の外の analyzer の名前は出さない。状態が `ACTIVE` でなければ、`statusReason` の code を添える
 - `DISABLED` は、委任管理者の指定か信頼アクセスが外れたときに現れる（IAM User Guide）。`make setup-organization-baseline-delegated-admin-check`・`-service-access-check` で、管理アカウントの側を確かめる。`FAILED` は、メンバーアカウントの service-linked role を作れなかったときに現れる（IAM Access Analyzer API Reference）
 
