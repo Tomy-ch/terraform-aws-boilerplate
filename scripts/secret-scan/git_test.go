@@ -132,6 +132,14 @@ func Test_resolveScanRev(t *testing.T) {
 		assert.Contains(t, err.Error(), "push した commit（HEAD）")
 	})
 
+	t.Run("線: HEAD を解決する git が異常終了したら errInput のままで、errFromUnresolved にしない", func(t *testing.T) {
+		t.Parallel()
+		r := runner{git: failingGit(stepResolve, ""), root: f.dir}
+		_, err := resolveScanRev(r, os.Environ(), modeLine, nil)
+		require.ErrorIs(t, err, errInput)
+		assert.NotErrorIs(t, err, errFromUnresolved)
+	})
+
 	t.Run("全履歴: git を起動せずに空を返す", func(t *testing.T) {
 		t.Parallel()
 		r := runner{git: func(string, []string, string, string) *exec.Cmd { panic("git を起動した") }, root: unborn}
@@ -148,6 +156,8 @@ func Test_numstat(t *testing.T) {
 	from := f.head()
 	f.write("a", "a\n")
 	f.commit("a")
+	f.write("b", "b\n")
+	f.commit("b")
 
 	t.Run("範囲", func(t *testing.T) {
 		t.Parallel()
@@ -155,7 +165,7 @@ func Test_numstat(t *testing.T) {
 		require.NoError(t, err)
 		must, maybe, err := expected(out)
 		require.NoError(t, err)
-		assert.Equal(t, [2]int{1, 0}, [2]int{must, maybe})
+		assert.Equal(t, [2]int{2, 0}, [2]int{must, maybe})
 	})
 
 	t.Run("線: 解決した sha から届く履歴", func(t *testing.T) {
@@ -164,7 +174,7 @@ func Test_numstat(t *testing.T) {
 		require.NoError(t, err)
 		must, maybe, err := expected(out)
 		require.NoError(t, err)
-		assert.Equal(t, [2]int{1, 0}, [2]int{must, maybe}, "HEAD ではなく、渡した sha から届く commit だけを数える")
+		assert.Equal(t, [2]int{1, 0}, [2]int{must, maybe}, "渡した sha より後の2つの commit を数えない")
 	})
 
 	t.Run("全履歴", func(t *testing.T) {
@@ -173,16 +183,16 @@ func Test_numstat(t *testing.T) {
 		require.NoError(t, err)
 		must, _, err := expected(out)
 		require.NoError(t, err)
-		assert.Equal(t, 2, must)
+		assert.Equal(t, 3, must)
 	})
 
-	t.Run("sha でない rev は git を起動せずに落ちる", func(t *testing.T) {
-		t.Parallel()
-		for _, mode := range []scanMode{modeRange, modeLine} {
+	for name, mode := range map[string]scanMode{"範囲": modeRange, "線": modeLine} {
+		t.Run(name+": sha でない rev は git を起動せずに落ちる", func(t *testing.T) {
+			t.Parallel()
 			_, err := numstat(gitRunner(), os.Environ(), f.dir, mode, "HEAD~1")
 			require.ErrorIs(t, err, errInput)
-		}
-	})
+		})
+	}
 }
 
 func Test_buildCanaryRepo(t *testing.T) {

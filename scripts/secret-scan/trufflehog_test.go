@@ -18,12 +18,19 @@ import (
 func Test_trufflehogExcludeFile(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, trufflehogRangeExclude, trufflehogExcludeFile(stepTrufflehogRange))
-	assert.Equal(t, trufflehogRangeExclude, trufflehogExcludeFile(stepTrufflehogRangeJSON))
-	assert.Equal(t, trufflehogHistoryExclude, trufflehogExcludeFile(stepTrufflehogHistory))
-	assert.Equal(t, trufflehogHistoryExclude, trufflehogExcludeFile(stepTrufflehogHistoryJSON))
-	assert.Equal(t, trufflehogLineExclude, trufflehogExcludeFile(stepTrufflehogLine))
-	assert.Equal(t, trufflehogLineExclude, trufflehogExcludeFile(stepTrufflehogLineJSON))
+	for name, c := range map[string]struct{ step, want string }{
+		"範囲のテキストの段":            {stepTrufflehogRange, trufflehogRangeExclude},
+		"範囲の JSON の段":          {stepTrufflehogRangeJSON, trufflehogRangeExclude},
+		"全履歴のテキストの段":           {stepTrufflehogHistory, trufflehogHistoryExclude},
+		"全履歴の JSON の段":         {stepTrufflehogHistoryJSON, trufflehogHistoryExclude},
+		"線のテキストの段は線の抑止のファイル":   {stepTrufflehogLine, trufflehogLineExclude},
+		"線の JSON の段は線の抑止のファイル": {stepTrufflehogLineJSON, trufflehogLineExclude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, trufflehogExcludeFile(c.step))
+		})
+	}
 }
 
 func Test_trufflehogExcludes(t *testing.T) {
@@ -220,9 +227,10 @@ func Test_runTrufflehogGit(t *testing.T) {
 		assert.Equal(t, "{}\n", stdout.String())
 		assert.Equal(t, []string{"canary-git " + stepTrufflehogLineJSON, "canary-fs " + stepTrufflehogFilesystemJSON, r.name() + " " + stepTrufflehogLineJSON}, s.steps())
 		calls := s.calls()
+		require.Len(t, calls, 3)
 		assert.Equal(t, r.head(), calls[2].rev, "本走査は HEAD を解決した完全な sha を受ける")
 		assert.NotEqual(t, from, calls[2].rev)
-		assert.True(t, gitrev.IsHash(calls[0].rev), "canary は canary のリポジトリの HEAD を受ける")
+		assert.Equal(t, s.read("head-"+stepTrufflehogLineJSON+"@canary-git"), calls[0].rev+"\n", "線の canary は偽のキーを足した HEAD の sha を受ける")
 		assert.Equal(t, "# base\n^base-excluded$\n# history\n^history-excluded$\n", s.read("exclude-"+stepTrufflehogLineJSON+"@"+r.name()),
 			"線の本走査は履歴にだけ残る検出の抑止も読む")
 		assert.Equal(t, "# base\n^base-excluded$\n# history\n^history-excluded$\n", s.read("exclude-"+stepTrufflehogLineJSON+"@canary-git"))

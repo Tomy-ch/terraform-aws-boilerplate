@@ -68,6 +68,49 @@ func Test_runGitleaks(t *testing.T) {
 		assert.Len(t, s.calls(), 4)
 	})
 
+	t.Run("範囲: 空の範囲に1件と報告したら errMismatch", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		s.set(stepGitleaksRange+"@"+r.name(), "err", "INF 1 commits scanned.\n")
+		require.ErrorIs(t, runGitleaks([]string{"-from", "HEAD"}, modeRange, &bytes.Buffer{}, r.runner(s)), errMismatch)
+	})
+
+	t.Run("線: HEAD を解決できても、空の commit だけの履歴の0件の本走査は errMismatch", func(t *testing.T) {
+		t.Parallel()
+		r := emptyHistoryRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		s.set(stepGitleaksLine+"@"+r.name(), "err", "INF 0 commits scanned.\n")
+		require.ErrorIs(t, runGitleaks(nil, modeLine, &bytes.Buffer{}, r.runner(s)), errMismatch)
+		calls := s.calls()
+		require.Len(t, calls, 4)
+		assert.Equal(t, r.head(), calls[3].rev)
+	})
+
+	t.Run("線: 本走査の numstat を取れなければ errInput で、本走査を起動しない", func(t *testing.T) {
+		t.Parallel()
+		r, _ := rangeRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		run := r.runner(s)
+		run.git = failingGit(stepNumstatLine, r.dir)
+		require.ErrorIs(t, runGitleaks(nil, modeLine, &bytes.Buffer{}, run), errInput)
+		assert.Equal(t, []string{"canary " + stepGitleaksRange, "canary " + stepGitleaksLine, "canary " + stepGitleaksHistory}, s.steps())
+	})
+
+	t.Run("線: 本走査の numstat を解釈できなければ errNumstat", func(t *testing.T) {
+		t.Parallel()
+		r, _ := rangeRepo(t)
+		s := newScanner(t)
+		s.passingCanaries()
+		s.set(stepGitleaksLine+"@"+r.name(), "err", "INF 3 commits scanned.\n")
+		run := r.runner(s)
+		run.git = garbledGit(stepNumstatLine, r.dir)
+		require.ErrorIs(t, runGitleaks(nil, modeLine, &bytes.Buffer{}, run), errNumstat)
+	})
+
 	t.Run("範囲: 本走査の numstat を取れなければ errInput で、本走査を起動しない", func(t *testing.T) {
 		t.Parallel()
 		r, _ := rangeRepo(t)
@@ -132,11 +175,12 @@ func Test_runGitleaks(t *testing.T) {
 		assert.Equal(t, []string{"canary " + stepGitleaksRange, "canary " + stepGitleaksLine, "canary " + stepGitleaksHistory, r.name() + " " + stepGitleaksRange}, s.steps(),
 			"canary は本走査と同じ段（引数）を、作業ディレクトリだけ替えて起動する")
 		calls := s.calls()
+		require.Len(t, calls, 4)
 		assert.Equal(t, from, calls[3].rev, "本走査は起点を解決した完全な sha を受ける")
 		assert.True(t, gitrev.IsHash(calls[0].rev))
 		assert.NotEqual(t, from, calls[0].rev, "canary は canary のリポジトリの起点を受ける")
-		assert.True(t, gitrev.IsHash(calls[1].rev))
-		assert.NotEqual(t, calls[0].rev, calls[1].rev, "線の canary は canary のリポジトリの起点ではなく HEAD を受ける")
+		assert.Equal(t, s.read("head-"+stepGitleaksLine+"@canary"), calls[1].rev+"\n", "線の canary は偽のキーを足した HEAD の sha を受ける")
+		assert.NotEqual(t, calls[0].rev, calls[1].rev)
 		assert.Empty(t, calls[2].rev)
 		assert.Equal(t, "# config\n# ignore\n", s.read("config-"+stepGitleaksRange+"@canary"), "canary は root の設定と抑止の写しを読む")
 		assert.Contains(t, log.String(), "✅ gitleaks の canary")
