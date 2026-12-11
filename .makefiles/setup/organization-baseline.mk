@@ -90,6 +90,14 @@ setup-organization-baseline-inspector-member-status:
 setup-organization-baseline-inspector-check:
 	$(call SETUP_RUN,inspector-check,-usecase "$(SETUP_USECASE)" -org-profile "$$SETUP_ORG_PROFILE")
 
+.PHONY: setup-organization-baseline-guardduty-check ## GuardDuty の有効化の policy を付けた後: Root の型、付け先と覆うアカウント、範囲のアカウントの実効の policy のリージョンと保護プランが宣言どおりで、範囲の外と管理アカウントに実効の policy が無い（PROFILE=<管理アカウントの profile>）
+setup-organization-baseline-guardduty-check:
+	$(call SETUP_RUN,guardduty-check,-usecase "$(SETUP_USECASE)")
+
+.PHONY: setup-organization-baseline-guardduty-member-check ## GuardDuty のメンバーの側: 宣言のリージョンのそれぞれに detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、service-linked role が在る（PROFILE=<そのアカウントの read-only の profile>、MEMBER_ENV=<env>）
+setup-organization-baseline-guardduty-member-check:
+	$(call SETUP_RUN,guardduty-member-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV")
+
 .PHONY: setup-organization-baseline-organization-check ## 3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能が宣言どおりである（PROFILE=<profile>）
 setup-organization-baseline-organization-check:
 	$(call SETUP_RUN,organization-check,-usecase "$(SETUP_USECASE)")
