@@ -658,7 +658,7 @@ aws s3api list-objects-v2 --bucket "$BUCKET" --expected-bucket-owner "$ACCOUNT_I
 | --- | --- |
 | IAM の拒否（`AccessDenied`） | 診断の行（拒否された Action と理由の種類）。足りなければ `make ci-trail` |
 | IAM の拒否を伴わない API の error（`BadRequestException`・`InvalidRequest` など） | 診断の行は error code までで、原因は AWS の message にある。全文を読む（[organization-baseline.md](organization-baseline.md) の「plan と apply の全文を読む」）。`make ci-trail` の `RAW=1` の errorMessage は空のことがある |
-| identity root の plan の、CI の role の文書の評価（`ci-permissions` の段）の aws の失敗 | 診断の欄（error code・operation）。aws の error の文は全文の末尾にある |
+| identity root の plan の、CI の role の文書の評価（`ci-permissions` の段）の aws の失敗 | 診断の欄（読めた error code・operation と、伏せた欄の数）。aws の error の文は、stderr が空でなく全文へ足せたとき全文の末尾にある |
 | 権限の反映の遅れ | `make ci-trail` の拒否の時刻を、同じ apply の権限の更新の成功の時刻と比べる |
 | 構成の条件の失敗、Terraform の error | 診断の行のファイルと行 |
 | 待ちの打ち切り、StackSets の中の失敗 | 診断の行の分類。StackSets はコンソールの「StackSets」のオペレーション |
