@@ -215,6 +215,11 @@ func conditionUnits(v cty.Value) ([]valueUnit, error) {
 	var out []valueUnit
 
 	for op, keys := range v.AsValueMap() {
+		// 集合の前置きは1つまで。重ねた演算子は IAM の文法の外なので、読み飛ばさずに止める。
+		if _, rest, set := strings.Cut(op, ":"); set && strings.Contains(rest, ":") {
+			return nil, xerrors.Wrap(errDeclShape, "Condition の演算子 "+op+" が集合の前置きを重ねています")
+		}
+
 		if op == "" || !keys.Type().IsObjectType() && !keys.Type().IsMapType() || keys.LengthInt() == 0 {
 			return nil, xerrors.Wrap(errDeclShape, "Condition の "+op+" が、空でない key の object ではありません")
 		}

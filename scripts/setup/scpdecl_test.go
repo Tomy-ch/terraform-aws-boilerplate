@@ -276,6 +276,7 @@ func Test_conditionUnits(t *testing.T) {
 		"値に空の文字列":             `{ Null = { k = ["a", ""] } }`,
 		"値が数":                 `{ Null = { k = 1 } }`,
 		"演算子名が空":              `{ "" = { k = "v" } }`,
+		"集合の前置きを重ねた演算子":       `{ "ForAnyValue:ForAllValues:ArnNotLike" = { "aws:PrincipalArn" = "a" } }`,
 		"Condition の key 名が空": `{ Null = { "" = "v" } }`,
 	}
 
@@ -457,6 +458,17 @@ func Test_valueProblems(t *testing.T) {
 			assert.Equal(t, c.want, valueProblems(statements, []string{"A"}, c.claims, c.values, c.exceptions, p, testProject))
 		})
 	}
+
+	t.Run("前置きと後置きを持つ主体の例外は、値の理由のほかに例外の理由を求める", func(t *testing.T) {
+		t.Parallel()
+
+		u := valueUnit{element: elemCondition, operator: "ForAnyValue:ArnNotLikeIfExists", key: principalArnKey, value: "arn:x"}
+		own := map[string]stagingStatement{"A": {values: []valueUnit{{element: elemResource, value: "*"}, u}}}
+		values := []valueReason{{sid: "A", unit: u, reason: "r"}}
+
+		assert.Equal(t, []string{"例外 A の " + u.String() + " の主体が拒まれないことを、試さない理由が無い"},
+			valueProblems(own, []string{"A"}, []valueClaim{{sid: "A", label: "x", resource: "y"}}, values, nil, p, testProject))
+	})
 
 	t.Run("試しの主体が例外に当たれば、その要求は文に外される", func(t *testing.T) {
 		t.Parallel()

@@ -3417,6 +3417,21 @@ func Test_probeLabel(t *testing.T) {
 		q.resource = func(stagingNames) string { return "arn:aws:logs:r:" + stagingAccount + ":log-group:name-1" }
 		assert.Equal(t, "p / S: aws logs describe-log-groups name-1", probeLabel(q, stagingNamesOf(t)))
 	})
+
+	// project にアカウントの ID と同じ値を入れても、行に ID を出さず、2つの role の要求を見分けられる。
+	t.Run("資源の名前の中のアカウント ID を伏せ、同じ操作の2つの要求を見分ける", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		n.project = stagingAccount
+		trail := deleteRolePolicyProbe("p", "S", func(n stagingNames) string { return n.project + "-trail" })
+		config := deleteRolePolicyProbe("p", "S", func(n stagingNames) string { return n.configRoleName() })
+
+		a, b := probeLabel(trail, n), probeLabel(config, n)
+		assert.Equal(t, "p / S: aws iam delete-role-policy <account>-security-sec-config-org", b)
+		assert.NotEqual(t, a, b)
+		assert.NotContains(t, a+b, stagingAccount)
+	})
 }
 
 func Test_resourceName(t *testing.T) {
