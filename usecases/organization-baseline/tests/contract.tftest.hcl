@@ -351,6 +351,21 @@ run "guardduty_declaration_copy" {
   }
 }
 
+# 管理アカウントへの GuardDuty の policy の付けの順序（organization-baseline/ADR-0101 決定14）を、resource_order の宣言が持つこと。
+# 宣言から消すと、HCL の depends_on を外しても検査が赤にならない。
+run "management_attachment_order_declared" {
+  command   = plan
+  state_key = "inspector"
+
+  assert {
+    condition = toset([
+      for r in jsondecode(file("${path.module}/../../conftest/hcl/resource_order/decl.json")).resource_order_decl.rules : r.after
+      if r.module == "usecases/organization-baseline/internal/organization" && r.resource == "aws_organizations_policy_attachment.management"
+    ]) == toset(["aws_iam_service_linked_role.guardduty", "aws_guardduty_organization_admin_account.this"])
+    error_message = "conftest/hcl/resource_order/decl.json が、管理アカウントへの付けの、service-linked role と GuardDuty の委任管理者の指定の後の2つの順序を持ちません。"
+  }
+}
+
 # Lambda code scanning を提供するリージョンの期待値（security-tooling/ADR-0401 決定2）。変えるときは、Inspector User Guide の
 # Regions and endpoints で提供を確かめてから、期待値か policies.tf の inspector_code_unavailable_regions を直す。
 run "inspector_code_regions" {
