@@ -73,7 +73,7 @@ run "integration_role_in_sandbox" {
       sort(tolist(aws_iam_role_policies_exclusive.this["integration"].policy_names)),
       aws_iam_role_policy_attachments_exclusive.this["integration"].role_name,
       sort(tolist(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns)),
-    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", [for n in ["audit-evidence", "audit-evidence-2", "image-registry", "ops-notification", "ops-notification-2", "private-aws-access", "private-aws-access-2", "security-tooling"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"]])
+    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", [for n in ["audit-evidence", "audit-evidence-2", "audit-evidence-3", "image-registry", "ops-notification", "ops-notification-2", "private-aws-access", "private-aws-access-2", "security-tooling"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-${n}"]])
     error_message = "検証の role が、inline policy の integration と、usecase ごとの customer managed policy だけを持つ排他になっていません。"
   }
 

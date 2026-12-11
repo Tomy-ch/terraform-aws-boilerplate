@@ -117,7 +117,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 
 ## 未確認
 
-Service Authorization Reference（2026-12-06 に取得。`sqs:` は 2026-12-08、`macie2:` は 2026-12-11）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、試す文ごとに1つの Action（`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は `cloudwatch:DeleteAlarms`）だけを打つので、下の mute rule と `events:*`・`sqs:*` は試しでは分からず、Policy Test が文書の形だけを見る。
+Service Authorization Reference（2026-12-06 に取得。`sqs:` は 2026-12-08、`macie2:` は 2026-12-11）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しでは、`DenyTrailAlarmChange` には `cloudwatch:DeleteAlarms` だけを、`DenyGuardDutyNotificationChange` には `cloudwatch:DeleteAlarms` と `events:DeleteRule` だけを打つ。`events:DeleteRule` は default bus の固定名の rule と接頭辞に一致する試行専用名の rule に各1件を打つ。それぞれの rule の ARN が評価に載ってこの SCP が要求を拒むかは、実環境で確かめる。下の mute rule、残る4つの `events:` の Action、`sqs:` の7つの Action は試しでは打たず、Policy Test が文書の形だけを見る。
 
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない
