@@ -2184,3 +2184,142 @@ run "users_accepts_sqs_names_of_one_character" {
     }
   }
 }
+
+# 別のアカウントの role の S3 を経た読み取り。鍵のアカウントを差し替えて、新しい値だけで組む。
+run "cross_account_s3_readers_accepts_other_account_role" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "CrossAccountRolesViaS3Read0"]
+    error_message = "別のアカウントの role だけを渡したときの Key Policy が、管理の委任とその1文になっていません。"
+  }
+}
+
+run "cross_account_s3_readers_rejects_same_account_role" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::111111111111:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "cross_account_s3_readers_rejects_other_partition_role" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws-cn:iam::222222222222:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "cross_account_s3_readers_rejects_bucket_outside_key_namespace" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-222222222222-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "cross_account_s3_readers_rejects_malformed_role" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/*", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_root" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:root", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWSLogs/"] }] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_duplicate_role" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [
+      { arn = "arn:aws:iam::222222222222:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/a/"] },
+      { arn = "arn:aws:iam::222222222222:role/r", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/b/"] },
+    ] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_bad_prefixes" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [
+      { arn = "arn:aws:iam::222222222222:role/a", object_prefixes = [] },
+    ] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_bucket_wide_prefix" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/a", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/"] }] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_prefix_with_wildcard" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/a", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/AWS*/"] }] }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "cross_account_s3_readers_rejects_duplicate_prefix" {
+  command = plan
+
+  variables {
+    users = { cross_account_s3_readers = [{ arn = "arn:aws:iam::222222222222:role/a", object_prefixes = ["arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/a/", "arn:aws:s3:::tabp-x-111111111111-ap-northeast-1-an/a/"] }] }
+  }
+
+  expect_failures = [var.users]
+}
