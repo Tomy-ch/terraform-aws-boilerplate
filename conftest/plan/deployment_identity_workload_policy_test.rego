@@ -742,24 +742,92 @@ test_pass_env_apply_deny_absent_in_canonical if {
 # リージョンを限る Deny（regional_denies）は、apply の role の partition がリージョンの集合を持つときだけ求める。
 regional_decl := json.patch(env_decl, [{"op": "replace", "path": "/workload/regional_denies", "value": ["DenyRegion"]}])
 
-# 入力の ARN をすべて、リージョンの集合（宣言 default_regions）を持たない partition に替える。
-gov_security_world := [json.unmarshal(strings.replace_n({"arn:aws:": "arn:aws-us-gov:"}, json.marshal(rc))) | some rc in valid_security_world]
+# apply の role の inline policy の ARN だけを替える。ほかの文書は aws のまま。
+in_partition(statements, partition) := [json.unmarshal(strings.replace_n({"arn:aws:": sprintf("arn:%s:", [partition])}, json.marshal(st))) | some st in statements]
+
+apply_world(statements) := array.concat(without(valid_security_world, apply_address), [apply_rc(statements)])
+
+security_msgs(statements, d) := msgs if {
+	msgs := messages_for(apply_world(statements), d) with data.plan.lib.instance_env as "security"
+}
+
+# 宣言 default_regions を差し替えて評価する。
+security_msgs_regions(statements, d, regions) := msgs if {
+	msgs := p.deny with input as fixture.plan(apply_world(statements)) with data.policy_plan as object.union(object.remove(data.policy_plan, ["deployment_identity", "default_regions"]), {"deployment_identity": d, "default_regions": regions}) with data.plan.lib.instance_env as "security"
+}
 
 test_violation_regional_deny_missing_in_region_set_partition if {
-	msgs := messages_for(valid_security_world, regional_decl) with data.plan.lib.instance_env as "security"
-	fixture.has(env_deny_missing, msgs)
+	fixture.has(env_deny_missing, security_msgs(valid_apply, regional_decl))
 }
 
 test_pass_regional_deny_absent_without_region_set if {
-	msgs := messages_for(gov_security_world, regional_decl) with data.plan.lib.instance_env as "security"
-	not fixture.has(env_deny_missing, msgs)
-	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
+	every partition in ["aws-us-gov", "aws-cn"] {
+		not fixture.has(env_deny_missing, security_msgs(in_partition(valid_apply, partition), regional_decl))
+	}
 }
 
 # 宣言 regional_denies に無い Deny は、集合を持たない partition でも求める。
 test_violation_env_deny_missing_without_region_set if {
-	msgs := messages_for(gov_security_world, env_decl) with data.plan.lib.instance_env as "security"
-	fixture.has(env_deny_missing, msgs)
+	fixture.has(env_deny_missing, security_msgs(in_partition(valid_apply, "aws-us-gov"), env_decl))
+}
+
+# partition を1つに決められなければ（ARN の partition が混ざる、ARN が無い）、求める。
+test_violation_regional_deny_missing_when_partition_undecided if {
+	mixed := array.concat(in_partition([bootstrap_denies[0]], "aws-us-gov"), array.concat([bootstrap_denies[1]], apply_only))
+	fixture.has(env_deny_missing, security_msgs(mixed, regional_decl))
+	fixture.has(env_deny_missing, security_msgs(apply_only, regional_decl))
+}
+
+# 宣言 default_regions に key が在れば、集合が空でも、その partition は集合を持つものとして求める（repository-wide/ADR-0209
+# 決定4 は key の無い partition を外す）。
+test_violation_regional_deny_missing_when_partition_key_empty if {
+	regions := object.union(data.policy_plan.default_regions, {"aws-us-gov": []})
+	fixture.has(env_deny_missing, security_msgs_regions(in_partition(valid_apply, "aws-us-gov"), regional_decl, regions))
+}
+
+# NotResource にだけ在る ARN の partition でも決める。
+test_pass_regional_deny_absent_with_not_resource_partition if {
+	not_resource := [{"Sid": "DenyOthers", "Effect": "Deny", "Action": "iam:PassRole", "NotResource": "arn:aws-us-gov:iam::123456789012:role/x"}]
+	not fixture.has(env_deny_missing, security_msgs(array.concat(apply_only, not_resource), regional_decl))
+}
+
+# 実の宣言の regional_denies の4つ（apply_only_denies の2つと、env security の2つ）。
+real_regional := data.policy_plan.deployment_identity.workload.regional_denies
+
+real_regional_decl := json.patch(decl, [
+	{"op": "replace", "path": "/workload/apply_only_denies", "value": ["DenyBoundaryRemoval", "DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions"]},
+	{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": ["DenyFindingExportOutsideUsedRegions", "DenyMacieOutsideUsedRegions"]}},
+	{"op": "replace", "path": "/workload/regional_denies", "value": real_regional},
+])
+
+regional_deny_statement(sid) := {"Sid": sid, "Effect": "Deny", "Action": "macie2:GetMember", "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": ["ap-northeast-1"]}}}
+
+regional_statements := [regional_deny_statement(sid) | some sid in real_regional]
+
+missing_msg(sid) := sprintf("[PLAN-AWP-05] apply の role の %s に、宣言した apply の role だけの Deny %s がありません", [apply_address, sid])
+
+test_real_regional_denies_declared if {
+	sort(real_regional) == ["DenyBaselineOutsideRegions", "DenyBaselineOutsideUsedRegions", "DenyFindingExportOutsideUsedRegions", "DenyMacieOutsideUsedRegions"]
+}
+
+test_pass_real_regional_denies_present if {
+	count(security_msgs(array.concat(valid_apply, regional_statements), real_regional_decl)) == 0
+}
+
+test_violation_real_regional_deny_missing if {
+	every sid in real_regional {
+		msgs := security_msgs(array.concat(valid_apply, [st | some st in regional_statements; st.Sid != sid]), real_regional_decl)
+		fixture.has(missing_msg(sid), msgs)
+	}
+}
+
+# 集合を持たない partition では4つだけを外し、宣言のほかの apply の role だけの Deny は求める。
+test_real_regional_denies_exempt_without_region_set if {
+	msgs := security_msgs(in_partition(bootstrap_denies, "aws-cn"), real_regional_decl)
+	every sid in real_regional {
+		not fixture.has(missing_msg(sid), msgs)
+	}
+	fixture.has(missing_msg("DenyBoundaryRemoval"), msgs)
 }
 
 test_violation_boundary_removal_deny_shape if {

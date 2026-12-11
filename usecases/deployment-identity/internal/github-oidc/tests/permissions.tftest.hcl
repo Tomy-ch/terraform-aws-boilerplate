@@ -2855,6 +2855,12 @@ run "policy_length_security" {
     ])
     error_message = "customer managed policy が 6,144 文字を超えているか、長さを測る policy の集合が conftest/plan/decl.json の deployment_identity.customer_managed_policies と一致していないか、宣言に重複があります。"
   }
+
+  # 使うリージョンを持たない partition では、Macie の Allow と Deny を置かない。
+  assert {
+    condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : !strcontains(d, "macie2:") && !strcontains(d, "DenyMacieOutsideUsedRegions")])
+    error_message = "aws-us-gov の境界の入力で、使うリージョンを持たない partition の security の role に、Macie の Allow か Deny があります。"
+  }
 }
 
 run "policy_length_security_aws" {
@@ -3043,6 +3049,18 @@ run "policy_length_security_aws" {
       ] : [for s in jsondecode(p).Statement : s.Sid if contains(["ReadChatbotServiceLinkedRole", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole"], s.Sid)]
     ] == [["ReadChatbotServiceLinkedRole"], ["CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole"], ["ReadChatbotServiceLinkedRole"]]
     error_message = "aws の partition の境界の入力で、長さを測る plan・apply-identity の inline policy、manage、workload の読み取りの policy に、aws でだけ置く Chatbot の service-linked role の文が入っていません。"
+  }
+
+  # 文字数を測る文書が、Macie の5つの Allow と、使うリージョン（provider の region と us-east-1）の外の Deny を含むこと。
+  assert {
+    condition = (
+      [for pol in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(pol.policy).Statement : st.Sid if length([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]) > 0]] == [["CreateMacieMembers", "Macie2UpdateOrganizationConfiguration"], ["ReadMacieMembers", "Macie2DescribeOrganizationConfiguration", "Macie2GetMacieSession"]] &&
+      [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Action, st.Condition] if st.Sid == "DenyMacieOutsideUsedRegions"]] == [
+        [[["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"], { StringNotEquals = { "aws:RequestedRegion" = ["ap-southeast-2", "us-east-1"] } }]],
+        [[["macie2:CreateMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateOrganizationConfiguration"], { StringNotEquals = { "aws:RequestedRegion" = ["ap-southeast-2", "us-east-1"] } }]],
+      ]
+    )
+    error_message = "aws の境界の入力で、文字数を測る文書が Macie の5つの Allow と、使うリージョンの2つの外の Deny を含んでいません。"
   }
 }
 
@@ -3933,7 +3951,70 @@ run "finding_notification_in_us_east_1" {
     ]
     error_message = "provider の region が us-east-1 のとき、書き出し先の Bucket の S3 の文が、us-east-1 の GuardDuty の受けの Bucket を名指していません。"
   }
+
+  # Macie の Allow を、2つの policy の Effect・Action・Resource・Condition の完全一致で比べる。
+  assert {
+    condition = [for pol in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(pol.policy).Statement : [st.Sid, st.Effect, flatten([st.Action]), st.Resource, try(st.Condition, null)] if length([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]) > 0]] == [
+      [
+        ["CreateMacieMembers", "Allow", ["macie2:CreateMember"], "arn:aws:macie2:*:123456789012:member/*", null],
+        ["Macie2UpdateOrganizationConfiguration", "Allow", ["macie2:UpdateOrganizationConfiguration"], "*", null],
+      ],
+      [
+        ["ReadMacieMembers", "Allow", ["macie2:GetMember"], "arn:aws:macie2:*:123456789012:member/*", null],
+        ["Macie2DescribeOrganizationConfiguration", "Allow", ["macie2:DescribeOrganizationConfiguration"], "*", null],
+        ["Macie2GetMacieSession", "Allow", ["macie2:GetMacieSession"], "*", null],
+      ],
+    ]
+    error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の Macie の文が、メンバーの作成と組織の設定の更新と、メンバー・組織の設定・session の読み取りの5つになっていません。"
+  }
+
+  # plan と apply の inline policy の Macie の文は Deny だけで、plan の role にも付く読み取りの policy は Macie の書き込みを持たない。
+  assert {
+    condition = (
+      [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Sid, st.Effect] if length([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]) > 0]] == [[["DenyMacieOutsideUsedRegions", "Deny"]], [["DenyMacieOutsideUsedRegions", "Deny"]]] &&
+      toset(flatten([for st in jsondecode(aws_iam_policy.security_tooling_read[0].policy).Statement : [for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]])) == toset(["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"])
+    )
+    error_message = "provider の region が us-east-1 のとき、plan か apply の inline policy に Deny のほかの Macie の文があるか、読み取りの policy に Macie の読み取りのほかの Action があります。"
+  }
 }
+# aws-cn の security の instance。使うリージョンの集合を持たない partition では、Macie の Allow と Deny を置かない。
+run "security_tooling_in_aws_cn" {
+  command   = apply
+  state_key = "security_tooling_in_aws_cn"
+
+  variables {
+    name_prefix                  = "tabp-security"
+    env                          = "security"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws-cn:iam::123456789012:role/break-glass/tabp-break-glass"]
+    log_archive_account_id       = "333333333333"
+    state_bucket_arn             = "arn:aws-cn:s3:::tabp-security-tfstate-123456789012-cn-north-1-an"
+    state_key_arn                = "arn:aws-cn:kms:cn-north-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws-cn:kms:cn-north-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn       = "arn:aws-cn:s3:::tabp-security-tfplan-123456789012-cn-north-1-an"
+    apply_output_bucket_arn      = "arn:aws-cn:s3:::tabp-security-tfapply-123456789012-cn-north-1-an"
+  }
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-cn" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "cn-north-1" }
+  }
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws-cn:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  # 使うリージョンを持たない partition では、Macie の Allow と Deny を置かない。
+  assert {
+    condition     = alltrue([for d in [aws_iam_policy.security_tooling[0].policy, aws_iam_policy.security_tooling_read[0].policy, aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.this["apply"].policy] : !strcontains(d, "macie2:") && !strcontains(d, "DenyMacieOutsideUsedRegions")])
+    error_message = "aws-cn で、使うリージョンを持たない partition の security の role に、Macie の Allow か Deny があります。"
+  }
+}
+
 run "security_tooling_in_security" {
   command = apply
 
@@ -4227,6 +4308,15 @@ run "security_tooling_in_security" {
       !strcontains(aws_iam_role_policy.apply_identity.policy, "image-registry")
     )
     error_message = "security に、image-registry の policy か boundary か付与が在るか、apply-identity が付けてよい policy に image-registry の policy が載っています（dev・stg・prd・sandbox にだけ置く）。"
+  }
+
+  # plan と apply の inline policy の Macie の文は Deny だけで、plan の role にも付く読み取りの policy は Macie の書き込みを持たない。
+  assert {
+    condition = (
+      [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Sid, st.Effect] if length([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]) > 0]] == [[["DenyMacieOutsideUsedRegions", "Deny"]], [["DenyMacieOutsideUsedRegions", "Deny"]]] &&
+      toset(flatten([for st in jsondecode(aws_iam_policy.security_tooling_read[0].policy).Statement : [for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : a if startswith(lower(a), "macie2:")]])) == toset(["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"])
+    )
+    error_message = "plan か apply の inline policy に Deny のほかの Macie の文があるか、読み取りの policy に Macie の読み取りのほかの Action があります。"
   }
 }
 
