@@ -974,3 +974,8 @@ test_violation_assume_role_inline_in_two_inputs if {
 	inp := array.concat(fixture.plan(valid_rcs), [{"path": "q.json", "contents": {"resource_changes": [audit_inline(audit_statements)]}}])
 	fixture.has(sprintf("[PLAN-IDC-06] 宣言した %s が、IAM Identity Center の inline policy として入力にちょうど1つありません", [audit_inline_address]), p.deny) with input as inp with data.policy_plan as decl
 }
+
+test_violation_assume_role_account_in_two_inputs if {
+	inp := array.concat(fixture.plan(valid_rcs), [{"path": "q.json", "contents": {"resource_changes": [security_account]}}])
+	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", p.deny) with input as inp with data.policy_plan as decl
+}
