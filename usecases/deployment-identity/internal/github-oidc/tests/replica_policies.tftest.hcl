@@ -1339,9 +1339,14 @@ run "replica_policy_length" {
       [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s if s.Sid == "DenyCustomBusRules"] == [
         { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:aws-us-gov:events:*:123456789012:rule/*/*" },
       ] &&
-      length([for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s if strcontains(jsonencode(try(s.Resource, "")), ":rule/*/*")]) == 0
+      [for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s.Sid if s.Effect == "Deny"] == [
+        "DenyResidentBuckets", "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyResidentIam",
+        "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
+        "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
+      ] &&
+      length([for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s if { for k, v in s : k => v if k != "Sid" } == { Effect = "Deny", Action = "*", Resource = "arn:aws-us-gov:events:*:123456789012:rule/*/*" }]) == 0
     )
-    error_message = "境界の入力で、検証の role の custom event bus の rule の Deny が、入力の partition とアカウントの rule/*/* への、条件の無い Action \"*\" の1文ではないか、掃除の role に rule/*/* を Resource に持つ文が在ります。"
+    error_message = "境界の入力で、検証の role の custom event bus の rule の Deny が、入力の partition とアカウントの rule/*/* への、条件の無い Action \"*\" の1文ではないか、掃除の role の Deny が常駐を守る14の文ではないか、掃除の role に同じ custom event bus の Deny が在ります。"
   }
 
   # us-east-1 は aws の partition の region（repository-wide/ADR-0208 決定5）。ほかの partition の instance は、頁の集合は同じで、

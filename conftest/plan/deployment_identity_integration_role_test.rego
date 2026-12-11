@@ -129,7 +129,9 @@ sqs_denial := {"Sid": "DenyResidentQueues", "Effect": "Deny", "Action": "*", "Re
 
 custom_bus_denial := {"Sid": "DenyCustomBusRules", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:events:*:111111111111:rule/*/*"}
 
-valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial, events_denial, sqs_denial, custom_bus_denial]
+lockout_denial := {"Sid": "DenyLockoutSafetyBypass", "Effect": "Deny", "Action": ["kms:CreateKey", "kms:PutKeyPolicy"], "Resource": "*", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}}
+
+valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial, ecr_denial, schedule_denial, chat_denial, events_denial, sqs_denial, custom_bus_denial, lockout_denial]
 
 # audit-evidence の複製の頁（usecases/deployment-identity/internal/github-oidc/tests/replica_policies.tftest.hcl と同じ文）。
 vault := "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"
@@ -1469,7 +1471,7 @@ test_violation_ecr_deny_shape if {
 	] {
 		msgs := messages_for(input_with(replaced(valid, "DenyResidentRepositories", x)))
 		only_resident_missing(msgs, "ECR")
-		count(msgs) == 1
+		count(outside_closed_set(msgs)) == 1
 	}
 }
 
@@ -1487,7 +1489,7 @@ test_violation_ecr_deny_covers_listing if {
 		msgs := messages_for(input_with(replaced(valid, "DenyResidentRepositories", x)))
 		only_resident_missing(msgs, "ECR")
 		fixture.has(listing_denied_message("DenyResidentRepositories"), msgs)
-		count(msgs) == 2
+		count(outside_closed_set(msgs)) == 2
 	}
 }
 
@@ -1525,15 +1527,20 @@ test_violation_other_deny_covers_listing if {
 	}
 }
 
-test_pass_other_deny_spares_listing if {
+# 一覧を拒まないほかの Deny は、一覧の診断を出さず、Deny の一覧の外としてだけ落ちる。
+test_violation_other_deny_spares_listing_but_outside_list if {
 	every x in [
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:Describe*", "ecr:ListTagsForResource"], "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:ListTagsForResource", "ECR:DescribeRepositories"], "Resource": registry_listing},
-		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"},
 	] {
-		count(messages_for(input_with(array.concat(valid, [x])))) == 0
+		msgs := messages_for(input_with(array.concat(valid, [x])))
+		count(msgs) == 1
+		fixture.has(closed_set_message("Sid Extra"), msgs)
 	}
+
+	# 一覧の文と中身が同じ Deny は、Sid が違っても一覧の内。
+	count(messages_for(input_with(array.concat(valid, [object.union(sqs_denial, {"Sid": "Extra"})])))) == 0
 }
 
 registry_resource_message(r) := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が", [policy_address, r])
@@ -2736,36 +2743,54 @@ test_violation_custom_bus_denial_missing_or_weakened if {
 	fixture.has(custom_bus_message, msgs)
 }
 
+closed_set_message(label) := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（%s）が、決定23 の Deny の一覧のどの文とも", [policy_address, label])
+
+outside_closed_set(msgs) := {m | some m in msgs; not startswith(m, sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（", [policy_address]))}
+
 # 常駐 ARN の有無だけを検査すると、同じ Deny に複製 ARN を足しても通る。
-test_violation_st_resident_denial_widened_to_replica if {
+test_violation_denial_widened_to_replica if {
 	every c in [
-		[events_denial, "EventBridge の rule", st_rule],
-		[sqs_denial, "SQS の queue", st_queue],
+		[events_denial, st_rule],
+		[sqs_denial, st_queue],
+		[topic_denial, st_queue],
+		[alarm_denial, "arn:aws:cloudwatch:*:111111111111:alarm:itst*"],
+		[d2, "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-ops-notification"],
 	] {
-		x := object.union(c[0], {"Resource": [c[0].Resource, c[2]]})
-		msgs := messages_for(input_with(replaced(valid, c[0].Sid, x)))
-		fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), msgs)
-	}
-}
-
-replica_reach_message(sid) := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）の Resource が、security-tooling の複製（", [policy_address, sid])
-
-# どの Sid の Deny でも、複製に届けば落とす。
-test_violation_denial_reaches_security_tooling_replica if {
-	every c in [
-		["DenyResidentTopics", topic_denial, st_queue],
-		["DenyResidentAlarms", alarm_denial, "arn:aws:cloudwatch:*:111111111111:alarm:itst*"],
-		["DenyResidentEventRules", events_denial, "arn:aws:events:*:111111111111:rule/*"],
-		["DenyResidentAliasChange", d2, "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-ops-notification"],
-	] {
-		x := object.union(c[1], {"Resource": array.concat(lib_as_array(c[1].Resource), [c[2]])})
-		fixture.has(replica_reach_message(c[0]), messages_for(input_with(replaced(valid, c[0], x))))
+		x := object.union(c[0], {"Resource": array.concat(lib_as_array(c[0].Resource), [c[1]])})
+		fixture.has(closed_set_message(sprintf("Sid %s", [c[0].Sid])), messages_for(input_with(replaced(valid, c[0].Sid, x))))
 	}
 }
 
 lib_as_array(x) := x if is_array(x)
 
 lib_as_array(x) := [x] if not is_array(x)
+
+# 鍵の lockout の迂回の Deny（Resource "*"）は一覧の文で、同じ Resource "*" の別の Deny は一覧の外。
+test_violation_wildcard_resource_denial_outside_list if {
+	count(messages_for(input_with(valid))) == 0
+	x := {"Sid": "DenyRuleDeletion", "Effect": "Deny", "Action": "events:DeleteRule", "Resource": "*"}
+	fixture.has(closed_set_message("Sid DenyRuleDeletion"), messages_for(input_with(array.concat(valid, [x]))))
+}
+
+# 具体の run の ARN を拒む Deny は、Sid が新しくても無くても一覧の外。常駐の具体の ARN を拒む Deny も一覧の外だが、
+# 常駐の Deny の欠けとしては読まない。
+test_violation_denial_on_concrete_run_arn if {
+	run_rule := "arn:aws:events:ap-northeast-1:111111111111:rule/itst12345-security-sec-guardduty"
+	with_sid := {"Sid": "DenyOneRun", "Effect": "Deny", "Action": "events:DeleteRule", "Resource": run_rule}
+	fixture.has(closed_set_message("Sid DenyOneRun"), messages_for(input_with(array.concat(valid, [with_sid]))))
+	no_sid := object.remove(with_sid, ["Sid"])
+	fixture.has(closed_set_message(sprintf("Sid の無い %d 番目の文", [count(valid) + 1])), messages_for(input_with(array.concat(valid, [no_sid]))))
+	resident := object.union(with_sid, {"Resource": "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-security-sec-guardduty"})
+	msgs := messages_for(input_with(array.concat(valid, [resident])))
+	fixture.has(closed_set_message("Sid DenyOneRun"), msgs)
+	not fixture.has(resident_message("EventBridge の rule"), msgs)
+}
+
+# NotResource の Deny は一覧に無い。
+test_violation_not_resource_denial if {
+	x := {"Sid": "DenyQueueDeletion", "Effect": "Deny", "Action": "sqs:DeleteQueue", "NotResource": "arn:aws:sqs:*:111111111111:tabp-security-sec-guardduty-dlq"}
+	fixture.has(closed_set_message("Sid DenyQueueDeletion"), messages_for(input_with(array.concat(valid, [x]))))
+}
 
 # Action の "?" は "*" の1文字に当たるが、すべての Action ではない。
 test_violation_denial_action_not_all if {
@@ -2780,5 +2805,5 @@ test_violation_custom_bus_denial_widened_to_default_bus if {
 	x := object.union(custom_bus_denial, {"Resource": [custom_bus_denial.Resource, st_rule]})
 	msgs := messages_for(input_with(replaced(valid, "DenyCustomBusRules", x)))
 	fixture.has(custom_bus_message, msgs)
-	fixture.has(replica_reach_message("DenyCustomBusRules"), msgs)
+	fixture.has(closed_set_message("Sid DenyCustomBusRules"), msgs)
 }

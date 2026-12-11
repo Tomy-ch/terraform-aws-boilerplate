@@ -224,18 +224,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
 
-# 常駐 rule・queue の Deny の範囲は deployment-identity/ADR-0201 決定23の Deny の項を参照。
-exact_resident := {"EventBridge の rule": events_resident, "SQS の queue": sqs_resident}
-
-deny contains msg if {
-	is_string(project)
-	some kind, required in exact_resident
-	some s in denials
-	has_resources(s, required)
-	{r | some r in resources(s)} != {r | some r in required}
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）の Resource が、常駐の %s の名前（%v）とちょうど同じではありません", [cfg.policy, object.get(s, "Sid", null), kind, required])
-}
-
 # custom event bus の Deny が必要な理由は deployment-identity/ADR-0201 決定23の Events の項を参照。
 custom_bus_rules := sprintf("arn:%s:events:*:%s:rule/*/*", [partition, account])
 
@@ -246,39 +234,63 @@ custom_bus_denied if {
 	resources(s) == [custom_bus_rules]
 }
 
-# security-tooling の複製の実名の見本（実行の識別子は接頭辞に続く英数字）。Deny がどの Sid でもこれに当たれば、検証の role は
-# 複製を作れず消せない。掃除の role の 01 も同じ見本を読む。
-st_replica_samples(p, r, a, prefix) := array.concat(
-	[
-		sprintf("arn:%s:events:%s:%s:rule/%s", [p, r, a, name]),
-		sprintf("arn:%s:sqs:%s:%s:%s-dlq", [p, r, a, name]),
-		sprintf("arn:%s:sns:%s:%s:%s", [p, r, a, notification]),
-		sprintf("arn:%s:kms:%s:%s:alias/%s", [p, r, a, notification]),
-		sprintf("arn:%s:kms:%s:%s:alias/%s-dlq", [p, r, a, name]),
-	],
-	[sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s-%s", [p, r, a, name, n]) | some n in ["failed", "dlq-sent", "dlq-failed", "success-rate"]],
-) if {
-	name := sprintf("%s1a2b3c-security-sec-guardduty", [prefix])
-	notification := sprintf("%s1a2b3c-security-ops-notification", [prefix])
-}
-
-denies_replica(s, samples) := [x |
-	some x in samples
-	some pattern in resources(s)
-	lib.iam_match(pattern, x)
+# inline policy の Deny は、決定23 の Deny の一覧（掃除の role と共有する常駐の Deny と、検証の role にだけ置く2つ）の
+# どれかと、文の中身で同じでなければならない。一覧の外の Deny は、Sid や Resource の形に依らず、複製の作成や破棄を拒みうる。
+# 掃除の role の 01 も resident_denials_in を読む。
+resident_denials_in(p, a, proj) := [
+	{"Effect": "Deny", "Action": "*", "Resource": [sprintf("arn:%s:s3:::%s-*", [p, proj]), sprintf("arn:%s:s3:::%s-*/*", [p, proj])]},
+	{"Effect": "Deny", "Action": key_actions, "Resource": sprintf("arn:%s:kms:*:%s:key/*", [p, a]), "Condition": {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s-*", [proj])}}},
+	{"Effect": "Deny", "Action": alias_actions, "Resource": sprintf("arn:%s:kms:*:%s:alias/%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": [sprintf("arn:%s:iam::%s:role/%s-*", [p, a, proj]), sprintf("arn:%s:iam::%s:policy/%s-*", [p, a, proj])]},
+	{"Effect": "Deny", "Action": "*", "Resource": [sprintf("arn:%s:logs:*:%s:%s:%s-*", [p, a, t, proj]) | some t in ["log-group", "delivery-source", "delivery-destination"]]},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:cloudwatch:*:%s:alarm:%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:sns:*:%s:%s-*", [p, a, proj])},
+	{
+		"Effect": "Deny",
+		"Action": ec2_change_actions,
+		"Resource": ec2_everywhere_in(p, a),
+		"Condition": {"StringNotEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): [u | some u in tag_scoped_usecases]}},
+	},
+	{"Effect": "Deny", "NotAction": "ecr:DescribeRepositories", "Resource": sprintf("arn:%s:ecr:*:%s:repository/%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [p, a, t, proj]) | some t in ["schedule-group/", "schedule/", "schedule/*/"]]},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:events:*:%s:rule/%s-*", [p, a, proj])},
+	{"Effect": "Deny", "Action": "*", "Resource": sprintf("arn:%s:sqs:*:%s:%s-*", [p, a, proj])},
 ]
 
-deny contains msg if {
+integration_only_denials := [
+	{"Effect": "Deny", "Action": ["kms:CreateKey", "kms:PutKeyPolicy"], "Resource": "*", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}},
+	{"Effect": "Deny", "Action": "*", "Resource": custom_bus_rules},
+]
+
+# 文を、Effect・Action と NotAction の集合（小文字）・Resource と NotResource の集合・Condition（値は集合）に正規化する。Sid と並びは見ない。
+deny_shape(s) := {
+	"effect": object.get(s, "Effect", null),
+	"action": {lower(x) | some x in lib.as_array(object.get(s, "Action", []))},
+	"notaction": {lower(x) | some x in lib.as_array(object.get(s, "NotAction", []))},
+	"resource": {x | some x in lib.as_array(object.get(s, "Resource", []))},
+	"notresource": {x | some x in lib.as_array(object.get(s, "NotResource", []))},
+	"condition": {op: {k: {x | some x in lib.as_array(v)} | some k, v in keys} | some op, keys in object.get(s, "Condition", {})},
+}
+
+expected_denial_shapes := {deny_shape(x) | some x in array.concat(resident_denials_in(partition, account, project), integration_only_denials)} if {
 	is_string(project)
-	is_string(region)
-	is_object(usecases)
-	prefix := object.get(object.get(usecases, "security-tooling", {}), "prefix", null)
-	is_string(prefix)
-	samples := st_replica_samples(partition, region, account, prefix)
-	some s in denials
-	reached := denies_replica(s, samples)
-	count(reached) > 0
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）の Resource が、security-tooling の複製（%v）に届きます", [cfg.policy, object.get(s, "Sid", null), sort(reached)])
+	role_arn_shaped
+	is_object(tags)
+	is_string(object.get(tags, "usecase", null))
+}
+
+deny_label(i, s) := sprintf("Sid %v", [s.Sid]) if "Sid" in object.keys(s)
+
+else := sprintf("Sid の無い %d 番目の文", [i + 1])
+
+deny contains msg if {
+	is_set(expected_denial_shapes)
+	some i, s in statements
+	object.get(s, "Effect", null) != "Allow"
+	not deny_shape(s) in expected_denial_shapes
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy の Deny（%s）が、決定23 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません。一覧の外の Deny は、複製の作成と破棄を拒みえます", [cfg.policy, deny_label(i, s)])
 }
 
 deny contains msg if {

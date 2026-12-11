@@ -326,39 +326,20 @@ resident_denied(kind) if {
 	has_resources(s, required)
 }
 
-deny contains msg if {
+# inline policy の Deny は、検証の role と共有する常駐の Deny の一覧（決定24 の Deny）のどれかと、文の中身で同じでなければ
+# ならない。検証の role にだけ置く Deny（custom event bus の rule と、鍵の lockout の迂回）は、ここに置かない。
+expected_denial_shapes := {integration.deny_shape(x) | some x in integration.resident_denials_in(partition, account, project)} if {
 	names_known
-	some kind, required in {"rule": events_resident, "queue": sqs_resident}
-	some s in denials
-	has_resources(s, required)
-	{r | some r in resources(s)} != {r | some r in required}
-	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid %v）の Resource が、常駐の %s の名前（%v）とちょうど同じではありません", [cfg.policy, object.get(s, "Sid", null), kind, required])
+	is_object(tags)
+	is_string(object.get(tags, "usecase", null))
 }
 
 deny contains msg if {
-	names_known
-	region_known
-	is_object(usecases)
-	prefix := object.get(object.get(usecases, "security-tooling", {}), "prefix", null)
-	is_string(prefix)
-	samples := integration.st_replica_samples(partition, region, account, prefix)
-	some s in denials
-	reached := integration.denies_replica(s, samples)
-	count(reached) > 0
-	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid %v）の Resource が、security-tooling の複製（%v）に届きます", [cfg.policy, object.get(s, "Sid", null), sort(reached)])
-}
-
-# custom event bus の rule の Deny は、検証の role にだけ置く（deployment-identity/ADR-0201 決定23の Events の項）。文の中身で読み、
-# Sid に依らない。
-custom_bus_sample := sprintf("arn:%s:events:%s:%s:rule/bus0/rule0", [partition, region, account])
-
-deny contains msg if {
-	names_known
-	region_known
-	some s in denials
-	some pattern in resources(s)
-	lib.iam_match(pattern, custom_bus_sample)
-	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid %v）が、custom event bus の rule（%s）に届きます。この Deny は検証の role にだけ置きます", [cfg.policy, object.get(s, "Sid", null), pattern])
+	is_set(expected_denial_shapes)
+	some i, s in statements
+	object.get(s, "Effect", null) != "Allow"
+	not integration.deny_shape(s) in expected_denial_shapes
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy の Deny（%s）が、決定24 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません（検証の role にだけ置く Deny を含む）", [cfg.policy, integration.deny_label(i, s)])
 }
 
 # EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
