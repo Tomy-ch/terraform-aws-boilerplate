@@ -1879,7 +1879,7 @@ locals {
   }
   security_tooling_replica_region_condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } }
 
-  # alarm と Topic の一覧権限は別の頁に依存する。deployment-identity/ADR-0201 決定23を参照。
+  # 一覧権限は、alarm が `audit_evidence_integration_pages`、Topic が `private_access_integration_pages` に依存する。この頁には重ねて足さない。
   security_tooling_integration_pages = [[
     { Sid = "CreateFindingReplicaRule", Effect = "Allow", Action = ["events:PutRule", "events:TagResource"], Resource = local.security_tooling_replica_rule_arn, Condition = local.security_tooling_replica_request_condition },
     {

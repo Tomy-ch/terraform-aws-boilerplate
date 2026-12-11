@@ -203,10 +203,13 @@ events_resident := [sprintf("arn:%s:events:*:%s:rule/%s-*", [partition, account,
 
 sqs_resident := [sprintf("arn:%s:sqs:*:%s:%s-*", [partition, account, project])]
 
+# Action の pattern の照合（covers）は "?" も "*" に当てるので、すべての Action は字面の "*" だけで読む。
+all_actions(s) if actions(s) == ["*"]
+
 everything_denied_on(required) if {
 	some s in denials
 	unconditioned(s)
-	covers(s, "*")
+	all_actions(s)
 	has_resources(s, required)
 }
 
@@ -221,7 +224,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
 
-# rule と queue の Deny に複製の ARN を足すと、検証の role は複製を作れず消せない。Resource は常駐の名前とちょうど同じにする。
+# 常駐 rule・queue の Deny の範囲は deployment-identity/ADR-0201 決定23の Deny の項を参照。
 exact_resident := {"EventBridge の rule": events_resident, "SQS の queue": sqs_resident}
 
 deny contains msg if {
@@ -233,14 +236,49 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）の Resource が、常駐の %s の名前（%v）とちょうど同じではありません", [cfg.policy, object.get(s, "Sid", null), kind, required])
 }
 
-# 複製の rule の Resource（rule/<接頭辞>*-…）の * は / にも当たり、custom event bus の rule（rule/<bus>/<rule>）に届く。
+# custom event bus の Deny が必要な理由は deployment-identity/ADR-0201 決定23の Events の項を参照。
 custom_bus_rules := sprintf("arn:%s:events:*:%s:rule/*/*", [partition, account])
 
 custom_bus_denied if {
 	some s in denials
 	unconditioned(s)
-	covers(s, "*")
+	all_actions(s)
 	resources(s) == [custom_bus_rules]
+}
+
+# security-tooling の複製の実名の見本（実行の識別子は接頭辞に続く英数字）。Deny がどの Sid でもこれに当たれば、検証の role は
+# 複製を作れず消せない。掃除の role の 01 も同じ見本を読む。
+st_replica_samples(p, r, a, prefix) := array.concat(
+	[
+		sprintf("arn:%s:events:%s:%s:rule/%s", [p, r, a, name]),
+		sprintf("arn:%s:sqs:%s:%s:%s-dlq", [p, r, a, name]),
+		sprintf("arn:%s:sns:%s:%s:%s", [p, r, a, notification]),
+		sprintf("arn:%s:kms:%s:%s:alias/%s", [p, r, a, notification]),
+		sprintf("arn:%s:kms:%s:%s:alias/%s-dlq", [p, r, a, name]),
+	],
+	[sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s-%s", [p, r, a, name, n]) | some n in ["failed", "dlq-sent", "dlq-failed", "success-rate"]],
+) if {
+	name := sprintf("%s1a2b3c-security-sec-guardduty", [prefix])
+	notification := sprintf("%s1a2b3c-security-ops-notification", [prefix])
+}
+
+denies_replica(s, samples) := [x |
+	some x in samples
+	some pattern in resources(s)
+	lib.iam_match(pattern, x)
+]
+
+deny contains msg if {
+	is_string(project)
+	is_string(region)
+	is_object(usecases)
+	prefix := object.get(object.get(usecases, "security-tooling", {}), "prefix", null)
+	is_string(prefix)
+	samples := st_replica_samples(partition, region, account, prefix)
+	some s in denials
+	reached := denies_replica(s, samples)
+	count(reached) > 0
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）の Resource が、security-tooling の複製（%v）に届きます", [cfg.policy, object.get(s, "Sid", null), sort(reached)])
 }
 
 deny contains msg if {

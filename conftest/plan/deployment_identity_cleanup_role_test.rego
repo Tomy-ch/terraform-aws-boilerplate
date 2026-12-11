@@ -1234,6 +1234,37 @@ test_violation_security_tooling_resident_deny_widened_to_replica if {
 		[sqs_denial, "queue", "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"],
 	] {
 		x := object.union(c[0], {"Resource": [c[0].Resource, c[2]]})
-		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), messages_for(input_with(replaced(valid, c[0].Sid, x))))
+		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), messages_for(input_with(replaced(valid, c[0].Sid, x))))
+	}
+}
+
+custom_bus_denial := {"Sid": "DenyCustomBusRules", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:events:*:111111111111:rule/*/*"}
+
+integration_with_custom_bus := integration_policy(array.concat(resident_denials, [custom_bus_denial, {"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]))
+
+custom_bus_input(statements) := fixture.plan([role, policy(statements), integration_with_custom_bus, plan_policy, exclusive([])])
+
+custom_bus_placement_message(sid) := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid %s）が、custom event bus の rule（arn:aws:events:*:111111111111:rule/*/*）に届きます", [policy_address, sid])
+
+test_pass_custom_bus_denial_only_in_integration if {
+	count(messages_for(custom_bus_input(valid))) == 0
+}
+
+# Sid に依らず、文の中身で読む。
+test_violation_custom_bus_denial_copied_to_cleanup if {
+	every x in [custom_bus_denial, object.union(custom_bus_denial, {"Sid": "Other"})] {
+		fixture.has(custom_bus_placement_message(x.Sid), messages_for(custom_bus_input(array.concat(valid, [x]))))
+	}
+}
+
+test_violation_cleanup_denial_reaches_security_tooling_replica if {
+	x := object.union(topic_denial, {"Resource": [topic_denial.Resource, "arn:aws:sqs:ap-northeast-1:111111111111:itst*-security-sec-guardduty-dlq"]})
+	fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、Deny（Sid DenyResidentTopics）の Resource が、security-tooling の複製（", [policy_address]), messages_for(input_with(replaced(valid, "DenyResidentTopics", x))))
+}
+
+# Action の "?" は "*" の1文字に当たるが、すべての Action ではない。
+test_violation_cleanup_resident_denial_action_not_all if {
+	every c in [[events_denial, "rule"], [sqs_denial, "queue"]] {
+		fixture.has(resident_message(c[1]), messages_for(input_with(replaced(valid, c[0].Sid, object.union(c[0], {"Action": "?"})))))
 	}
 }

@@ -300,7 +300,6 @@ run "replica_policies_in_sandbox" {
     error_message = "検証の role の security-tooling の頁（Events・SQS・SNS・KMS の alias・CloudWatch）が、決定23 の項の文とちょうど同じではありません。"
   }
 
-  # IAM の名前パターンの「*」を、照合用の正規表現の「.*」として扱う。
   assert {
     condition = alltrue([
       for a, want in {
@@ -828,7 +827,6 @@ run "resident_denies_stay_inline" {
     error_message = "検証の role と掃除の role の inline policy に、常駐の Log Group・配送元・配送先・alarm・trail・Topic・schedule・Slack の channel の構成・EventBridge の rule・SQS の queue を守る条件なしの Deny と、usecase の tag の値が private-aws-access でない（tag を持たないものを含む）EC2 の資源への変更を拒む Deny が、リージョンを限らず、同じ Sid を重ねずに在りません。"
   }
 
-  # 複製の rule の Resource の * は / にも当たるので、custom event bus の rule（rule/<bus>/<rule>）を検証の role でだけ拒む。
   assert {
     condition = (
       [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s if s.Sid == "DenyCustomBusRules"] == [
@@ -1337,8 +1335,13 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s.Resource if s.Sid == "DenyCustomBusRules"] == ["arn:aws-us-gov:events:*:123456789012:rule/*/*"]
-    error_message = "境界の入力で、custom event bus の rule の Deny の Resource が、入力の partition とアカウントの rule/*/* ではありません。"
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : s if s.Sid == "DenyCustomBusRules"] == [
+        { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:aws-us-gov:events:*:123456789012:rule/*/*" },
+      ] &&
+      length([for s in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : s if strcontains(jsonencode(try(s.Resource, "")), ":rule/*/*")]) == 0
+    )
+    error_message = "境界の入力で、検証の role の custom event bus の rule の Deny が、入力の partition とアカウントの rule/*/* への、条件の無い Action \"*\" の1文ではないか、掃除の role に rule/*/* を Resource に持つ文が在ります。"
   }
 
   # us-east-1 は aws の partition の region（repository-wide/ADR-0208 決定5）。ほかの partition の instance は、頁の集合は同じで、

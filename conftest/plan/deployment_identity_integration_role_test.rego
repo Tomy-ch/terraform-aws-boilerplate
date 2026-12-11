@@ -2668,7 +2668,6 @@ test_violation_exclusive_without_st_page if {
 
 st_rule_and_queue_creates := {"CreateFindingReplicaRule": st_create_rule, "CreateFindingReplicaQueue": st_create_queue}
 
-# rule と queue の作成と tag 付けも、要求の tag の対と tag の key の閉じで限る。
 test_violation_st_create_rule_or_queue_widened if {
 	every sid, st in st_rule_and_queue_creates {
 		unconditioned := object.remove(st, ["Condition"])
@@ -2685,7 +2684,6 @@ test_violation_st_create_rule_or_queue_widened if {
 	}
 }
 
-# 一覧の2文は、provider のリージョンだけに限る。
 test_violation_st_list_region_condition if {
 	every c in [["EventsListRules", "events:listrules"], ["SqsListQueues", "sqs:listqueues"]] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]
@@ -2701,7 +2699,6 @@ test_violation_st_list_region_condition if {
 	}
 }
 
-# 宣言の頁が plan に無いとき、頁の文書が空か読めないとき。
 test_violation_st_page_absent_or_unreadable if {
 	absent := fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, ops_page_1), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1), st_attachment])))
 	fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [st_addresses[0]]), messages_for(absent))
@@ -2712,7 +2709,6 @@ test_violation_st_page_absent_or_unreadable if {
 	}
 }
 
-# plan は正しいまま、宣言から usecase の鍵や頁の宣言だけが欠けたとき。
 test_violation_st_declaration_missing if {
 	without_key := with_usecases(object.remove(decl.replica_usecases, ["security-tooling"]))
 	fixture.has(sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません", [policy_address]), messages_with_decl(st_input(st_page_1), without_key))
@@ -2724,7 +2720,7 @@ test_violation_st_declaration_missing if {
 
 custom_bus_message := sprintf("[PLAN-INTEG-01] %s: 検証の role が、custom event bus の rule（arn:aws:events:*:111111111111:rule/*/*）へのすべての Action を", [policy_address])
 
-# 複製の rule の Resource の * は / にも当たるので、custom event bus の rule は inline policy の Deny で拒む。
+# Deny の有無だけを検査すると、inline から頁に移した文を見逃す。
 test_violation_custom_bus_denial_missing_or_weakened if {
 	fixture.has(custom_bus_message, messages_for(input_with(without(valid, "DenyCustomBusRules"))))
 	every x in [
@@ -2740,7 +2736,7 @@ test_violation_custom_bus_denial_missing_or_weakened if {
 	fixture.has(custom_bus_message, msgs)
 }
 
-# rule と queue の Deny に複製の ARN を足すと、検証の role は複製を作れない。Resource は常駐の名前とちょうど同じ。
+# 常駐 ARN の有無だけを検査すると、同じ Deny に複製 ARN を足しても通る。
 test_violation_st_resident_denial_widened_to_replica if {
 	every c in [
 		[events_denial, "EventBridge の rule", st_rule],
@@ -2750,4 +2746,39 @@ test_violation_st_resident_denial_widened_to_replica if {
 		msgs := messages_for(input_with(replaced(valid, c[0].Sid, x)))
 		fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）の Resource が、常駐の %s の名前", [policy_address, c[0].Sid, c[1]]), msgs)
 	}
+}
+
+replica_reach_message(sid) := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %s）の Resource が、security-tooling の複製（", [policy_address, sid])
+
+# どの Sid の Deny でも、複製に届けば落とす。
+test_violation_denial_reaches_security_tooling_replica if {
+	every c in [
+		["DenyResidentTopics", topic_denial, st_queue],
+		["DenyResidentAlarms", alarm_denial, "arn:aws:cloudwatch:*:111111111111:alarm:itst*"],
+		["DenyResidentEventRules", events_denial, "arn:aws:events:*:111111111111:rule/*"],
+		["DenyResidentAliasChange", d2, "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-ops-notification"],
+	] {
+		x := object.union(c[1], {"Resource": array.concat(lib_as_array(c[1].Resource), [c[2]])})
+		fixture.has(replica_reach_message(c[0]), messages_for(input_with(replaced(valid, c[0], x))))
+	}
+}
+
+lib_as_array(x) := x if is_array(x)
+
+lib_as_array(x) := [x] if not is_array(x)
+
+# Action の "?" は "*" の1文字に当たるが、すべての Action ではない。
+test_violation_denial_action_not_all if {
+	fixture.has(custom_bus_message, messages_for(input_with(replaced(valid, "DenyCustomBusRules", object.union(custom_bus_denial, {"Action": "?"})))))
+	every c in [[events_denial, "EventBridge の rule"], [sqs_denial, "SQS の queue"]] {
+		fixture.has(resident_message(c[1]), messages_for(input_with(replaced(valid, c[0].Sid, object.union(c[0], {"Action": "?"})))))
+	}
+}
+
+# custom event bus の Deny の Resource はちょうど rule/*/* だけ。default bus の複製の rule を足すと、複製を作れない。
+test_violation_custom_bus_denial_widened_to_default_bus if {
+	x := object.union(custom_bus_denial, {"Resource": [custom_bus_denial.Resource, st_rule]})
+	msgs := messages_for(input_with(replaced(valid, "DenyCustomBusRules", x)))
+	fixture.has(custom_bus_message, msgs)
+	fixture.has(replica_reach_message("DenyCustomBusRules"), msgs)
 }
