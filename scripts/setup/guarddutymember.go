@@ -231,8 +231,8 @@ func (d guardDutyDetector) observed(declared []string) (string, []string) {
 // requireGuardDutyMember は、-env が宣言のメンバーの env か管理アカウントの env（managementEnv）であり（違えば AWS を呼ばずに
 // errDeclShape）、資格情報のアカウント（sts get-caller-identity の Account）が、メンバーでは管理アカウントが組織へ共有する
 // アカウントの ID の対応表（readAccountIDs）の -env の ID と、管理アカウントの env では組織の管理アカウント（readOrgIdentity）と
-// 同じで（管理アカウントの env でも対応表を読み、memberEnvsByID に通す。この project の対応表を持たない組織の管理アカウントでは
-// 止まる）、ACTIVE であることを確かめ、資格情報の partition を返す。名前では確かめない（別のアカウントが同じ名前を持ちうる）。
+// 同じで（管理アカウントの env でも対応表を読み、memberEnvsByID に通し、宣言のメンバーの env がすべて在ることを求める。この
+// project の対応表を持たない組織の管理アカウントでは止まる）、ACTIVE であることを確かめ、資格情報の partition を返す。名前では確かめない（別のアカウントが同じ名前を持ちうる）。
 // 対応表が memberEnvsByID に通らなければ errAWSResponse、対応表に -env が無いか、ID が違うか、ACTIVE でなければ
 // errPrecondition。ID は出力にもエラーの文にも出さない。
 func requireGuardDutyMember(o options, c *client, org organization) (string, error) {
@@ -270,6 +270,18 @@ func requireGuardDutyMember(o options, c *client, org organization) (string, err
 	}
 
 	if management {
+		var missing []string
+
+		for _, m := range org.members {
+			if _, ok := ids[m.env]; !ok {
+				missing = append(missing, m.env)
+			}
+		}
+
+		if len(missing) > 0 {
+			return "", xerrors.Wrap(errPrecondition, "組織が共有するアカウントの ID の対応表に、宣言のメンバーの env "+strings.Join(missing, "・")+" がありません")
+		}
+
 		return caller.partition, requireActiveAccount(c, accountName(o.project, o.env))
 	}
 
