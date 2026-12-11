@@ -185,7 +185,10 @@ fixture_cases := {
 	"RO004_deny_resource_in_other_module",
 	"RO004_deny_resource_missing",
 	"RO005_allow_among_other_dependencies",
+	"RO005_allow_management_attachment_after_slr_and_admin",
 	"RO005_deny_depends_on_other_resource",
+	"RO005_deny_management_attachment_without_admin",
+	"RO005_deny_management_attachment_without_slr",
 	"RO005_deny_without_depends_on",
 	"RO006_deny_json_config",
 	"ok",
@@ -233,4 +236,33 @@ test_RO003_deny_module_with_shared_prefix if {
 	msgs := denies(fx("RO003_deny_module_with_shared_prefix"), ["modules/ab/main.tf"], [object.union(rule, {"module": "modules/a"})])
 	some m in with_id(msgs, "RO003")
 	contains(m, "modules/a に構成ファイルがありません")
+}
+
+# 管理アカウントへの GuardDuty の policy の付けの2つの依存（organization-baseline/ADR-0101 決定14）。実の宣言に2つが在ることは
+# usecases/organization-baseline の Contract Test が見る。
+management_rules := [{
+	"module": "m",
+	"resource": "aws_organizations_policy_attachment.management",
+	"after": after,
+	"adr": "docs/adr/x.md",
+} |
+	some after in ["aws_iam_service_linked_role.guardduty", "aws_guardduty_organization_admin_account.this"]
+]
+
+test_RO005_allow_management_attachment_after_slr_and_admin if {
+	count(denies(fx("RO005_allow_management_attachment_after_slr_and_admin"), ["m/main.tf"], management_rules)) == 0
+}
+
+test_RO005_deny_management_attachment_without_slr if {
+	msgs := with_id(denies(fx("RO005_deny_management_attachment_without_slr"), ["m/main.tf"], management_rules), "RO005")
+	count(msgs) == 1
+	some m in msgs
+	contains(m, "aws_organizations_policy_attachment.management が depends_on に aws_iam_service_linked_role.guardduty を持ちません")
+}
+
+test_RO005_deny_management_attachment_without_admin if {
+	msgs := with_id(denies(fx("RO005_deny_management_attachment_without_admin"), ["m/main.tf"], management_rules), "RO005")
+	count(msgs) == 1
+	some m in msgs
+	contains(m, "aws_organizations_policy_attachment.management が depends_on に aws_guardduty_organization_admin_account.this を持ちません")
 }

@@ -386,6 +386,8 @@ func checkMacieRegionalCases(t *testing.T) {
 		"後のリージョンの組織の設定を読めない":           {map[string][]awsResult{describeMacieOrgConfig: {fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganizationConfiguration operation: x")}}, "❌ us-east-1: 組織の設定を読めない"},
 		"後のリージョンの自動の検出を読めない":           {map[string][]awsResult{getAutomatedDiscovery: {fail(t, "An error occurred (AccessDeniedException) when calling the GetAutomatedDiscoveryConfiguration operation: x")}}, "❌ us-east-1: 自動の機微データ検出の設定を読めない"},
 		"後のリージョンの自動の検出の status が null": {map[string][]awsResult{getAutomatedDiscovery: {ok(`{"status":null}`)}}, "❌ us-east-1: 自動の機微データ検出の設定を読めない"},
+		"後のリージョンの自動の検出が DISABLED":      {map[string][]awsResult{getAutomatedDiscovery: {ok(`{"status":"DISABLED","autoEnableOrganizationMembers":"ALL"}`)}}, "❌ us-east-1: 自動の機微データ検出が DISABLED で、メンバーへの自動の有効化が ALL"},
+		"後のリージョンの自動の有効化が NONE":         {map[string][]awsResult{getAutomatedDiscovery: {ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"NONE"}`)}}, "❌ us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE"},
 	} {
 		t.Run(name+"なら、その行だけが ❌ で errNG になり、すべての組を読む", func(t *testing.T) {
 			t.Parallel()
@@ -405,16 +407,42 @@ func checkMacieRegionalCases(t *testing.T) {
 		})
 	}
 
-	t.Run("自動の検出が一覧に無い値でも、判定しない行に出して通す", func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bad, good string
+	}{
+		"先頭の ap-northeast-1 だけ": {"ap-northeast-1", "us-east-1"},
+		"後の us-east-1 だけ":       {"us-east-1", "ap-northeast-1"},
+	} {
+		t.Run(name+"の自動の有効化が NONE なら、自動の検出の行はリージョンごとに1行で、そこだけが ❌ になる", func(t *testing.T) {
+			t.Parallel()
+
+			f := macieWorld(t)
+			by := map[string]map[string][]awsResult{tc.bad: {getAutomatedDiscovery: {ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"NONE"}`)}}}
+
+			var out bytes.Buffer
+
+			require.ErrorIs(t, checkMacie(macieOptions(), regionalClient(f, testRegion, by), &out), errNG)
+
+			lines := strings.Split(out.String(), "\n")
+			discovery := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, "自動の機微データ検出") })
+			assert.ElementsMatch(t, []string{
+				"❌ " + tc.bad + ": 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE",
+				"✅ " + tc.good + ": 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL",
+			}, discovery)
+			assert.Equal(t, 1, strings.Count(out.String(), "❌"))
+		})
+	}
+
+	t.Run("自動の検出が一覧に無い値なら、その値を出して ❌ にする", func(t *testing.T) {
 		t.Parallel()
 
 		f := macieWorld(t)
-		f.responses[getAutomatedDiscovery] = ok(`{"status":"SOMETHING_NEW"}`)
+		f.responses[getAutomatedDiscovery] = ok(`{"status":"SOMETHING_NEW","autoEnableOrganizationMembers":"ALL"}`)
 
 		var out bytes.Buffer
 
-		require.NoError(t, checkMacie(macieOptions(), testClient(f), &out))
-		assert.Contains(t, out.String(), "  判定しない: ap-northeast-1: 自動の機微データ検出は SOMETHING_NEW")
+		require.ErrorIs(t, checkMacie(macieOptions(), testClient(f), &out), errNG)
+		assert.Contains(t, out.String(), "❌ ap-northeast-1: 自動の機微データ検出が SOMETHING_NEW で、メンバーへの自動の有効化が ALL")
 	})
 
 	t.Run("メンバーの行は、Enabled には足す入口を添えず、Enabled でない行と読めない行に添える", func(t *testing.T) {

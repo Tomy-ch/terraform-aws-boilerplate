@@ -763,7 +763,7 @@ locals {
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
     ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
     inspector-scans                = ["Security", "Workloads", "Sandbox"]
-    guardduty-enablement           = ["Sandbox"]
+    guardduty-enablement           = ["Security", "Workloads", "Sandbox"]
   }
 
   ou_ids = merge(
@@ -806,6 +806,24 @@ resource "aws_organizations_policy_attachment" "this" {
   target_id = each.value.target_id
 
   depends_on = [aws_guardduty_organization_admin_account.this, aws_inspector2_delegated_admin_account.this]
+}
+
+# GuardDuty の policy が管理アカウントで GuardDuty を有効にする前提の role（organization-baseline/ADR-0101 決定14）。
+# description と tag を書かない。CI の role は、この role の更新・tag・削除を持たない（deployment-identity/ADR-0201 決定3）。
+resource "aws_iam_service_linked_role" "guardduty" {
+  aws_service_name = "guardduty.amazonaws.com"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# 管理アカウントは OU に入らないので、GuardDuty の policy を直に付ける。付けは role と委任管理者の指定の後に行う（同 決定14）。
+resource "aws_organizations_policy_attachment" "management" {
+  policy_id = aws_organizations_policy.this["guardduty-enablement"].id
+  target_id = aws_organizations_organization.this.master_account_id
+
+  depends_on = [aws_iam_service_linked_role.guardduty, aws_guardduty_organization_admin_account.this]
 }
 
 # 広げても PolicyStaging に残る付けの、広げる前の address。
