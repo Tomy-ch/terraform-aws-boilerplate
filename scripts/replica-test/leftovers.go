@@ -146,8 +146,8 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 	}
 
 	for _, k := range replica.Kinds() {
-		for _, parent := range inv.children[k.Name] {
-			hold(k.Name, parent, "", heldNoDelete)
+		for _, c := range inv.children[k.Name] {
+			hold(k.Name, c.held(), "", heldNoDelete)
 		}
 	}
 

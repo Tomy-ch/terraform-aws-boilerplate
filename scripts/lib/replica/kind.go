@@ -40,8 +40,8 @@ const (
 	// ByMembership は、fixture が output を持たない種類。宣言の数（count）と、記録の VPC への所属と、usecase と run の tag で
 	// 見分ける。記録は ID を持たない。
 	ByMembership
-	// ByParent は、名前も tag も持たず、親（Kind.Parent の種類）の名前で見分ける種類（サービスが作る SNS の購読、rule の target）。宣言は、親の
-	// 1つあたりの数（count）を持つ。記録は識別子を持たない。
+	// ByParent は、資源自身の名前や tag ではなく、Kind.Parent の種類の親の名前で見分ける種類。宣言の count は親の1つあたりの数で、
+	// 記録は子の識別子を持たない。
 	ByParent
 )
 
@@ -113,7 +113,7 @@ var kinds = []Kind{
 	// Config の recorder と delivery channel は、region ごとに1つずつで、どの region でも同じ名前を持つ。
 	{Name: "config-recorder", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
 	{Name: "config-delivery-channel", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
-	// rule は既定の event bus のもの。target は rule の名前で見分ける（target は rule を消す前に外すので、rule の無い target は無い）。
+	// rule を消すには先に target を外すので、target は rule を経由して列挙できる。
 	{Name: ruleKind, Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
 	{Name: "events-target", Identity: ByParent, Deletes: []string{DeleteNone}, EmptyOK: true, Parent: ruleKind},
 	{Name: "sqs-queue", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},

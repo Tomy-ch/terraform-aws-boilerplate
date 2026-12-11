@@ -47,13 +47,28 @@ type inventory struct {
 	rules                []string
 	queues               []string
 
-	// children は、親の名前で見分ける種類ごとの、宣言の接頭辞で始まる名前の親に属する資源の、1件ごとの親の名前。
-	children map[string][]string
+	// children は、親の名前で見分ける種類ごとの、宣言の接頭辞で始まる名前の親に属する資源。
+	children map[string][]child
 
 	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
 	// 作るものを除く前）。
 	tagged  map[string][]ec2Item
 	members map[string][]ec2Item
+}
+
+// child は、親の名前で見分ける種類の1件。id は、親の中での識別子（購読は持たず空）。
+type child struct {
+	parent string
+	id     string
+}
+
+// held は、消さない余剰の報告の識別子（親の名前。id を持てば `<親の名前>/<id>`）を返します。
+func (c child) held() string {
+	if c.id == "" {
+		return c.parent
+	}
+
+	return c.parent + "/" + c.id
 }
 
 // named は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前の欄を返します。名前で見分ける種類でなければ nil。
@@ -164,22 +179,21 @@ func enumerate(aws replica.AWSFunc, d declaration, region string, vpcs func(tagg
 		*inv.named(k.Name) = names
 	}
 
-	// 親の名前で見分ける種類は、名前で見分ける親を列挙した後に読む（宣言は親を必ず持つ）。
 	for _, k := range listedKinds(d) {
 		if k.Identity != replica.ByParent {
 			continue
 		}
 
-		parents, err := childListers[k.Name](aws, d, k, region, inv)
+		found, err := childListers[k.Name](aws, d, k, region, inv)
 		if err != nil {
 			return inventory{}, err
 		}
 
 		if inv.children == nil {
-			inv.children = map[string][]string{}
+			inv.children = map[string][]child{}
 		}
 
-		inv.children[k.Name] = parents
+		inv.children[k.Name] = found
 	}
 
 	if _, ok := d.Kinds[keyKind]; ok {
@@ -320,15 +334,24 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	},
 }
 
-// childListers は、親の名前で見分ける種類ごとの、1件ごとの親の名前の列挙。inv は、名前で見分ける親を列挙した後のもの。
-var childListers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv inventory) ([]string, error){
-	subscriptionKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ inventory) ([]string, error) {
+// childListers は、親の名前で見分ける種類ごとの列挙。inv は、名前で見分ける親を列挙した後のもの。
+var childListers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv inventory) ([]child, error){
+	subscriptionKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ inventory) ([]child, error) {
 		topic, _ := replica.LookupKind(k.Parent)
 
-		return listSubscriptions(aws, topic.Lead(d.NamePrefix), region)
+		topics, err := listSubscriptions(aws, topic.Lead(d.NamePrefix), region)
+		if err != nil {
+			return nil, err
+		}
+
+		out := make([]child, 0, len(topics))
+		for _, name := range topics {
+			out = append(out, child{parent: name})
+		}
+
+		return out, nil
 	},
-	// rule の列挙は、過去の run の rule も返す。その target も読む（読めなければ、余剰を見ないまま通さない）。
-	targetKind: func(aws replica.AWSFunc, _ declaration, _ replica.Kind, region string, inv inventory) ([]string, error) {
+	targetKind: func(aws replica.AWSFunc, _ declaration, _ replica.Kind, region string, inv inventory) ([]child, error) {
 		return listTargets(aws, inv.names(ruleKind), region)
 	},
 }
@@ -637,9 +660,9 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 			per[parent.Lead(run)+"-"+suffix] = 0
 		}
 
-		for _, name := range inv.children[k.Name] {
-			if strings.HasPrefix(name, parent.Lead(run)+"-") {
-				per[name]++
+		for _, c := range inv.children[k.Name] {
+			if strings.HasPrefix(c.parent, parent.Lead(run)+"-") {
+				per[c.parent]++
 				got[k.Name]++
 			}
 		}

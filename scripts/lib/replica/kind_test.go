@@ -439,6 +439,17 @@ func TestReadDeclaration_events(t *testing.T) {
 		assert.Equal(t, []string{"events-rule", "events-target", "sqs-queue"}, d.DeclaredKinds())
 	})
 
+	t.Run("rule 2つ・rule の1つあたり 3 の target は 6", func(t *testing.T) {
+		t.Parallel()
+
+		rules := `"events-rule":{"names":[{"name":"security-a","output":"a_name"},{"name":"security-b","output":"b_name"}],"delete":"none"}`
+
+		d, err := read(t, decl(rules+`,"events-target":{"count":3,"delete":"none"}`))
+		require.NoError(t, err)
+		assert.Equal(t, 6, d.Count("events-target"))
+		assert.Zero(t, d.Recorded("events-target"))
+	})
+
 	for name, c := range map[string]struct{ kinds, reason string }{
 		"rule の無い target":       {target + "," + queue, "kinds の events-target は、events-rule の宣言が要ります"},
 		"target の消し方が none でない": {rule + `,"events-target":{"count":1,"delete":"nuke"}`, "kinds の events-target の delete"},
