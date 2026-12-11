@@ -25,7 +25,7 @@ type Field struct {
 var grammars = map[string]*regexp.Regexp{
 	"kind": regexp.MustCompile(`^(?:iam-deny|api-error|waiter|bpa-default-state|condition|core|cli|policy|unparsed|residue)$`),
 	// 資源の種類と、KMS の鍵の状態（AWS の KeyState の語彙）。
-	"resource": regexp.MustCompile(`^(?:s3-bucket|kms-key|kms-alias|iam-role|log-group|log-delivery-source|log-delivery-destination|metric-alarm|cloudtrail-trail|vpc|subnet|route-table|security-group|vpc-endpoint|sns-topic|iam-policy|scheduler-schedule-group|scheduler-schedule|chatbot-slack-channel|sns-subscription|ecr-repository|config-recorder|config-delivery-channel)$`),
+	"resource": regexp.MustCompile(`^(?:s3-bucket|kms-key|kms-alias|iam-role|log-group|log-delivery-source|log-delivery-destination|metric-alarm|cloudtrail-trail|vpc|subnet|route-table|security-group|vpc-endpoint|sns-topic|iam-policy|scheduler-schedule-group|scheduler-schedule|chatbot-slack-channel|sns-subscription|ecr-repository|config-recorder|config-delivery-channel|events-rule|events-target|sqs-queue)$`),
 	"state":    regexp.MustCompile(`^(?:Creating|Enabled|Disabled|PendingDeletion|PendingImport|PendingReplicaDeletion|Unavailable|Updating)$`),
 	// CloudTrail の event の時刻・リージョン・event の出どころ。
 	"time":   regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z$`),
