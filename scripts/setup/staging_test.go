@@ -1102,6 +1102,7 @@ func Test_stagingNames_probeName(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, "tabp-staging-probe", stagingNamesOf(t).probeName())
+		assert.Equal(t, "other-staging-probe", stagingNames{project: "other"}.probeName())
 	})
 }
 
@@ -1112,6 +1113,8 @@ func Test_stagingNames_arn(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, "arn:aws:logs:"+testRegion+":"+stagingAccount+":x", stagingNamesOf(t).arn("logs", testRegion, "x"))
+		assert.Equal(t, "arn:aws-us-gov:logs:us-gov-west-1:210987654321:x",
+			stagingNames{partition: "aws-us-gov", account: "210987654321"}.arn("logs", "us-gov-west-1", "x"))
 	})
 
 	t.Run("region が空なら、region の欄を空にする", func(t *testing.T) {

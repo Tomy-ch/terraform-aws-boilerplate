@@ -499,6 +499,18 @@ test_violation_identity_center_saml_missing if {
 	not fixture.has("[PLAN-ORG-16] protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
 }
 
+# 実構成と同じ、StackSet の実行の role を例外にする文と、その role を守る文を持つ文書でも、片方の欠落を落とす。
+test_violation_identity_center_missing_with_stacksets_exception if {
+	role_missing := governance_roles_messages([bg_with_exception, exec_protection, identity_center_saml_statement])
+	fixture.has("[PLAN-ORG-16] protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", role_missing)
+	not fixture.has("[PLAN-ORG-16] protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", role_missing)
+	not fixture.has("[PLAN-ORG-06]", role_missing)
+	saml_missing := governance_roles_messages([bg_with_exception, exec_protection, identity_center_role_statement])
+	fixture.has("[PLAN-ORG-16] protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", saml_missing)
+	not fixture.has("[PLAN-ORG-16] protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", saml_missing)
+	not fixture.has("[PLAN-ORG-06]", saml_missing)
+}
+
 # 文が protect-governance-roles の外（別の SCP）に在っても、最終の付け先の policy が拒まない。
 trial_decl := object.union(decl, {
 	"policies": {"protect-identity-center-roles": "module.o.aws_organizations_policy.this[\"protect-identity-center-roles\"]"},
