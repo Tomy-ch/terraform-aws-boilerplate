@@ -258,6 +258,23 @@ func Test_gitIgnored(t *testing.T) {
 		assert.Equal(t, map[string]bool{"usecases/a/m/.terraform.lock.hcl": true}, got)
 	})
 
+	t.Run("否定の規則だけに当たる未追跡のパスは、終了コード 0 で出力されても無視としない", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		writeFile(t, repo, ".gitignore", "usecases/**/.terraform.lock.hcl\n!usecases/a/keep/.terraform.lock.hcl\n")
+		gitIn(t, repo, "init", "-q")
+		writeFile(t, repo, "usecases/a/keep/.terraform.lock.hcl", "")
+		cmd := exec.CommandContext(context.Background(), "git", "check-ignore", "-v", "-z", "--stdin")
+		cmd.Dir = repo
+		cmd.Stdin = strings.NewReader("usecases/a/keep/.terraform.lock.hcl\x00")
+		raw, err := cmd.Output()
+		require.NoError(t, err, "否定の規則に当たると、git は終了コード 0 で答える")
+		assert.Equal(t, ".gitignore\x002\x00!usecases/a/keep/.terraform.lock.hcl\x00usecases/a/keep/.terraform.lock.hcl\x00", string(raw))
+		got, err := gitIgnored(repo, []string{"usecases/a/keep/.terraform.lock.hcl"})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
 	t.Run("どれも無視されなければ空で、照会は失敗しない", func(t *testing.T) {
 		t.Parallel()
 		repo := ignoreRepo(t)
@@ -304,13 +321,14 @@ func Test_parseIgnored(t *testing.T) {
 	})
 
 	for name, raw := range map[string]string{
-		"行番号が数字でない":          ".gitignore\x00x\x00a/**\x00a/l\x00",
-		"行番号が0":              ".gitignore\x000\x00a/**\x00a/l\x00",
-		"出所が空":               "\x001\x00a/**\x00a/l\x00",
-		"4つ揃っていて NUL で終わらない": ".gitignore\x001\x00a/**\x00a/l",
-		"4つずつに割り切れない":        ".gitignore\x001\x00a/**\x00",
-		"照会していないパスを返す":       ".gitignore\x001\x00a/**\x00z/l\x00",
-		"NUL で終わらず欠けている":     ".gitignore\x001\x00a/**",
+		"行番号が数字でない":            ".gitignore\x00x\x00a/**\x00a/l\x00",
+		"行番号が0":                ".gitignore\x000\x00a/**\x00a/l\x00",
+		"出所が空":                 "\x001\x00a/**\x00a/l\x00",
+		"4つ揃っていて NUL で終わらない":   ".gitignore\x001\x00a/**\x00a/l",
+		"4つずつに割り切れない":          ".gitignore\x001\x00a/**\x00",
+		"正しい組の後ろに照会していないパスが続く": ".gitignore\x001\x00a/**\x00a/l\x00.gitignore\x001\x00a/**\x00z/l\x00",
+		"照会していないパスを返す":         ".gitignore\x001\x00a/**\x00z/l\x00",
+		"NUL で終わらず欠けている":       ".gitignore\x001\x00a/**",
 	} {
 		t.Run(name+"なら errIgnoreQuery", func(t *testing.T) {
 			t.Parallel()
@@ -430,6 +448,14 @@ func Test_reconcile(t *testing.T) {
 		t.Parallel()
 		ignored := func(string, []string) (map[string]bool, error) { return map[string]bool{"c": true}, nil }
 		require.NoError(t, reconcile([]string{"a"}, []string{"a", "c"}, "/base", ignored))
+	})
+
+	t.Run("独立の走査の側がすべて無視されても、git の追跡にだけある lock で落ちる", func(t *testing.T) {
+		t.Parallel()
+		ignored := func(string, []string) (map[string]bool, error) { return map[string]bool{"c": true}, nil }
+		err := reconcile([]string{"a", "b"}, []string{"a", "c"}, "/base", ignored)
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "git の追跡にだけある: [b]、独立の走査にだけある: []")
 	})
 
 	t.Run("無視の照会は git の追跡にだけある lock を外さない", func(t *testing.T) {
@@ -739,6 +765,35 @@ func Test_prepare(t *testing.T) {
 		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", repo, "-listed", found, "env"}, &bytes.Buffer{}, gitLocks, gitIgnored)
 		require.ErrorIs(t, err, errCountMismatch)
 		assert.Contains(t, err.Error(), "独立の走査にだけある: [env/dev/.terraform.lock.hcl]")
+		assert.NoDirExists(t, dir)
+	})
+
+	t.Run("否定の規則が戻す root でない lock が追跡されていなければ errCountMismatch", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		writeFile(t, repo, ".gitignore", "usecases/**/.terraform.lock.hcl\n!usecases/a/keep/.terraform.lock.hcl\n")
+		gitIn(t, repo, "init", "-q")
+		writeFile(t, repo, "usecases/a/reference/.terraform.lock.hcl", awsLock("6.2.0", "h1:a="))
+		writeFile(t, repo, "usecases/a/keep/.terraform.lock.hcl", awsLock("6.2.0", "h1:k="))
+		gitIn(t, repo, "add", ".gitignore")
+		gitIn(t, repo, "add", "-f", "usecases/a/reference/.terraform.lock.hcl")
+		found := writeFile(t, t.TempDir(), "found.txt", "usecases/a/keep/.terraform.lock.hcl\nusecases/a/reference/.terraform.lock.hcl\n")
+		dir := filepath.Join(t.TempDir(), "schema")
+		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", repo, "-listed", found, "usecases"}, &bytes.Buffer{}, gitLocks, gitIgnored)
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "独立の走査にだけある: [usecases/a/keep/.terraform.lock.hcl]")
+		assert.NoDirExists(t, dir)
+	})
+
+	t.Run("無視される写しだけがあって追跡している lock が0件なら errNoLocks", func(t *testing.T) {
+		t.Parallel()
+		repo := ignoreRepo(t)
+		writeFile(t, repo, "usecases/a/m/.terraform.lock.hcl", awsLock("6.2.0", "h1:m="))
+		gitIn(t, repo, "add", ".gitignore")
+		found := writeFile(t, t.TempDir(), "found.txt", "usecases/a/m/.terraform.lock.hcl\n")
+		dir := filepath.Join(t.TempDir(), "schema")
+		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", repo, "-listed", found, "usecases"}, &bytes.Buffer{}, gitLocks, gitIgnored)
+		require.ErrorIs(t, err, errNoLocks)
 		assert.NoDirExists(t, dir)
 	})
 
