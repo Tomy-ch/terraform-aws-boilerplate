@@ -1,0 +1,6 @@
+-- m/main.tf --
+resource "aws_iam_service_linked_role" "guardduty" {}
+resource "aws_guardduty_organization_admin_account" "this" {}
+resource "aws_organizations_policy_attachment" "management" {
+  depends_on = [aws_iam_service_linked_role.guardduty, aws_guardduty_organization_admin_account.this]
+}

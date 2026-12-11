@@ -430,7 +430,7 @@ func Test_checkPolicyTargets(t *testing.T) {
 	org := organization{members: []memberAccount{{env: "sandbox", ouPath: []string{"Sandbox"}}}}
 	targetsCall := "organizations list-targets-for-policy --policy-id p-1" + icOrg
 
-	check := func(t *testing.T, targets string) (string, []string, bool, error) {
+	checkWith := func(t *testing.T, targets string, accounts map[string]string) (string, []string, bool, error) {
 		t.Helper()
 
 		f := icWorld(t)
@@ -439,9 +439,48 @@ func Test_checkPolicyTargets(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "x")
-		ids, same, err := checkPolicyTargets(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, org, inspectorPolicyType, "tabp-inspector-scans", []string{"Sandbox"})
+		ids, same, err := checkPolicyTargets(&client{aws: f.fn(), region: testRegion, profile: icOrgProfile}, r, org, inspectorPolicyType, "tabp-inspector-scans", []string{"Sandbox"}, accounts)
 
 		return out.String(), ids, same, err
+	}
+
+	check := func(t *testing.T, targets string) (string, []string, bool, error) {
+		t.Helper()
+
+		return checkWith(t, targets, nil)
+	}
+
+	const (
+		ous     = `{"TargetId":"ou-r1ab-staging0","Type":"ORGANIZATIONAL_UNIT","Name":"PolicyStaging"},{"TargetId":"ou-r1ab-sandbox0","Type":"ORGANIZATIONAL_UNIT","Name":"Sandbox"}`
+		direct  = "管理アカウント"
+		directs = "宣言の Sandbox・PolicyStaging・" + direct
+	)
+
+	accounts := map[string]string{"mgmt-id": direct}
+
+	t.Run("直に付くアカウントが型 ACCOUNT で一致すれば通し、OU の ID だけを返す", func(t *testing.T) {
+		t.Parallel()
+
+		out, ids, same, err := checkWith(t, `{"Targets":[`+ous+`,{"TargetId":"mgmt-id","Type":"ACCOUNT","Name":"tabp-admin"}]}`, accounts)
+		require.NoError(t, err)
+		assert.True(t, same)
+		assert.Equal(t, []string{"ou-r1ab-sandbox0", "ou-r1ab-staging0"}, ids)
+		assert.Contains(t, out, "✅ tabp-inspector-scans の付け先が、"+directs+"（今: PolicyStaging・Sandbox・tabp-admin）")
+	})
+
+	for name, tc := range map[string]struct{ targets, now string }{
+		"直に付くアカウントが無い":         {`{"Targets":[` + ous + `]}`, "今: PolicyStaging・Sandbox"},
+		"直に付くアカウントの ID の型が OU": {`{"Targets":[` + ous + `,{"TargetId":"mgmt-id","Type":"ORGANIZATIONAL_UNIT","Name":"x"}]}`, "今: PolicyStaging・Sandbox・x（宣言の OU でない ORGANIZATIONAL_UNIT）"},
+		"別のアカウントに付く":           {`{"Targets":[` + ous + `,{"TargetId":"other-id","Type":"ACCOUNT","Name":"tabp-dev"}]}`, "今: PolicyStaging・Sandbox・tabp-dev（宣言の OU でない ACCOUNT）"},
+	} {
+		t.Run("直に付くアカウントを宣言して"+name+"なら ❌", func(t *testing.T) {
+			t.Parallel()
+
+			out, _, same, err := checkWith(t, tc.targets, accounts)
+			require.NoError(t, err)
+			assert.False(t, same)
+			assert.Contains(t, out, "❌ tabp-inspector-scans の付け先が、"+directs+"（"+tc.now+"）")
+		})
 	}
 
 	t.Run("宣言の OU の ID と付け先の ID が一致すれば通し、PolicyStaging を含む OU の ID を返す", func(t *testing.T) {
