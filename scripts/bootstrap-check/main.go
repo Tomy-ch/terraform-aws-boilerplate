@@ -20,10 +20,11 @@
 //	    アクセスキーが break-glass の宣言のほかに無いことの確認（iam-users）を、実環境を読んで行う。
 //	    -executor は stage4 の、段3 で例外に入れた段4 の実行者。-policy-source は output-policy が評価する
 //	    Bucket Policy の文書の出所（既定は live）。何も作らず、何も変えない
-//	bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region>
+//	bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region> [-detail <file>]
 //	    identity root の plan の CI の role の policy の文書を、permissions と同じ表で simulate-custom-policy にかける。
-//	    CI の plan の job（tf-local ci-permissions）が plan の role の資格情報で起動する。出力は区分ごとの件数と NG の行だけで、
-//	    resource の ARN と context の値を出さない。何も作らず、何も変えない
+//	    CI の plan の job（tf-local ci-permissions）が plan の role の資格情報で起動する。AWS の resource は変えない。
+//	    出力に resource の ARN と context の値を出さない。aws の失敗は許可の文法に当たる欄だけを出し、error の文そのものは
+//	    -detail を渡したときだけそのファイルへ書く。-detail のファイルは新しく作り、既に在れば書かない
 //
 // 終了コードは、0 が一致、1 が差分あり、2 が検証できない（引数の誤りを含む）。出力は標準出力にまとめ、
 // 12桁の数字（アカウント ID）は伏せる。出すのは resource address と変更の種類だけで、属性の値は出さない。
@@ -31,10 +32,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -58,7 +61,7 @@ const (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: bootstrap-check plan [-partial] -header-file <plan-header の出力> <plan の JSON | -> | bootstrap-check plan -mock -test-exit-file <file> <terraform test -json -verbose の出力> | bootstrap-check account -project <project> -region <region> [-tf-base <木の根>] | bootstrap-check verify -stage <stage1|before-apply|stage4|permissions|stage5|output-policy|iam-users> -project <project> -region <region> [-executor <user>] [-policy-source live|reference -reference-dir <make tf-policy の -out>] | bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region>")
+	errUsage = xerrors.New("使い方: bootstrap-check plan [-partial] -header-file <plan-header の出力> <plan の JSON | -> | bootstrap-check plan -mock -test-exit-file <file> <terraform test -json -verbose の出力> | bootstrap-check account -project <project> -region <region> [-tf-base <木の根>] | bootstrap-check verify -stage <stage1|before-apply|stage4|permissions|stage5|output-policy|iam-users> -project <project> -region <region> [-executor <user>] [-policy-source live|reference -reference-dir <make tf-policy の -out>] | bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region> [-detail <file>]")
 	// errMismatch は、期待値と plan に差分があること。理由は結果の行が述べるので、メッセージを持たない。
 	errMismatch = xerrors.New("差分があります")
 )
@@ -72,12 +75,49 @@ type deps struct {
 	aws         awsFunc
 	getenv      func(string) string
 	now         func() time.Time
+	writeFile   func(string, []byte, os.FileMode) error
 }
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now, writeFile: writeNew,
 	}))
+}
+
+// writeNew は、path を新しく作って data を書く。既に在るファイルと symlink には書かない（中身と権限を引き継がない）。
+func writeNew(path string, data []byte, perm os.FileMode) error {
+	dir, name, err := splitNew(path)
+	if err != nil {
+		return err
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return errors.Join(err, root.Close())
+	}
+
+	_, werr := f.Write(data)
+
+	return errors.Join(werr, f.Close(), root.Close())
+}
+
+// splitNew は、path を、開くディレクトリ（親の指定が無ければ "."）とファイルの名前に分ける。名前で終わらなければ失敗する。
+func splitNew(path string) (string, string, error) {
+	dir, name := filepath.Split(path)
+	if name == "" {
+		return "", "", xerrors.Newf("%q はファイルの名前で終わりません", path)
+	}
+
+	if dir == "" {
+		dir = "."
+	}
+
+	return dir, name, nil
 }
 
 // execute は、判定の出力を伏せてから stdout へ書き、終了コードを返す。出力を書けなかったときは、
@@ -253,6 +293,10 @@ func finish(out io.Writer, mock bool, err error) error {
 			fmt.Fprintln(out, mockMatched)
 		}
 	case xerrors.Is(err, errMismatch):
+		if xerrors.Is(err, errPlanPermDetail) {
+			fmt.Fprintln(out, errPlanPermDetail)
+		}
+
 		if mock {
 			fmt.Fprintln(out, mockMismatch)
 		}
