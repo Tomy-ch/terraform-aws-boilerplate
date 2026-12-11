@@ -567,6 +567,20 @@ func Test_appendPermissionsDetail(t *testing.T) {
 			require.NoError(t, appendPermissionsDetail(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, path(t), &out))
 			assert.Empty(t, out.String())
 		})
+
+		t.Run(name+"なら、在る全文を変えない", func(t *testing.T) {
+			t.Parallel()
+
+			s := ciState{Out: fileWith(t, "head\n")}
+			var out bytes.Buffer
+
+			require.NoError(t, appendPermissionsDetail(s, path(t), &out))
+
+			raw, err := os.ReadFile(s.Out)
+			require.NoError(t, err)
+			assert.Equal(t, "head\n", string(raw))
+			assert.Empty(t, out.String())
+		})
 	}
 
 	t.Run("detail を読めなければ失敗する", func(t *testing.T) {

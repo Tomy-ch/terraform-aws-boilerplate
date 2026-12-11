@@ -23,7 +23,7 @@
 //	    identity root の plan の CI の role の policy の文書を、permissions と同じ表で simulate-custom-policy にかける。
 //	    CI の plan の job（tf-local ci-permissions）が plan の role の資格情報で起動する。AWS の resource は変えない。
 //	    出力に resource の ARN と context の値を出さない。aws の失敗は許可の文法に当たる欄だけを出し、error の文そのものは
-//	    -detail を渡したときだけそのファイルへ書く
+//	    -detail を渡したときだけそのファイルへ書く。-detail のファイルは新しく作り、既に在れば書かない
 //
 // 終了コードは、0 が一致、1 が差分あり、2 が検証できない（引数の誤りを含む）。出力は標準出力にまとめ、
 // 12桁の数字（アカウント ID）は伏せる。出すのは resource address と変更の種類だけで、属性の値は出さない。
@@ -84,12 +84,21 @@ func main() {
 
 // writeNew は、path を新しく作って data を書く。既に在るファイルと symlink には書かない（中身と権限を引き継がない）。
 func writeNew(path string, data []byte, perm os.FileMode) error {
-	root, err := os.OpenRoot(filepath.Dir(path))
+	dir, name := filepath.Split(path)
+	if name == "" {
+		return xerrors.Newf("%q はファイルの名前で終わりません", path)
+	}
+
+	if dir == "" {
+		dir = "."
+	}
+
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 
-	f, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return errors.Join(err, root.Close())
 	}

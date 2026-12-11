@@ -1898,12 +1898,57 @@ func Test_checkPlanPermissions(t *testing.T) {
 		o := opts
 		o.detail = "detail.txt"
 
-		err := checkPlanPermissions(o, &bytes.Buffer{}, d)
+		var out bytes.Buffer
+
+		err := finish(&out, false, checkPlanPermissions(o, &out, d))
 
 		require.ErrorIs(t, err, errPlanPermDetail)
 		require.ErrorIs(t, err, errMismatch)
 		assert.Equal(t, 1, exitCode(err))
-		assert.NotContains(t, err.Error(), "/secret")
+		assert.Contains(t, out.String(), errPlanPermDetail.Error()+"\n")
+
+		for _, v := range []string{"/secret", "@", "arn:", testAccount} {
+			assert.NotContains(t, out.String(), v)
+			assert.NotContains(t, err.Error(), v)
+		}
+	})
+
+	t.Run("評価できない失敗に -detail の書き込みの失敗が重なれば、両方を残して終了コード 2", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		f.responses[stsAccountKey] = failed("An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:iam::" +
+			testAccount + ":user/x is not authorized\n")
+		d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+		o := opts
+		o.detail = "detail.txt"
+
+		err := checkPlanPermissions(o, &bytes.Buffer{}, d)
+
+		require.ErrorIs(t, err, errNoAccount)
+		require.ErrorIs(t, err, errPlanPermDetail)
+		assert.NotErrorIs(t, err, errMismatch)
+		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("aws の失敗の stderr が空白だけなら、-detail が在ってもファイルを書かず、判定は残す", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, identityPlanChanges(), nil)
+		inner := f.handler
+		f.handler = func(args []string) (awsResult, bool) {
+			if slices.Contains(args, "--action-names") && slices.Contains(args, "iam:SimulateCustomPolicy") {
+				return failed(" \n"), true
+			}
+
+			return inner(args)
+		}
+		writes := recordWrites(&d)
+		o := opts
+		o.detail = "detail.txt"
+
+		require.ErrorIs(t, checkPlanPermissions(o, &bytes.Buffer{}, d), errMismatch)
+		assert.Empty(t, *writes)
 	})
 
 	t.Run("sts の Account が12桁の数字でなければ errNoAccount で、その値を出さない", func(t *testing.T) {
@@ -1912,11 +1957,17 @@ func Test_checkPlanPermissions(t *testing.T) {
 		f, d := setup(t, identityPlanChanges(), nil)
 		f.responses[stsAccountKey] = okResult("arn:aws:iam::" + testAccount + ":user/x")
 
-		err := checkPlanPermissions(opts, &bytes.Buffer{}, d)
+		var out bytes.Buffer
+
+		err := finish(&out, false, checkPlanPermissions(opts, &out, d))
 
 		require.ErrorIs(t, err, errNoAccount)
-		assert.NotContains(t, err.Error(), "arn:")
-		assert.NotContains(t, err.Error(), testAccount)
+		assert.Equal(t, 2, exitCode(err))
+
+		for _, v := range []string{"arn:", testAccount, "user/x"} {
+			assert.NotContains(t, out.String(), v)
+			assert.NotContains(t, err.Error(), v)
+		}
 	})
 
 	t.Run("CI の role の1つだけ文書が決まらなければ、その role の行を NG にし、ほかの行は評価して errMismatch", func(t *testing.T) {

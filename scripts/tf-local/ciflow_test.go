@@ -1257,9 +1257,10 @@ func Test_ciRunPermissions(t *testing.T) {
 		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "NG  x（呼び出しが失敗: kind=cli; operation=SimulateCustomPolicy; code=ValidationError）\n", stepCIPermissions + ".rc": "1", "permissions.detail": body})
 		s := state(t)
 		s.Out = fileWith(t, "head\n")
-		var out bytes.Buffer
-		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissions)
+		assert.Empty(t, stderr.String())
 		raw, rerr := os.ReadFile(s.Out)
 		require.NoError(t, rerr)
 		assert.Equal(t, "head\nbootstrap-check の aws の error の文:\n"+body, string(raw))
@@ -1289,6 +1290,31 @@ func Test_ciRunPermissions(t *testing.T) {
 		require.ErrorIs(t, err, errPermissionsDetail)
 		assert.NotErrorIs(t, err, errCIPermissionsRun)
 		assert.Equal(t, 1, exitCode(err))
+	})
+
+	t.Run("子が評価できずに終わっても、aws の error の文は全文へ足し、終了コード 2 を保つ", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "2", "permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = fileWith(t, "head\n")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		assert.NotErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
+		raw, rerr := os.ReadFile(s.Out)
+		require.NoError(t, rerr)
+		assert.Equal(t, "head\nbootstrap-check の aws の error の文:\nx\n", string(raw))
+	})
+
+	t.Run("子が評価できずに終わり、aws の error の文を全文へ足せなければ、両方を残して終了コード 2", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "2", "permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
 	})
 
 	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {

@@ -168,7 +168,7 @@ func (q *query) object(args ...string) (map[string]any, string, error) {
 }
 
 // failure は、aws の失敗の stderr から理由に使う文で、terse でなければ最初の空でない行。terse なら許可の文法に当たる
-// 欄と伏せた欄の数だけを返し、欄を取れなくても stderr の文へは戻らない。
+// 欄と伏せた欄の数だけを返し（stderr が空なら kind だけ）、欄を取れなくても stderr の文へは戻らない。
 func (q *query) failure(stderr string) string {
 	if !q.terse {
 		return firstLine(stderr)
@@ -176,12 +176,13 @@ func (q *query) failure(stderr string) string {
 
 	q.keep(stderr)
 
-	if strings.TrimSpace(stderr) == "" {
-		return "stderr は空"
-	}
-
 	fields, ok := publicdiag.CLI(stderr)
-	if !ok {
+
+	switch {
+	case ok:
+	case strings.TrimSpace(stderr) == "":
+		fields = []publicdiag.Field{{Name: "kind", Value: "cli"}}
+	default:
 		fields = []publicdiag.Field{{Name: "kind", Value: "cli"}, {Name: "masked", Value: "1"}}
 	}
 

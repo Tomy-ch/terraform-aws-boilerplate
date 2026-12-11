@@ -369,6 +369,17 @@ func Test_writeNew(t *testing.T) {
 		assert.Equal(t, "old", string(raw))
 	})
 
+	t.Run("名前が区切りで終われば、作らずに失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+
+		require.Error(t, writeNew(filepath.Join(dir, "detail.txt")+string(filepath.Separator), []byte("x"), 0o600))
+
+		_, err := os.Stat(filepath.Join(dir, "detail.txt"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
 	t.Run("symlink を辿って書かない", func(t *testing.T) {
 		t.Parallel()
 

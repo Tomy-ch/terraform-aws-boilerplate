@@ -508,7 +508,9 @@ func Test_query_failure(t *testing.T) {
 			"An error occurred (" + strings.Repeat("A", 65) + ") when calling the X operation: y", "kind=cli; masked=1"},
 		"terse で code が12桁の数字を含めば、その欄を伏せて数を足す": {true,
 			"An error occurred (Error123456789012) when calling the X operation: y", "kind=cli; operation=X; masked=1"},
-		"terse で stderr が空白だけなら、空と述べる": {true, " \n", "stderr は空"},
+		"terse で code と operation の両方が12桁の数字を含めば、伏せた欄を2と数える": {true,
+			"An error occurred (Error123456789012) when calling the Op210987654321 operation: y", "kind=cli; masked=2"},
+		"terse で stderr が空白だけなら、kind だけで伏せた欄を数えない": {true, " \n", "kind=cli"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -525,9 +527,7 @@ func Test_query_failure(t *testing.T) {
 					assert.NotContains(t, got, v)
 				}
 
-				if got != "stderr は空" {
-					assert.True(t, publicdiag.Valid(publicdiag.Prefix+got), got)
-				}
+				assert.True(t, publicdiag.Valid(publicdiag.Prefix+got), got)
 			}
 		})
 	}
@@ -565,11 +565,11 @@ func Test_query_keep(t *testing.T) {
 		q := newQuery(nil, testRegion)
 		q.detail = &bytes.Buffer{}
 
-		q.keep("a\n")
-		q.keep("  a ")
-		q.keep("b")
+		q.keep("a1\na2\n")
+		q.keep("b1\nb2")
+		q.keep("  a1\na2 ")
 
-		assert.Equal(t, "a\nb\n", q.detail.String())
+		assert.Equal(t, "a1\na2\nb1\nb2\n", q.detail.String())
 	})
 
 	t.Run("空白だけの文は書かない", func(t *testing.T) {
