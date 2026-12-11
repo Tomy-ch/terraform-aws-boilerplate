@@ -1133,7 +1133,7 @@ job の先頭に並んでいないこと、本体と再試行の間が生成し�
 | `aws-state` | STS・S3 の endpoint（region と wildcard の理由は宣言のコメント） | OIDC で role を assume し、state の Bucket に触れる job（lock の解除の job） |
 | `aws` | `aws-state` に加えて IAM・KMS・S3 Control の endpoint | Terraform で AWS の API を呼ぶ job |
 | `aws-notify` | `aws` に加えて SNS・EventBridge Scheduler・Chatbot の endpoint | 通知の構成物を持つ workload root を Terraform で扱う job |
-| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
+| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub・Macie（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
 | `aws-cost` | `aws` に加えて Budgets・Cost Explorer の endpoint | 費用の監視の構成物を持つ workload root を Terraform で扱う job |
 | `aws-audit` | `aws` に加えて CloudWatch Logs・monitoring の endpoint | 証跡の保管庫を持つ workload root を Terraform で扱う job |
 | `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail・EventBridge・SQS の endpoint | 組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue を持つ workload root を Terraform で扱う job |

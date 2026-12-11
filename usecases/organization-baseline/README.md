@@ -174,7 +174,7 @@ unsupported:
 - `deny-baseline-stop` が拒む `access-analyzer:DeleteAnalyzer`・`access-analyzer:CreateArchiveRule`・`access-analyzer:UpdateArchiveRule` は、IAM の Action として載っている（Service Authorization Reference「Actions, resources, and condition keys for AWS IAM Access Analyzer」の Actions の表。service prefix は `access-analyzer`、どれも Access level は Write）
 - 使うリージョンの外への要求を拒む SCP の形（`Effect: Deny`・`NotAction` で global のサービスを外す・`Resource: "*"`・`StringNotEquals aws:RequestedRegion`・`ArnNotLike aws:PrincipalARN` の例外）と `NotAction` の一覧（aws-samples/service-control-policy-examples の `Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json`、commit `d6e8a4312360`。42件を原文と照らして一致。AWS Organizations User Guide の SCP の例の頁は、この repository を案内する）。一覧は `config:*`・`kms:*`・`sts:*` を含む。それらを外す理由は原文に無い
 - AWS Control Tower の Region deny の control も、IAM・AWS Organizations などの global のサービスを外す（AWS Control Tower User Guide「Region deny」）
-- Amazon Macie の委任管理者を、管理アカウントからリージョンごとに、すべてのリージョンで同じアカウントへ指定する。指定が Organizations の信頼アクセスを有効にするので、人の手順を挟まない（Amazon Macie User Guide の、組織の委任管理者の指定の頁）。指定と解除は管理アカウントだけが行える（同）。AWS Provider v6.73.0 の `aws_macie2_organization_admin_account`（`admin_account_id`）で持つ
+- Amazon Macie の委任管理者を、管理アカウントからリージョンごとに、すべてのリージョンで同じアカウントへ指定する。指定が Organizations の信頼アクセスを有効にするので、人の手順を挟まない。指定は、委任管理者のアカウントのそのリージョンで Macie そのものも有効にする（どちらも Amazon Macie User Guide の、組織の委任管理者の指定の頁）。指定と解除は管理アカウントだけが行える（同）。AWS Provider v6.73.0 の `aws_macie2_organization_admin_account`（`admin_account_id`）で持つ
 
 採用しなかった知見と理由:
 
