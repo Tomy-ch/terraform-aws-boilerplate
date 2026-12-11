@@ -15,7 +15,7 @@ usecases := object.get(di, "replica_usecases", null)
 tags := object.get(di, "replica_tags", null)
 
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
-managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1, "ops-notification": 2, "security-tooling": 1}
+managed_pages := {"audit-evidence": 3, "private-aws-access": 2, "image-registry": 1, "ops-notification": 2, "security-tooling": 1}
 
 # 検証の role に文を置かない usecase。文は専用の role に在る（決定25。plan.deployment_identity_integration_config_role が見る）。
 dedicated := {"account-baseline"}
@@ -914,8 +914,6 @@ page_expected("audit-evidence", 1, prefix) := ({
 		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): "audit-evidence"},
 	}),
-	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
-	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
 } | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeDeliverySources", "logs:DescribeDeliveryDestinations"]} if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	buckets := [sprintf("arn:%s:s3:::%s%s-%s-%s-an", [partition, name, n, account, region]) | some n in ["", "-cfg"]]
@@ -925,6 +923,14 @@ page_expected("audit-evidence", 1, prefix) := ({
 	sources := [sprintf("%s:delivery-source:%s-%s", [logs, name, n]) | some n in ["access-log", "cfg-access-log"]]
 	ends := array.concat(sources, [destination])
 	deliveries := array.concat(ends, [sprintf("%s:delivery:*", [logs])])
+}
+
+page_expected("audit-evidence", 2, prefix) := {
+	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(request_tag_condition("audit-evidence", prefix), {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": sprintf("arn:%s:sns:%s:%s:%s-notify", [partition, region, account, name])}})),
+	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], alarms, {}),
+	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
+} if {
+	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	alarms := [sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s", [partition, region, account, n]) | some n in [
 		sprintf("%s-%s-%s-an-delivery-stalled", [name, account, region]),
 		sprintf("%s-cfg-replication-failed", [name]),

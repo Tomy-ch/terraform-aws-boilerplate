@@ -6,6 +6,8 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +44,7 @@ const (
 					"ssm:UpdateServiceSetting",
 				]
 				Resource  = "*"
-				Condition = local.vault_exception
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }
 			}, {
 				Sid    = "DenyBaselineConfigStop"
 				Action = [
@@ -55,7 +57,7 @@ const (
 					"config:StopConfigurationRecorder",
 				]
 				Resource  = "*"
-				Condition = local.vault_exception
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.baseline_apply_role_patterns, [local.baseline_config_integration_role_arn]) } }
 			}]
 		}`
 
@@ -146,6 +148,8 @@ func denyFiles(t *testing.T, policies string) map[string]string {
 	return map[string]string{
 		path.Join(denyOrgDir, usecaseFile):                 stagingMainTF,
 		path.Join(denyOrgDir, policiesFile):                policies,
+		path.Join(denyOrgDir, ouFile):                      stagingOUMainTF,
+		path.Join(denyOrgDir, accountsFile):                stagingAccountsTF,
 		path.Join(denyUsecase, regionalControlsFile):       denyRegionalTF,
 		path.Join(denyUsecase, accountControlsFile):        denyAccountTF,
 		path.Join(denyUsecase, registryScanningFile):       denyScanningTF,
@@ -639,6 +643,75 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 		require.NoError(t, checkBaselineDenyCoverage(n.decl, baselineDenyPlan, n))
 	})
 
+	// ADR-0702 決定17 の但し書き: 一覧は organization-baseline の宣言の写しなので、実物と照らす。
+	t.Run("入口が使う一覧は、実際の organization-baseline と account-baseline の宣言と合う", func(t *testing.T) {
+		t.Parallel()
+
+		_, self, _, ok := runtime.Caller(0)
+		require.True(t, ok)
+
+		o := testOptions()
+		o.usecase = filepath.Join(filepath.Dir(self), "..", "..", "usecases", "account-baseline")
+		o.env = stagingEnv
+		o.readFile = os.ReadFile
+
+		d, err := readBaselineDenyDecl(o)
+		require.NoError(t, err)
+
+		n := denyNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: d}
+		require.NoError(t, checkBaselineDenyCoverage(d, baselineDenyPlan, n))
+	})
+
+	t.Run("Action だけの変更と値だけの変更を、別の食い違いとして落とす", func(t *testing.T) {
+		t.Parallel()
+
+		policies := denyPoliciesTF(t)
+
+		for name, c := range map[string]struct {
+			policies      string
+			want, notWant []string
+		}{
+			"Action だけを足す": {
+				replaceOnce(t, policies, `"ssm:UpdateServiceSetting",`, `"ssm:UpdateServiceSetting",
+					"ec2:ModifyEbsDefaultKmsKeyId",`),
+				[]string{"ec2:ModifyEbsDefaultKmsKeyId が、試す要求と試さない理由のちょうど一方を持たない"}, []string{"値 ", "例外"},
+			},
+			"例外の主体だけを足す": {
+				replaceOnce(t, policies, `"stg", "prd"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]`,
+					`"stg", "prd", "qa"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]`),
+				[]string{
+					"例外 DenyBaselineStop の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::*:role/tabp-qa-ci-apply の主体が拒まれないことを、試さない理由が無い",
+					"例外 DenyBaselineConfigStop の Condition ArnNotLike aws:PrincipalArn arn:aws:iam::*:role/tabp-qa-ci-apply の主体が拒まれないことを、試さない理由が無い",
+				},
+				[]string{"ちょうど一方を持たない", "を、試す要求も理由も覆わない"},
+			},
+			"Resource の値だけを足す": {
+				replaceOnce(t, policies, `Resource  = "*"
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`, `Resource  = ["*", "arn:aws:s3:::other"]
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`),
+				[]string{"値 DenyBaselineStop の Resource arn:aws:s3:::other を、試す要求も理由も覆わない"}, []string{"ちょうど一方を持たない", "例外"},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				n := denyNamesOf(t)
+				n.decl = denyDeclOf(t, c.policies)
+
+				err := checkBaselineDenyCoverage(n.decl, baselineDenyPlan, n)
+				require.ErrorIs(t, err, errDeclShape)
+
+				for _, w := range c.want {
+					assert.Contains(t, err.Error(), w)
+				}
+
+				for _, w := range c.notWant {
+					assert.NotContains(t, err.Error(), w)
+				}
+			})
+		}
+	})
+
 	t.Run("宣言に合わなければ errDeclShape で、合わないものを名指す", func(t *testing.T) {
 		t.Parallel()
 
@@ -697,11 +770,9 @@ func Test_checkBaselineDenyCoverage(t *testing.T) {
 				"deny-baseline-stop の最終の付け先に Sandbox が無い",
 			},
 			"文の Resource が試しの要求に当たらない": {
-				strings.Replace(policies, `Resource  = "*"
-				Condition = local.vault_exception
-			}, {`, `Resource  = "arn:aws:iam::*:role/x"
-				Condition = local.vault_exception
-			}, {`, 1), nil, "試す文 DenyBaselineStop の Resource に、試しの要求の名前が当たらない",
+				replaceOnce(t, policies, `Resource  = "*"
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`, `Resource  = "arn:aws:iam::*:role/x"
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`), nil, "試す文 DenyBaselineStop の Resource に、試しの要求の名前が当たらない",
 			},
 			"試す要求が0件": {
 				policies, func(p denyPlan) denyPlan {
@@ -1475,6 +1546,19 @@ func Test_overlapProblems(t *testing.T) {
 		assert.Equal(t, []string{"deny-enable-region の文 DenyUnusedRegions も ssm:UpdateServiceSetting に当たり、拒否の出どころを見分けられない"}, got)
 	})
 
+	// 重なりの照合も、judge と同じく sandbox の記号を ID に置き換えて照らす。置き換えないと、この文を飛ばす。
+	t.Run("sandbox の ID を記号で名指す文も、要求の名前に当たれば重なりとして名指す", func(t *testing.T) {
+		t.Parallel()
+
+		d := denyDeclOf(t, replaceOnce(t, denyPoliciesTF(t), `{ Sid = "DenyGuardDutyStop", Action = ["guardduty:DeleteDetector"], Resource = "*" }`,
+			`{ Sid = "DenyGuardDutyStop", Action = ["ssm:UpdateServiceSetting"], Resource = "arn:aws:ssm:*:${aws_organizations_account.this["sandbox"].id}:servicesetting/*" }`))
+		m := n
+		m.decl = d
+
+		got := overlapProblems(d, baselineDenyPlan, probe(t, "ssm:UpdateServiceSetting"), m)
+		assert.Equal(t, []string{"deny-guardduty-stop の文 DenyGuardDutyStop も ssm:UpdateServiceSetting に当たり、拒否の出どころを見分けられない"}, got)
+	})
+
 	t.Run("Resource が要求の名前に当たらない文は数えない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1644,5 +1728,39 @@ func Test_onlyArguments(t *testing.T) {
 		err := onlyArguments(b, []string{"a"})
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "block n")
+	})
+}
+
+func Test_denyNames_probeContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("主体は、資格情報のアカウントの、organization-baseline の宣言の break-glass の role", func(t *testing.T) {
+		t.Parallel()
+
+		n := denyNamesOf(t)
+		assert.Equal(t, probeContext{principal: "arn:aws:iam::" + n.account + ":role/break-glass/tabp-break-glass", account: n.account}, n.probeContext())
+	})
+}
+
+func Test_applyRoleExceptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("env ごとに、両方の文の CI の apply の role の理由を1つずつ作る", func(t *testing.T) {
+		t.Parallel()
+
+		got := applyRoleExceptions("dev", "prd")
+		require.Len(t, got, 2)
+
+		for i, env := range []string{"dev", "prd"} {
+			assert.Equal(t, []string{"DenyBaselineStop", "DenyBaselineConfigStop"}, got[i].sids)
+			assert.Equal(t, "ArnNotLike", got[i].operator)
+			assert.Equal(t, "arn:aws:iam::*:role/"+projectMark+"-"+env+"-ci-apply", got[i].value)
+			assert.Contains(t, got[i].reason, env+" の CI の apply の role")
+		}
+	})
+
+	t.Run("env が無ければ理由も無い", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, applyRoleExceptions())
 	})
 }
