@@ -2826,5 +2826,22 @@ test_violation_lockout_copy_without_condition if {
 # 一覧の文に NotResource だけを足すと一覧の外。
 test_violation_canonical_denial_with_not_resource if {
 	x := object.union(sqs_denial, {"NotResource": "arn:aws:sqs:*:111111111111:tabp-keep"})
-	fixture.has(closed_set_message("Sid DenyResidentQueues"), messages_for(input_with(replaced(valid, "DenyResidentQueues", x))))
+	msgs := messages_for(input_with(replaced(valid, "DenyResidentQueues", x)))
+	fixture.has(closed_set_message("Sid DenyResidentQueues"), msgs)
+	fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role の inline policy に、決定23 の Deny（Action [\"*\"]、NotAction []、Resource [\"arn:aws:sqs:*:111111111111:tabp-*\"]", [policy_address]), msgs)
+}
+
+# 正規の lockout の Deny を、条件だけを外した文に差し替えると、一覧の外であり、正規の文の欠けでもある。
+test_violation_lockout_replaced_by_copy_without_condition if {
+	x := object.remove(lockout_denial, ["Condition"])
+	msgs := messages_for(input_with(replaced(valid, "DenyLockoutSafetyBypass", x)))
+	fixture.has(closed_set_message("Sid DenyLockoutSafetyBypass"), msgs)
+	fixture.has(lockout_missing_message, msgs)
+}
+
+# 正規の lockout の Deny を inline から頁へ移すと、頁の Allow でない文であり、inline の欠けでもある。
+test_violation_lockout_moved_to_page if {
+	msgs := messages_for(st_input_with(without(valid, "DenyLockoutSafetyBypass"), array.concat(st_page_1, [lockout_denial])))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyLockoutSafetyBypass）が在ります", [st_addresses[0]]), msgs)
+	fixture.has(lockout_missing_message, msgs)
 }
