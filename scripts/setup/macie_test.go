@@ -276,6 +276,31 @@ func Test_readAutomatedDiscovery(t *testing.T) {
 		_, err := readAutomatedDiscovery(testClient(f), "us-east-1")
 		require.ErrorIs(t, err, errAWSResponse)
 	})
+
+	t.Run("欄名は大文字小文字まで一致するものだけを読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(`{"status":"ENABLED","AutoEnableOrganizationMembers":"ALL"}`)})
+
+		got, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+		require.NoError(t, err)
+		assert.Equal(t, automatedDiscovery{status: "ENABLED"}, got)
+	})
+
+	for name, body := range map[string]string{
+		"先頭が大文字の Status だけ":                     `{"Status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`,
+		"status が文字列でない":                        `{"status":1,"autoEnableOrganizationMembers":"ALL"}`,
+		"autoEnableOrganizationMembers が文字列でない": `{"status":"ENABLED","autoEnableOrganizationMembers":["ALL"]}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(body)})
+
+			_, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
 }
 
 func Test_judgeAutomatedDiscovery(t *testing.T) {
@@ -384,6 +409,12 @@ func Test_checkMacie(t *testing.T) {
 		"メンバーへの自動の有効化が無い": {map[string]awsResult{
 			getAutomatedDiscovery: ok(`{"status":"ENABLED"}`),
 		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が (空)"},
+		"メンバーへの自動の有効化の欄名の先頭が大文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","AutoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が (空)"},
+		"status の欄名の先頭が大文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"Status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 	} {
 		t.Run(name+"なら errNG で、ほかの項目とリージョンへ進む", func(t *testing.T) {
 			t.Parallel()
