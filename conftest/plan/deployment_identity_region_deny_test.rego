@@ -319,6 +319,41 @@ test_violation_allow_in_other_managed_policy_without_deny if {
 	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして securityhub:enableorganizationadminaccount を許していますが、apply_identity の role", [read_gov]), msgs)
 }
 
+# 委任管理者の指定の読み取りの policy（-ci-governance-read-3）は、自分の Allow を覆う Deny を中に持つ。apply-identity の role では、
+# その Deny も使うリージョンと突き合わせる。
+read_3 := "module.x.aws_iam_policy.governance_read_3[0]"
+
+read_3_actions := ["macie2:ListOrganizationAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
+
+read_3_world(deny_regions) := array.concat(
+	[d | some d in valid_world; d.address != governance_address],
+	[
+		fixture.doc("aws_iam_policy", governance_address, "policy", {"Statement": []}),
+		fixture.doc("aws_iam_policy", read_3, "policy", {"Statement": [
+			{"Effect": "Allow", "Action": "macie2:ListOrganizationAdminAccounts", "Resource": "*"},
+			{"Effect": "Allow", "Action": "securityhub:ListOrganizationAdminAccounts", "Resource": hub},
+			region_deny(read_3_actions, deny_regions),
+		]}),
+	],
+)
+
+read_3_di := json.patch(di, [{"op": "add", "path": "/apply_identity_role/managed_policies/-", "value": read_3}])
+
+test_pass_deny_in_read_3 if {
+	count(messages_for(read_3_world(regions), read_3_di, regions)) == 0
+}
+
+test_violation_read_3_deny_widened if {
+	msgs := messages_for(read_3_world(all_regions), read_3_di, regions)
+	fixture.has(sprintf("[PLAN-REGION-02] p.json: apply_identity の role の aws:RequestedRegion の Deny %v のリージョンが、宣言のリージョンと違います（足りない %v、余る %v）", [["macie2:listorganizationadminaccounts", "securityhub:listorganizationadminaccounts"], [], ["ap-northeast-2"]]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして securityhub:listorganizationadminaccounts を許していますが、apply_identity の role", [read_3]), msgs)
+}
+
+test_violation_read_3_missing if {
+	msgs := messages_for([d | some d in read_3_world(regions); d.address != read_3], read_3_di, regions)
+	fixture.has(sprintf("[PLAN-REGION-03] apply_identity の role の policy %q が入力に無いか", [read_3]), msgs)
+}
+
 # ほかの role の inline policy の Deny は、覆いと数えない。ほかの role の managed policy の Deny が候補に入らないことは、
 # plan と apply の role の Deny を inline policy からだけ拾う下のテストが見る。
 test_violation_deny_on_other_role_does_not_cover if {
