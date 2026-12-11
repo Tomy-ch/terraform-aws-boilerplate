@@ -1279,6 +1279,11 @@ run "replica_policy_length" {
   }
 
   assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-3"].policy).Statement : s.Condition["ForAllValues:StringLike"]["cloudwatch:AlarmActions"] if s.Sid == "CreateAuditReplicaAlarms"] == ["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itaeitae*-sandbox-audit-notify"]
+    error_message = "alarm の作成の文の通知先の条件が、入力の partition・リージョン・アカウント・接頭辞の複製の Topic の ARN ではありません。"
+  }
+
+  assert {
     condition = alltrue([
       for role in ["integration", "cleanup"] :
       [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{

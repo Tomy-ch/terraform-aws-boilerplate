@@ -1067,6 +1067,20 @@ test_violation_page_2_statement_missing if {
 
 audit_pages := {0: page_1, 1: page_2, 5: audit_page_3}
 
+test_violation_page_3_statement_missing if {
+	count(audit_page_3) == 3
+	every sid in [s.Sid | some s in audit_page_3] {
+		fixture.has(page_message("08", 5), messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, without(audit_page_3, sid))], attachments_ok))))
+	}
+}
+
+test_violation_alarm_statement_moved_to_page_2 if {
+	create := [s | some s in audit_page_3; s.Sid == "CreateAuditReplicaAlarms"][0]
+	msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, array.concat(page_2, [create])), page(5, without(audit_page_3, create.Sid))], attachments_ok)))
+	fixture.has(page_message("07", 1), msgs)
+	fixture.has(page_message("08", 5), msgs)
+}
+
 test_violation_page_statement_differs if {
 	every c in [
 		[0, "PassAuditReplicaReplicationRole", {"Resource": audit_roles}],
@@ -1110,6 +1124,10 @@ test_violation_page_statement_differs if {
 		[0, "ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
 		[1, "PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
 		[5, "ManageAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
+		[5, "CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringLike"])}],
+		[5, "CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringEquals"])}],
+		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(audit_alarm_request, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
+		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(object.remove(audit_alarm_request, ["ForAllValues:StringEquals"]), {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
 	] {
 		changed := [x | some s in audit_pages[c[0]]; x := set(s, [{}, c[2]][to_number(s.Sid == c[1])])]
 		ps := [page(i, [d, changed][to_number(i == c[0])]) | some i, d in audit_pages]
@@ -1135,7 +1153,7 @@ test_violation_statement_moved_between_documents if {
 }
 
 # 頁を持つ usecase と、その頁の位置（page_addresses の何番目から2枚か）。
-managed_usecases := [{"usecase": "audit-evidence", "prefix": "itae", "first": 0, "addresses": audit_page_addresses}, {"usecase": "private-aws-access", "prefix": "itpa", "first": 2, "addresses": access_page_addresses}]
+managed_usecases := [{"usecase": "audit-evidence", "prefix": "itae", "first": 0, "last": 5, "addresses": audit_page_addresses}, {"usecase": "private-aws-access", "prefix": "itpa", "first": 2, "last": 3, "addresses": access_page_addresses}]
 
 with_usecase_decl(u, c) := with_usecases(object.union(object.remove(decl.replica_usecases, [u]), {u: c}))
 
@@ -1159,6 +1177,7 @@ test_violation_pages_declaration_degenerate if {
 			{"prefix": m.prefix, "integration_policies": [a[0], "module.other.aws_iam_policy.replica[\"x\"]"]},
 			{"prefix": m.prefix, "integration_policies": a[0]},
 			{"prefix": m.prefix, "integration_policies": array.concat(a, [extra])},
+			{"prefix": m.prefix, "integration_policies": array.slice(a, 0, count(a) - 1)},
 		] {
 			msgs := messages_with_decl(input_with(valid), with_usecase_decl(m.usecase, c))
 			fixture.has(sprintf("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の %s の integration_policies が", [m.usecase]), msgs)
@@ -1189,7 +1208,7 @@ test_violation_dedicated_usecase_in_integration_role if {
 test_violation_page_document_degenerate if {
 	every m in managed_usecases {
 		i := m.first
-		j := m.first + 1
+		j := m.last
 		missing := messages_for(fixture.plan(array.concat(base(valid), array.concat([d | some k, d in reference_pages; k != j], all_attachments))))
 		fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [page_addresses[j]]), missing)
 
@@ -2293,7 +2312,7 @@ any_attach_missing_message(8) := sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検�
 
 # 付与の欠け・重なり。
 test_violation_access_page_attachment_count if {
-	every i in [2, 3] {
+	every i in [2, 3, 5] {
 		kept := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3, 4, 5]; k != i], [ops_attachment(0), ops_attachment(1), st_attachment, exclusive(integration_name, page_arns)])
 		msgs := messages_for(plan_with_attachments(kept))
 		fixture.has(attach_missing_message(i), msgs)
@@ -2307,7 +2326,7 @@ test_violation_access_page_attachment_count if {
 
 # 頁を、掃除の role・apply の role に付ける、user・group へ配る、ほかの role の排他の集合に入れる。
 test_violation_access_page_attached_elsewhere if {
-	every after in [{"role": cleanup_name, "policy_arn": page_arns[2]}, {"role": "tabp-sandbox-ci-apply", "policy_arn": page_arns[3]}] {
+	every after in [{"role": cleanup_name, "policy_arn": page_arns[2]}, {"role": "tabp-sandbox-ci-apply", "policy_arn": page_arns[3]}, {"role": cleanup_name, "policy_arn": page_arns[5]}] {
 		msgs := messages_for(plan_with_attachments(array.concat(full_attachments, [extra_attachment("x", after)])))
 		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、検証の role の頁（%s）を", [prefix, after.policy_arn]), msgs)
 		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
@@ -2328,7 +2347,7 @@ test_violation_access_page_attached_elsewhere if {
 # 排他の付与の集合に、足した usecase の頁を足し忘れた形。
 test_violation_integration_exclusive_without_access_pages if {
 	five := array.concat([attachment(k, integration_name) | some k in [0, 1, 2, 3, 4, 5]], [ops_attachment(0), ops_attachment(1), st_attachment])
-	every arns in [array.slice(page_arns, 0, 2), array.slice(page_arns, 0, 3), array.slice(page_arns, 2, 4)] {
+	every arns in [array.slice(page_arns, 0, 2), array.slice(page_arns, 0, 3), array.slice(page_arns, 2, 4), array.slice(page_arns, 0, 5)] {
 		msgs := messages_for(plan_with_attachments(array.concat(five, [exclusive(integration_name, arns)])))
 		fixture.has(exclusive_message, msgs)
 		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
@@ -2510,7 +2529,7 @@ test_violation_two_exclusives_each_complete if {
 
 test_violation_no_attachments_at_all if {
 	msgs := messages_for(raw_input([raw_exclusive(all_arns)]))
-	every i in numbers.range(0, 7) {
+	every i in numbers.range(0, 8) {
 		fixture.has(any_attach_missing_message(i), msgs)
 	}
 }
