@@ -27,7 +27,7 @@ SCP `deny-detection-stop` は、Macie を止める操作と設定を変える操
    - 足した後にすべての組を読み直す。招待（CreateInvitations）は打たない。
    - メンバーの停止・関連づけの解除・削除の入口は置かない。
 5. 管理アカウントは Macie のメンバーにしない（「公式推奨からの逸脱」の2つ目）。
-6. 自動の機微データ検出、分類のジョブ、custom data identifier、findings filter、allow list、分類の結果の書き出し先、findings の発行の設定は、このユースケースに置かない。自動の機微データ検出は「公式推奨からの逸脱」の3つ目である。
+6. 自動の機微データ検出、分類のジョブ、custom data identifier、findings filter、allow list、分類の結果の書き出し先、findings の発行の設定は、このユースケースに置かない。自動の機微データ検出は「公式推奨からの逸脱」の3つ目で、このユースケースはその状態を変えない。
 7. `modules/default-regions` の `used_by_partition` が持たない partition では、置くリージョンが決まらないので plan を止める。
 8. 実環境の状態は、所有者が security の資格情報で、読み取りだけの入口 `make setup-security-tooling-macie-check` で確かめる（repository-wide/ADR-0702 決定26）。使うリージョンごとに、session が ENABLED で、組織の設定の autoEnable が true で、決定4 の相手のすべてがメンバーとして Enabled であることを判定する。読めない項目は通さない。自動の機微データ検出の状態は判定せずに出す。メンバーの状態は state にも drift の検出にも載らないので、この入口が唯一の見張りである。
 
@@ -56,9 +56,9 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 外れる公式推奨: Security Hub の Macie.2（"Macie automated sensitive data discovery should be enabled"）、AWS SRA の自動の機微データ検出の有効化
 - 外れる理由: AWS Provider（固定の版と上流の最新の release）に自動の検出の resource が無い。awscc と CloudFormation にも型が無い。人の書き込みの入口は、SCP（deny-detection-stop）が人の UpdateAutomatedDiscoveryConfiguration を拒み、Terraform の state と drift の検出にも載らない。専用の Provider は保守の費用が見合わない
 - 影響
-  - security: 自動の検出は動かない。Macie.2 は FAILED のまま残す（抑止しない）。Config の受けの分類は、この ADR の範囲の外で決める
+  - security: このユースケースは自動の検出を有効にも無効にもしない。既定のままなら動かず、Macie.2 は FAILED になる。FAILED を抑止しない。Config の受けの分類は、この ADR の範囲の外で決める
   - availability: 変わらない
-  - cost: 自動の検出の料金が掛からない
+  - cost: 自動の検出の料金は、その状態に依る（このユースケースは掛けない）
 - 見張り: `make setup-security-tooling-macie-check` が委任管理者の自動の検出の status を読み、判定せずに出す。読めなければ ❌ になる
 - 見直し条件: 固定できる版の AWS Provider（または awscc）が、委任管理者とメンバーの自動の検出を読み取り・更新・import できるようになったとき
 
