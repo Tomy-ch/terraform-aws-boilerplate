@@ -103,6 +103,21 @@ func macieMembers(ids map[string]string) (map[string]string, error) {
 	return members, nil
 }
 
+// requireSecurityCaller は、資格情報のアカウントの ID caller が、共有のアカウントの ID の一覧の security（Macie の委任管理者）の
+// ID と一致することを確かめ、その ID を返す。一覧に security が無ければ errAWSResponse、一致しなければ errPrecondition。
+func requireSecurityCaller(caller string, ids map[string]string) (string, error) {
+	security, ok := ids[securityEnv]
+	if !ok {
+		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+securityEnv+" がありません")
+	}
+
+	if caller != security {
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントが、アカウントの ID の一覧の "+securityEnv+" ではありません")
+	}
+
+	return security, nil
+}
+
 // readMacieSessionStatus は、region の、資格情報のアカウントの Macie の session の状態。応答に status が無ければ errAWSResponse。
 func readMacieSessionStatus(c *client, region string) (string, error) {
 	var res struct {
@@ -173,7 +188,7 @@ func readAutomatedDiscovery(c *client, region string) (automatedDiscovery, error
 		return automatedDiscovery{}, err
 	}
 
-	if res.Status == nil {
+	if res.Status == nil || *res.Status == "" {
 		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, "macie2 get-automated-discovery-configuration（"+region+"）: status がありません")
 	}
 
@@ -191,6 +206,11 @@ func describeAutomatedDiscovery(region string, d automatedDiscovery) string {
 // Enabled であることを、読み取りだけで確かめる（security-tooling/ADR-0403）。自動の機微データ検出の状態は、公式推奨からの
 // 逸脱として記録した状態なので、判定せずに出す。読めなければ ❌ にする。
 func checkMacie(o options, c *client, w io.Writer) error {
+	caller, err := readCaller(c)
+	if err != nil {
+		return err
+	}
+
 	if err := requireSecurityAccount(o, c); err != nil {
 		return err
 	}
@@ -202,6 +222,10 @@ func checkMacie(o options, c *client, w io.Writer) error {
 
 	ids, err := readAccountIDsParameter(c, c.region, "aws", o.project, org.management)
 	if err != nil {
+		return err
+	}
+
+	if _, err := requireSecurityCaller(caller.account, ids); err != nil {
 		return err
 	}
 

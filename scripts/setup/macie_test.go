@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"path"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func macieOptions() options {
 func macieWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
-	return newFakeAWS(t, map[string]awsResult{
+	f := newFakeAWS(t, map[string]awsResult{
 		getAccountInfo:         ok(okSecurityInfo),
 		describeOrg:            orgOf(auditOrgID),
 		accountIDsParam:        accountIDsOf(t, `{"log-archive":"`+auditLA+`","security":"333333333333","dev":"444444444444"}`),
@@ -71,6 +72,9 @@ func macieWorld(t *testing.T) *fakeAWS {
 		getMacieMemberDev:      ok(`{"accountId":"444444444444","relationshipStatus":"Enabled"}`),
 		getAutomatedDiscovery:  ok(`{"status":"DISABLED","autoEnableOrganizationMembers":"NONE"}`),
 	})
+	maps.Copy(f.responses, callerResult("333333333333", "arn:aws:sts::333333333333:assumed-role/tabp-read-only/s"))
+
+	return f
 }
 
 func Test_readMacieRegions(t *testing.T) {
@@ -254,6 +258,15 @@ func Test_readAutomatedDiscovery(t *testing.T) {
 		assert.Equal(t, automatedDiscovery{status: "DISABLED"}, got)
 	})
 
+	t.Run("status が空なら errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(`{"status":"","autoEnableOrganizationMembers":"NONE"}`)})
+
+		_, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
 	t.Run("status の無い応答は errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -342,6 +355,7 @@ func Test_checkMacie(t *testing.T) {
 			getAutomatedDiscovery: fail(t, "An error occurred (AccessDeniedException) when calling the GetAutomatedDiscoveryConfiguration operation: x"),
 		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 		"自動の機微データ検出の status が無い": {map[string]awsResult{getAutomatedDiscovery: ok(`{}`)}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
+		"自動の機微データ検出の status が空":  {map[string]awsResult{getAutomatedDiscovery: ok(`{"status":""}`)}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 	} {
 		t.Run(name+"なら errNG で、ほかの項目とリージョンへ進む", func(t *testing.T) {
 			t.Parallel()
@@ -399,6 +413,18 @@ func Test_checkMacie(t *testing.T) {
 		assert.Empty(t, calledRegionsOf(f, getMacieSession))
 	})
 
+	t.Run("資格情報のアカウントの ID が一覧の security と違えば、Macie を読まずに errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := macieWorld(t)
+		maps.Copy(f.responses, callerResult("999999999999", "arn:aws:sts::999999999999:assumed-role/x/s"))
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkMacie(macieOptions(), testClient(f), &out), errPrecondition)
+		assert.Empty(t, calledRegionsOf(f, getMacieSession))
+	})
+
 	t.Run("アカウントの ID の一覧に security のほかが無ければ、Macie を読まずに errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -424,5 +450,33 @@ func Test_checkMacie(t *testing.T) {
 
 		require.ErrorIs(t, checkMacie(o, testClient(f), &out), errDeclShape)
 		assert.Empty(t, calledRegionsOf(f, getMacieSession))
+	})
+}
+
+func Test_requireSecurityCaller(t *testing.T) {
+	t.Parallel()
+
+	ids := map[string]string{"security": "333333333333", "dev": "444444444444"}
+
+	t.Run("資格情報のアカウントが一覧の security なら、その ID を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := requireSecurityCaller("333333333333", ids)
+		require.NoError(t, err)
+		assert.Equal(t, "333333333333", got)
+	})
+
+	t.Run("資格情報のアカウントが違えば errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := requireSecurityCaller("444444444444", ids)
+		require.ErrorIs(t, err, errPrecondition)
+	})
+
+	t.Run("一覧に security が無ければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := requireSecurityCaller("333333333333", map[string]string{"dev": "444444444444"})
+		require.ErrorIs(t, err, errAWSResponse)
 	})
 }

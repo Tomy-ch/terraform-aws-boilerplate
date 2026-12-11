@@ -42,12 +42,13 @@ func macieMembersWorld(t *testing.T) (*fakeAWS, *fakeAWS) {
 	t.Helper()
 
 	f := newFakeAWS(t, map[string]awsResult{
-		getAccountInfo:    ok(okSecurityInfo),
-		describeOrg:       orgOf(auditOrgID),
-		accountIDsParam:   accountIDsOf(t, `{"log-archive":"`+auditLA+`","security":"`+macieSecurityID+`","dev":"`+macieDevID+`"}`),
-		getMacieSession:   ok(`{"status":"ENABLED"}`),
-		listMacieMembers:  ok(`{"members":[]}`),
-		macieCreateMember: ok(`{"arn":"arn:aws:macie2:ap-northeast-1:` + macieSecurityID + `:member/x"}`),
+		getAccountInfo:         ok(okSecurityInfo),
+		describeOrg:            orgOf(auditOrgID),
+		accountIDsParam:        accountIDsOf(t, `{"log-archive":"`+auditLA+`","security":"`+macieSecurityID+`","dev":"`+macieDevID+`"}`),
+		getMacieSession:        ok(`{"status":"ENABLED"}`),
+		listMacieMembers:       ok(`{"members":[]}`),
+		describeMacieOrgConfig: ok(`{"autoEnable":true}`),
+		macieCreateMember:      ok(`{"arn":"arn:aws:macie2:ap-northeast-1:` + macieSecurityID + `:member/x"}`),
 	})
 
 	g := newFakeAWS(t, map[string]awsResult{
@@ -56,6 +57,7 @@ func macieMembersWorld(t *testing.T) (*fakeAWS, *fakeAWS) {
 		listMacieAdmins: ok(`{"adminAccounts":[{"accountId":"` + macieSecurityID + `","status":"ENABLED"}]}`),
 	})
 	maps.Copy(g.responses, callerResult(auditAdmin, "arn:aws:sts::"+auditAdmin+":assumed-role/tabp-admin/s"))
+	maps.Copy(f.responses, callerResult(macieSecurityID, "arn:aws:sts::"+macieSecurityID+":assumed-role/tabp-security-break-glass/s"))
 
 	return f, g
 }
@@ -218,6 +220,12 @@ func Test_planMacieMembers(t *testing.T) {
 			problems: []string{"r: 宣言の外のアカウントがメンバーとして Enabled"}}},
 		"宣言の外のアカウントが Invited なら問題にする": {map[string]string{"999999999999": "Invited", auditLA: "Enabled", macieDevID: "Enabled"}, macieRegionPlan{region: "r", done: []string{"dev", "log-archive"},
 			problems: []string{"r: 宣言の外のアカウントがメンバーとして Invited"}}},
+		"宣言の外のアカウントが RegionDisabled なら問題にする": {map[string]string{"999999999999": "RegionDisabled", auditLA: "Enabled", macieDevID: "Enabled"}, macieRegionPlan{region: "r", done: []string{"dev", "log-archive"},
+			problems: []string{"r: 宣言の外のアカウントがメンバーとして RegionDisabled"}}},
+		"宣言の外のアカウントが一覧に無い状態なら問題にする": {map[string]string{"999999999999": "Unknown", auditLA: "Enabled", macieDevID: "Enabled"}, macieRegionPlan{region: "r", done: []string{"dev", "log-archive"},
+			problems: []string{"r: 宣言の外のアカウントがメンバーとして Unknown"}}},
+		"宣言の外のアカウントが Resigned なら判定しない": {map[string]string{"999999999999": "Resigned", auditLA: "Enabled", macieDevID: "Enabled"}, macieRegionPlan{region: "r", done: []string{"dev", "log-archive"},
+			ignored: []string{"Resigned"}}},
 		"宣言の外のアカウントが Removed なら判定しない": {map[string]string{"999999999999": "Removed", auditLA: "Enabled", macieDevID: "Enabled"}, macieRegionPlan{region: "r", done: []string{"dev", "log-archive"},
 			ignored: []string{"Removed"}}},
 	} {
@@ -339,6 +347,13 @@ func Test_addMacieMembers(t *testing.T) {
 			g.responses[listMacieAdmins] = ok(`{"adminAccounts":[{"accountId":"` + macieDevID + `","status":"ENABLED"}]}`)
 		},
 		"security の session が PAUSED": func(f, _ *fakeAWS) { f.responses[getMacieSession] = ok(`{"status":"PAUSED"}`) },
+		"資格情報のアカウントが一覧の security でない": func(f, _ *fakeAWS) {
+			maps.Copy(f.responses, callerResult(macieDevID, "arn:aws:sts::"+macieDevID+":assumed-role/x/s"))
+		},
+		"組織の設定の autoEnable が false": func(f, _ *fakeAWS) { f.responses[describeMacieOrgConfig] = ok(`{"autoEnable":false}`) },
+		"組織の設定を読めない": func(f, _ *fakeAWS) {
+			f.responses[describeMacieOrgConfig] = fail(t, "An error occurred (AccessDeniedException) when calling the DescribeOrganizationConfiguration operation: x")
+		},
 		"security の session を読めない": func(f, _ *fakeAWS) {
 			f.responses[getMacieSession] = fail(t, "An error occurred (AccessDeniedException) when calling the GetMacieSession operation: x")
 		},
@@ -497,6 +512,29 @@ func Test_createMacieMembers(t *testing.T) {
 
 		require.ErrorIs(t, createMacieMembers(c, newReport(&out, "t"), plans, macieMemberIDs, emails), errInterrupted)
 		assert.Zero(t, calls)
+	})
+
+	t.Run("中断と書き込みの失敗が重なれば、stderr の本文を返さずに、結果が未確定であることを返す", func(t *testing.T) {
+		t.Parallel()
+
+		var sig chan<- os.Signal
+
+		c := &client{region: testRegion, writes: []string{macieCreateMember}}
+		c.notify = func(ch chan<- os.Signal) func() { sig = ch; return func() {} }
+		c.aws = func(...string) awsResult {
+			sig <- syscall.SIGINT
+
+			return fail(t, "An error occurred (ValidationException) when calling the CreateMember operation: "+macieDevEmail+" is invalid")
+		}
+
+		var out bytes.Buffer
+
+		err := createMacieMembers(c, newReport(&out, "t"), plans, macieMemberIDs, emails)
+		require.ErrorIs(t, err, errInterrupted)
+		assert.NotErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "ap-northeast-1: dev の登録の結果は未確定です")
+		assert.NotContains(t, err.Error(), macieDevEmail)
+		assert.NotContains(t, out.String(), macieDevEmail)
 	})
 
 	t.Run("一覧に無い書き込みの client なら、起動せずに errNG", func(t *testing.T) {

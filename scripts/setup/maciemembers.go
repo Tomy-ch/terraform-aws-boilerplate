@@ -13,9 +13,10 @@ import (
 // 招待なしに Enabled になる（Macie User Guide）。
 const macieCreateMember = "macie2 create-member"
 
-// macieAssociated は、委任管理者とメンバーの関係が続いている状態（Amazon Macie API Reference の relationshipStatus）。宣言の外の
-// アカウントがこの状態なら、宣言の外のメンバーとして扱う。
-var macieAssociated = []string{"Enabled", "Paused", "Invited", "Created", "EmailVerificationInProgress"}
+// macieDisconnected は、Amazon Macie API Reference の relationshipStatus の値のうち、委任管理者との関係が終わったか成り立たな
+// かった状態。宣言の外のアカウントがこの状態なら判定に使わない。ほかの値（Enabled・Paused・Invited・Created・
+// EmailVerificationInProgress・RegionDisabled・AccountSuspended と、一覧に無い値）は、宣言の外のメンバーとして書かずに止める。
+var macieDisconnected = []string{"Removed", "Resigned", "EmailVerificationFailed"}
 
 // macieMemberEmails は、-org-profile の管理アカウントの資格情報で組織のアカウントの一覧を読み、members の env ごとのメールを返す。
 // アカウントが一覧に無いか、名前が <project>-<env> でないか、ACTIVE でないか、メールが無ければ errPrecondition（書かない）。
@@ -153,10 +154,10 @@ func planMacieMembers(region string, members, current map[string]string) macieRe
 	for id, st := range current {
 		switch {
 		case expected[id]:
-		case slices.Contains(macieAssociated, st):
-			extra = append(extra, fmt.Sprintf("%s: 宣言の外のアカウントがメンバーとして %s", region, shown(statusWord, st)))
+		case slices.Contains(macieDisconnected, st):
+			ignored = append(ignored, st)
 		default:
-			ignored = append(ignored, shown(statusWord, st))
+			extra = append(extra, fmt.Sprintf("%s: 宣言の外のアカウントがメンバーとして %s", region, shown(statusWord, st)))
 		}
 	}
 
@@ -175,6 +176,11 @@ func planMacieMembers(region string, members, current map[string]string) macieRe
 // メンバーが在れば書かない。すべて Enabled なら書かずに通す。メールは引数にも出力にも載せず、所有者だけが読める一時ファイルで
 // aws へ渡す（repository-wide/ADR-0702 決定27）。書き込みの後にすべてを読み直す。
 func addMacieMembers(o options, c *client, t *terminal) error {
+	caller, err := readCaller(c)
+	if err != nil {
+		return err
+	}
+
 	if err := requireSecurityAccount(o, c); err != nil {
 		return err
 	}
@@ -189,9 +195,9 @@ func addMacieMembers(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	security, ok := ids[securityEnv]
-	if !ok {
-		return xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+securityEnv+" がありません")
+	security, err := requireSecurityCaller(caller.account, ids)
+	if err != nil {
+		return err
 	}
 
 	members, err := macieMembers(ids)
@@ -223,6 +229,16 @@ func addMacieMembers(o options, c *client, t *terminal) error {
 
 		if st != macieSessionEnabled {
 			return xerrors.Wrap(errPrecondition, region+" の security の Macie の session が "+shown(statusWord, st)+" です")
+		}
+
+		// 組織の設定は security の workload root の apply が置く。その apply の前には足さない。
+		on, err := readMacieAutoEnable(c, region)
+		if err != nil {
+			return quietAWS("macie2 describe-organization-configuration（"+region+"）", err)
+		}
+
+		if !on {
+			return xerrors.Wrap(errPrecondition, region+" の Macie の組織の設定の autoEnable が true ではありません。security の workload root の apply の後に打ちます")
 		}
 
 		current, err := readMacieMemberList(c, region)
@@ -326,6 +342,11 @@ func createMacieMembers(c *client, r *report, plans []macieRegionPlan, members, 
 
 		err := c.writeSecretIn(x.region, input, "macie2", "create-member")
 		if xerrors.Is(err, errInterrupted) {
+			// 中断と書き込みの失敗が重なると、aws の stderr（メールを含みうる）が error に混じる。その本文を返さない。
+			if xerrors.Is(err, errAWSFailed) {
+				return xerrors.Wrap(errInterrupted, x.region+": "+x.env+" の登録の結果は未確定です。make setup-security-tooling-macie-check で確かめてください")
+			}
+
 			return err
 		}
 
