@@ -207,6 +207,9 @@ func planStaleProblems(d stagingDecl, plan scpPlan) []string {
 			problems = append(problems, "試す項目 "+scpItem{p.policy, p.sid, item}.String()+" が宣言に無い")
 		case !iamGlob(item, p.action, true):
 			problems = append(problems, "試す要求の Action "+p.action+" が、項目 "+scpItem{p.policy, p.sid, item}.String()+" に当たらない")
+		case !d.statements[p.sid].covers(p.action):
+			// NotAction の文の項目は拒まない Action なので、その項目に当たる要求は文の拒否を試さない。
+			problems = append(problems, "試す文 "+p.policy+" / "+p.sid+" が、要求の Action "+p.action+" を拒まない")
 		}
 	}
 
@@ -238,6 +241,8 @@ func planStaleProblems(d stagingDecl, plan scpPlan) []string {
 		self := scpItem{o.policy, o.sid, o.item}
 
 		switch {
+		case o.item == "" || o.with.item == "":
+			problems = append(problems, "重なりの理由 "+self.String()+" が、自分か相手の項目を名指さない")
 		case !hasItem(d, o.policy, o.sid, o.item):
 			problems = append(problems, "重なりの理由の項目 "+self.String()+" が宣言に無い")
 		case !hasItem(d, o.with.policy, o.with.sid, o.with.item):
@@ -363,6 +368,8 @@ func checkSCPCoverage(d stagingDecl, plan scpPlan, scope probeScope, n stagingNa
 		}
 	}
 
+	problems = append(problems, overlapStillProblems(d, plan, scope, n)...)
+
 	claims := make([]valueClaim, 0, len(active))
 
 	for _, p := range active {
@@ -388,6 +395,37 @@ func checkSCPCoverage(d stagingDecl, plan scpPlan, scope probeScope, n stagingNa
 	}
 
 	return nil
+}
+
+// overlapStillProblems は、効いている重なりの理由が打たない要求のそれぞれについて、相手の文が今もその要求を拒みうること（Action と
+// 名前に当たり、試しの主体を Condition の例外で外さない）。拒みえないなら、要求を打たない理由は古い。
+func overlapStillProblems(d stagingDecl, plan scpPlan, scope probeScope, n stagingNames) []string {
+	var problems []string
+
+	for _, p := range plan.probes {
+		if !slices.Contains(scope.cover, p.policy) {
+			continue
+		}
+
+		o, ok := activeOverlap(plan, scope, scpItem{p.policy, p.sid, p.declaredItem()})
+		if !ok {
+			continue
+		}
+
+		t, found := d.statements[o.with.sid]
+		res := p.resource(n)
+		blocked := slices.ContainsFunc(t.values, func(u valueUnit) bool {
+			_, blocks := n.probeContext().judge(u, res)
+
+			return blocks
+		})
+
+		if !found || !t.covers(p.action) || !t.appliesTo(res, n.probeContext()) || blocked {
+			problems = append(problems, "重なりの理由 "+scpItem{o.policy, o.sid, o.item}.String()+" の相手 "+o.with.String()+" が、要求 "+p.action+"（"+res+"）を拒まない")
+		}
+	}
+
+	return problems
 }
 
 // otherProbedSids は、この照合の外の文の値の理由を、古い理由として扱わないために使う。
@@ -426,6 +464,22 @@ func scopeOverlapProblems(d stagingDecl, plan scpPlan, scope probeScope, p stagi
 
 func printSCPUntested(w io.Writer, plan scpPlan, scope probeScope) {
 	fmt.Fprintln(w, "# 試さないもの")
+
+	// 一覧が要求を持つが、すべて重なりの理由で打たない文は、文全体の理由をその重なりから組み立てて出す。
+	active := activeProbes(plan, scope)
+
+	var overlapped []string
+
+	for _, p := range plan.probes {
+		key := p.policy + " / " + p.sid
+		if !slices.Contains(scope.cover, p.policy) || slices.Contains(overlapped, key) ||
+			slices.ContainsFunc(active, func(q stagingProbe) bool { return q.policy == p.policy && q.sid == p.sid }) {
+			continue
+		}
+
+		overlapped = append(overlapped, key)
+		fmt.Fprintf(w, "  %s: 打つ要求がすべて、同じ配置で効くほかの文と重なるので打たない（下の重なりの行）\n", key)
+	}
 
 	for _, r := range plan.statements {
 		if slices.Contains(scope.cover, r.policy) {
@@ -530,7 +584,7 @@ func requireSandboxBreakGlass(o options, plan scpPlan, c *client, profile string
 		return err
 	}
 
-	if err := checkPlacement(o, o.orgAWS, w, decl, stagingOU); err != nil {
+	if err := checkPlacement(o, o.orgAWS, w, decl, stagingOU, s.accountID); err != nil {
 		return err
 	}
 
@@ -631,6 +685,13 @@ func probeStagingPolicies(o options, plan scpPlan, c *client, t *terminal) error
 
 	n := stagingNames{partition: caller.partition, account: caller.account, region: c.region, project: o.project, decl: decl}
 
+	// deny-baseline-stop を PolicyStaging で試すときも、同じ値の put は account-baseline の宣言の値を使う。
+	if slices.Contains(scope.cover, baselineStopPolicy) {
+		if n.baseline, err = readBaselineValues(o.readFile, o.usecase); err != nil {
+			return err
+		}
+	}
+
 	return probeSCP(o, decl, plan, scope, c, t, n, "PolicyStaging の SCP の試し（3.7 手順2）")
 }
 
@@ -661,7 +722,7 @@ func requireOrgDenyCaller(o options, c *client, profile string, w io.Writer) err
 		return err
 	}
 
-	if err := checkPlacement(o, o.orgAWS, w, decl, sandboxOU); err != nil {
+	if err := checkPlacement(o, o.orgAWS, w, decl, sandboxOU, s.accountID); err != nil {
 		return err
 	}
 

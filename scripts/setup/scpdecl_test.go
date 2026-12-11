@@ -539,6 +539,8 @@ func Test_readAttachmentScope(t *testing.T) {
 		"メンバーごとの付けが2つ":              attachmentsTF(memberArgF + memberArgF),
 		"Root でない固定の付け":             attachmentsTF(`{ "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = "ou-1" } },`),
 		"固定の付けの key と policy が合わない": attachmentsTF(`{ "x/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },`),
+		"最終の付け先の付けが2つ":              attachmentsTF(finalArg + finalArg),
+		"最終の付け先を回して Root に付ける":      attachmentsTF(`{ for p, ous in local.final_targets : "${p}/x" => { policy = p, target_id = local.root_id } },`),
 	}
 
 	for name, src := range degenerate {

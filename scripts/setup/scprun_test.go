@@ -169,10 +169,11 @@ func denyRunWorld(t *testing.T, respond func(p stagingProbe) awsResult) *fakeAWS
 	m := denyReads()
 	maps.Copy(m, withProfile(sandboxPlacementReads(), "org"))
 	maps.Copy(m, map[string]awsResult{
-		"iam list-role-policies --role-name stacksets-exec-deny-probe": fail(t, "An error occurred (NoSuchEntity) when calling the ListRolePolicies operation: x"),
-		"iam list-role-policies --role-name tabp-bootstrap-read":       ok(`{"PolicyNames":[]}`),
-		"guardduty list-detectors":                                     ok(`{"DetectorIds":[]}`),
-		"account get-region-opt-status --region-name " + testRegion:    ok(`{"RegionOptStatus":"ENABLED_BY_DEFAULT"}`),
+		"iam get-role-policy --role-name tabp-break-glass --policy-name tabp-deny-probe":          fail(t, "An error occurred (NoSuchEntity) when calling the GetRolePolicy operation: x"),
+		"iam get-role-policy --role-name stacksets-exec-deny-probe --policy-name tabp-deny-probe": fail(t, "An error occurred (NoSuchEntity) when calling the GetRolePolicy operation: x"),
+		"iam get-role-policy --role-name tabp-bootstrap-read --policy-name tabp-deny-probe":       fail(t, "An error occurred (NoSuchEntity) when calling the GetRolePolicy operation: x"),
+		"guardduty list-detectors":                                  ok(`{"DetectorIds":[]}`),
+		"account get-region-opt-status --region-name " + testRegion: ok(`{"RegionOptStatus":"ENABLED_BY_DEFAULT"}`),
 	})
 
 	n := denyNamesOf(t)

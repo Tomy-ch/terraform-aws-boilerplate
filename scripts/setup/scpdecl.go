@@ -425,7 +425,7 @@ func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 
 	var s attachmentScope
 
-	members := 0
+	members, finals := 0, 0
 
 	for _, a := range call.Args {
 		switch e := a.(type) {
@@ -440,6 +440,11 @@ func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 			switch {
 			case e.KeyExpr != nil && (keyEndsWith(e.KeyExpr, "/policy-staging") || keyEndsWith(e.KeyExpr, "/policy-staging-sandbox")):
 			case iteratesFinalTargets(e.CollExpr):
+				if !finalAttachment(e) {
+					return attachmentScope{}, xerrors.Wrap(errDeclShape, "local.final_targets を回す付けが、<要素>.policy を OU の ID（local.ou_ids）へ付ける形ではありません")
+				}
+
+				finals++
 			default:
 				policy, err := memberAttachment(e)
 				if err != nil {
@@ -454,11 +459,31 @@ func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 		}
 	}
 
-	if members > 1 {
-		return attachmentScope{}, xerrors.Wrapf(errDeclShape, "locals の attachments に、メンバーごとの付けが %d 件", members)
+	if members > 1 || finals > 1 {
+		return attachmentScope{}, xerrors.Wrapf(errDeclShape, "locals の attachments に、メンバーごとの付けが %d 件、最終の付け先の付けが %d 件", members, finals)
 	}
 
 	return s, nil
+}
+
+// finalAttachment は、for 式の値が policy = <v>.policy と、local.ou_ids を引く target_id であるか。
+func finalAttachment(e *hclsyntax.ForExpr) bool {
+	policy, err := objectItem(e.ValExpr, "policy")
+	if err != nil || !traversesVarAttr(policy, e.ValVar, "policy") {
+		return false
+	}
+
+	target, err := objectItem(e.ValExpr, "target_id")
+
+	return err == nil && slices.ContainsFunc(target.Variables(), func(tr hcl.Traversal) bool {
+		if tr.RootName() != "local" || len(tr) < 2 {
+			return false
+		}
+
+		a, ok := tr[1].(hcl.TraverseAttr)
+
+		return ok && a.Name == "ou_ids"
+	})
 }
 
 // rootAttachments は、固定の付けの object の各項目が、key "<policy>/root"・policy "<policy>"・target_id local.root_id の組で

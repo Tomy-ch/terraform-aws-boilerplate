@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -185,6 +186,25 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 	scope, err := readAttachmentScope(policies)
 	if err != nil {
 		return stagingDecl{}, err
+	}
+
+	// SCP の文を読む local と、policy の種類の宣言（local.policies）とで、SCP の集合が同じであること。
+	kinds, err := readPolicyKinds(readFile, dir)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	var scps []string
+
+	for k, kind := range kinds {
+		if kind == "SERVICE_CONTROL_POLICY" {
+			scps = append(scps, k)
+		}
+	}
+
+	if missing, extra := setDiff(slices.Collect(maps.Keys(sids)), scps); len(missing)+len(extra) > 0 {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "service_control_policies と、local.policies の SERVICE_CONTROL_POLICY が合いません: "+
+			strings.Join(append(missing, extra...), "、"))
 	}
 
 	bootstrapping, err := readBootstrapping(readFile, dir)
@@ -694,27 +714,18 @@ func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) (string
 			return []string{"iam", "delete-role-policy", "--role-name", name(n), "--policy-name", n.probeName()}
 		},
 		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				PolicyNames *[]string `json:"PolicyNames"`
-			}
-
-			// role が無いことは、失敗の error code と操作の名前がちょうど NoSuchEntity と ListRolePolicies のときだけ読む。
-			err := c.read(&resp, "iam", "list-role-policies", "--role-name", name(n))
+			// 同じ role と policy の名前で読む。無いことは、失敗の error code と操作の名前がちょうど NoSuchEntity と GetRolePolicy の
+			// ときだけ読む（role が無いときも同じ失敗になる）。一覧の読み取りのように、続きの頁の有無に頼らない。
+			err := c.read(&struct{}{}, "iam", "get-role-policy", "--role-name", name(n), "--policy-name", n.probeName())
 
 			switch {
 			case err == nil:
-			case failedWithCode(err, noSuchEntity, "ListRolePolicies"):
+				return "role " + name(n) + " が inline policy " + n.probeName() + " を持つ", nil
+			case failedWithCode(err, noSuchEntity, "GetRolePolicy"):
 				return "", nil
 			default:
 				return "", err
 			}
-
-			// 一覧の欄の無い応答は、無いと確かめられないので持つとして扱う。
-			if resp.PolicyNames == nil || slices.Contains(*resp.PolicyNames, n.probeName()) {
-				return "role " + name(n) + " が inline policy " + n.probeName() + " を持つ", nil
-			}
-
-			return "", nil
 		},
 	}
 }
@@ -980,6 +991,8 @@ type sandboxSession struct {
 	role, account, id bool
 	want              string
 	accountErr, idErr error
+	// accountID は、資格情報のアカウントの ID。管理アカウントで読む配置を、同じアカウントに結ぶ。
+	accountID string
 }
 
 // require は、break-glass の role の、ACTIVE の sandbox のアカウントの、parameter の sandbox の ID のセッションであること。
@@ -1016,6 +1029,8 @@ func readSandboxSession(c *client, project, role, home string, anyRole bool) (sa
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
 		return s, quietAWS("sts get-caller-identity", err)
 	}
+
+	s.accountID = caller.Account
 
 	m := assumedRoleARN.FindStringSubmatch(caller.Arn)
 	s.role = m != nil && m[1] == role
@@ -1134,7 +1149,7 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	return checkPlacement(o, c, w, decl, stagingOU)
+	return checkPlacement(o, c, w, decl, stagingOU, "")
 }
 
 const sandboxOU = "Sandbox"
@@ -1202,11 +1217,11 @@ func checkAttached(r *report, w io.Writer, want, attached []string, line string)
 	}
 }
 
-// checkPlacement は、管理アカウントの資格情報 c で、ACTIVE の sandbox の親が parent の OU で、Root で有効な policy の種類と、parent に
-// 直接付く policy が宣言と一致することを確かめる。parent が PolicyStaging なら、付くのは試している policy と写し（3.7 手順1）。
-// Sandbox なら、付くのは最終の付け先に Sandbox を含む policy で、加えて Root と sandbox のアカウントに直接付く policy も宣言
-// （Root の付けと、立ち上げ中でないときのメンバーごとの付け）と一致することを確かめる。崩れていれば errNG。
-func checkPlacement(o options, c *client, w io.Writer, decl stagingDecl, parent string) error {
+// checkPlacement は、管理アカウントの資格情報 c で、ACTIVE の sandbox（account が空でなければ、その ID のアカウント）の親が parent の
+// OU で、Root で有効な policy の種類と、parent・Root・sandbox に直接付く policy が宣言と一致することを確かめる。parent に付くのは、
+// PolicyStaging なら試している policy と写し（3.7 手順1）、Sandbox なら最終の付け先に Sandbox を含む policy。Root には Root の付け、
+// sandbox には立ち上げ中でないときのメンバーごとの付けが付く。崩れていれば errNG。
+func checkPlacement(o options, c *client, w io.Writer, decl stagingDecl, parent, account string) error {
 	types, err := readPolicyTypes(o.readFile, o.usecase)
 	if err != nil {
 		return err
@@ -1251,6 +1266,15 @@ func checkPlacement(o options, c *client, w io.Writer, decl stagingDecl, parent 
 		return r.result()
 	}
 
+	// 試しの資格情報のアカウントと、管理アカウントで読んだ sandbox が同じであること（別の組織の同じ名前のアカウントの配置で通さない）。
+	if account != "" {
+		r.check(sandbox.ID == account, "管理アカウントの組織の "+name+" が、試しの資格情報のアカウントである")
+
+		if sandbox.ID != account {
+			return r.result()
+		}
+	}
+
 	ou, err := resolveOU(c, []string{parent})
 	if err != nil {
 		return err
@@ -1291,12 +1315,12 @@ func checkPlacement(o options, c *client, w io.Writer, decl stagingDecl, parent 
 	if staging {
 		checkAttached(r, w, want, attached, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+
 			" 個（試している "+strconv.Itoa(len(decl.staged))+" 個と、最終の付け先に Sandbox を含む "+strconv.Itoa(len(decl.mirrored))+" 個）と一致する")
-
-		return r.result()
+	} else {
+		checkAttached(r, w, want, attached, sandboxOU+" に直接付く policy（AWS の管理の policy を除く）が、最終の付け先に Sandbox を含む宣言の "+
+			strconv.Itoa(len(want))+" 個と一致する")
 	}
 
-	checkAttached(r, w, want, attached, sandboxOU+" に直接付く policy（AWS の管理の policy を除く）が、最終の付け先に Sandbox を含む宣言の "+
-		strconv.Itoa(len(want))+" 個と一致する")
+	// Root と sandbox に直接付く policy も、どちらの配置でも sandbox に効き、拒否の出どころを左右する。
 
 	direct := []struct {
 		target, line string

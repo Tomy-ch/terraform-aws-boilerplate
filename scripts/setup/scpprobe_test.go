@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -283,6 +284,7 @@ func Test_planStaleProblems(t *testing.T) {
 	d := stagingDecl{statements: map[string]stagingStatement{
 		"S": {policy: "p", actions: []string{"a:B", "iam:Delete*"}},
 		"T": {policy: "q", actions: []string{"a:B"}},
+		"N": {policy: "n", notActions: []string{"iam:*"}},
 	}}
 
 	t.Run("宣言に在る文と項目だけを名指せば、食い違いは無い", func(t *testing.T) {
@@ -316,6 +318,8 @@ func Test_planStaleProblems(t *testing.T) {
 		"重なりの相手が無い":            {scpPlan{overlaps: []overlapReason{{"p", "S", "a:B", scpItem{"q", "T", "a:Z"}, "r"}}}, "の相手 q / T / a:Z が宣言に無い"},
 		"重なりの理由が空":             {scpPlan{overlaps: []overlapReason{{"p", "S", "a:B", scpItem{"q", "T", "a:B"}, ""}}}, "重なりの理由 p / S / a:B が空"},
 		"当たらないと決まる文が無い":        {scpPlan{exclusions: []stagingUntested{{"X", "r"}}}, "当たらないと決まる文 X が宣言に無いか、理由が空"},
+		"重なりの相手の項目を名指さない":      {scpPlan{overlaps: []overlapReason{{"p", "S", "a:B", scpItem{"q", "T", ""}, "r"}}}, "が、自分か相手の項目を名指さない"},
+		"NotAction の除外の項目で試す":  {scpPlan{probes: []stagingProbe{{policy: "n", sid: "N", action: "iam:DeleteRole", item: "iam:*"}}}, "試す文 n / N が、要求の Action iam:DeleteRole を拒まない"},
 	} {
 		t.Run(name+"なら名指す", func(t *testing.T) {
 			t.Parallel()
@@ -538,6 +542,7 @@ func Test_printSCPUntested(t *testing.T) {
 	t.Parallel()
 
 	plan := scpPlan{
+		probes:           []stagingProbe{{policy: "p", sid: "T", action: "a:D"}},
 		statements:       []statementReason{{"p", "S", "文の理由"}, {"x", "X", "受け持ちの外"}},
 		items:            []itemReason{{"p", "S", []string{"a:B", "a:C"}, "項目の理由"}},
 		overlaps:         []overlapReason{{"p", "T", "a:D", scpItem{"q", "U", "a:D"}, "重なる"}, {"p", "T", "a:E", scpItem{"z", "U", "a:E"}, "効かない"}},
@@ -551,7 +556,7 @@ func Test_printSCPUntested(t *testing.T) {
 		var out bytes.Buffer
 
 		printSCPUntested(&out, plan, probeScope{cover: []string{"p"}, effective: []string{"p", "q"}, requireUntestedPS: true})
-		assert.Equal(t, "# 試さないもの\n  p / S: 文の理由\n  p / S / a:B・a:C: 項目の理由\n  p / T / a:D: 重なる（q / U / a:D と重なる）\n"+
+		assert.Equal(t, "# 試さないもの\n  p / T: 打つ要求がすべて、同じ配置で効くほかの文と重なるので打たない（下の重なりの行）\n  p / S: 文の理由\n  p / S / a:B・a:C: 項目の理由\n  p / T / a:D: 重なる（q / U / a:D と重なる）\n"+
 			"  p / W / a:* の打たない Action: 残り\n  ec2: SCP でない\n", out.String())
 	})
 
@@ -912,4 +917,46 @@ func Test_probeOrganizationDeny(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assert.NotContains(t, f.joined(), denyWrites[0])
 	})
+}
+
+func Test_overlapStillProblems(t *testing.T) {
+	t.Parallel()
+
+	n := stagingNamesOf(t)
+	d := stagingDecl{statements: map[string]stagingStatement{
+		"T": {policy: "q", actions: []string{"a:B"}, resources: []string{"*"}},
+		"U": {policy: "q", actions: []string{"a:C"}, resources: []string{"*"}},
+		"V": {policy: "q", actions: []string{"a:B"}, resources: []string{"*"}, values: []valueUnit{
+			{element: elemCondition, operator: "ArnNotLike", key: principalArnKey, value: "arn:aws:iam::*:role/break-glass/*"},
+		}},
+	}}
+	probe := stagingProbe{policy: "p", sid: "S", action: "a:B", resource: func(stagingNames) string { return "arn:x" }}
+	scope := probeScope{cover: []string{"p"}, effective: []string{"p", "q"}}
+	plan := func(with string) scpPlan {
+		return scpPlan{probes: []stagingProbe{probe}, overlaps: []overlapReason{{"p", "S", "a:B", scpItem{"q", with, "a:B"}, "r"}}}
+	}
+
+	assert.Empty(t, overlapStillProblems(d, plan("T"), scope, n), "相手が同じ要求を拒みうるなら食い違いは無い")
+	assert.Len(t, overlapStillProblems(d, plan("U"), scope, n), 1, "相手が要求の Action を拒まなければ、理由は古い")
+	assert.Len(t, overlapStillProblems(d, plan("V"), scope, n), 1, "相手が試しの主体を例外で外すなら、理由は古い")
+	assert.Len(t, overlapStillProblems(d, plan("X"), scope, n), 1, "相手の文が無ければ、理由は古い")
+	assert.Empty(t, overlapStillProblems(d, plan("U"), probeScope{cover: []string{"p"}, effective: []string{"p"}}, n), "効いていない重なりは見ない")
+}
+
+func Test_finalAttachment(t *testing.T) {
+	t.Parallel()
+
+	forExpr := func(t *testing.T, src string) *hclsyntax.ForExpr {
+		t.Helper()
+
+		e, ok := parseExpr(t, src).(*hclsyntax.ForExpr)
+		require.True(t, ok)
+
+		return e
+	}
+
+	assert.True(t, finalAttachment(forExpr(t, strings.TrimSuffix(finalArg, ","))))
+	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { policy = "fixed", target_id = local.ou_ids[a] } }`)), "policy が要素のものでない")
+	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.root_id } }`)), "OU の ID でない付け先")
+	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { target_id = local.ou_ids[a] } }`)), "policy が無い")
 }
