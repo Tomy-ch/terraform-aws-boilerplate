@@ -61,7 +61,7 @@ func runTrufflehogWorktree(args []string, stdout, log io.Writer, r runner) error
 		return xerrors.Wrap(errNoTargets, "trufflehog-worktree: 走査の対象に置いたファイルが0件です")
 	}
 
-	return trufflehogMain(r.tool(stage, env, trufflehogSteps[format][2], ""), stdout, log)
+	return trufflehogMain(r.tool(stage, env, trufflehogFilesystemSteps[format], ""), stdout, log)
 }
 
 // parseExcludes は、trufflehog の抑止のファイルの各行を正規表現（RE2。trufflehog と同じ）として読みます。`#` で

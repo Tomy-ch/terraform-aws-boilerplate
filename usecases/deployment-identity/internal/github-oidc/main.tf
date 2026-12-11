@@ -136,8 +136,21 @@ resource "aws_iam_policy" "governance_read" {
   name = local.governance_read_policy_name
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.governance_read_statements, local.delegated_admin_read_statements, local.account_ids_read_statements, local.ec2_report_read_statements)
+    Statement = concat(local.governance_read_statements, local.account_ids_read_statements, local.ec2_report_read_statements)
   })
+}
+
+# 委任管理者の指定の読み取り。管理アカウントの plan と apply-identity の role に付ける（deployment-identity/ADR-0201 決定7・21）。
+resource "aws_iam_policy" "governance_read_3" {
+  count = local.management ? 1 : 0
+
+  name = local.governance_read_3_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.delegated_admin_read_3_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
 }
 
 # IAM Identity Center の permission set・付与・割当の読み取り。管理アカウントの plan の role に付ける
@@ -363,6 +376,13 @@ resource "aws_iam_role_policy_attachment" "governance_read" {
   policy_arn = aws_iam_policy.governance_read[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "governance_read_3" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_read_3[0].arn
+}
+
 resource "aws_iam_role_policy_attachment" "governance_3" {
   count = local.identity_center ? 1 : 0
 
@@ -476,6 +496,13 @@ resource "aws_iam_role_policy_attachment" "plan_governance_read" {
   policy_arn = aws_iam_policy.governance_read[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "plan_governance_read_3" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.governance_read_3[0].arn
+}
+
 resource "aws_iam_role_policy_attachment" "plan_governance_read_2" {
   count = local.identity_center ? 1 : 0
 
@@ -504,6 +531,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.governance,
     aws_iam_role_policy_attachment.governance_2,
     aws_iam_role_policy_attachment.governance_read,
+    aws_iam_role_policy_attachment.governance_read_3,
     aws_iam_role_policy_attachment.governance_3,
     aws_iam_role_policy_attachment.governance_4,
     aws_iam_role_policy_attachment.members,
@@ -522,6 +550,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.plan_security_tooling_read,
     aws_iam_role_policy_attachment.plan_image_registry_read,
     aws_iam_role_policy_attachment.plan_governance_read,
+    aws_iam_role_policy_attachment.plan_governance_read_3,
     aws_iam_role_policy_attachment.plan_governance_read_2,
     aws_iam_role_policy_attachment.replica,
   ]
