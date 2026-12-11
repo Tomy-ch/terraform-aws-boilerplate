@@ -262,6 +262,7 @@ func Test_listedKinds(t *testing.T) {
 		assert.Equal(t, []string{
 			"kms-alias", "iam-role", "sns-topic", "iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription",
 		}, names(spreadDecl(t)))
+		assert.Equal(t, []string{"events-rule", "events-target", "sqs-queue"}, names(eventsDecl(t)))
 	})
 
 	t.Run("親の名前で見分ける種類を宣言しなければ、名前で見分ける種類と同じ", func(t *testing.T) {
@@ -275,28 +276,54 @@ func Test_listedKinds(t *testing.T) {
 func Test_inventory_listed(t *testing.T) {
 	t.Parallel()
 
-	inv := inventory{topics: []string{"a", "b"}, subscriptions: []string{"a", "a", "b"}, schedules: []string{"s"}}
+	inv := inventory{
+		topics: []string{"a", "b"}, rules: []string{"r"}, schedules: []string{"s"},
+		children: map[string][]child{subscriptionKind: parentsOf("a", "a", "b"), targetKind: {{parent: "r", id: "t"}}},
+	}
 
-	assert.Equal(t, 2, inv.listed("sns-topic"))
-	assert.Equal(t, 3, inv.listed("sns-subscription"))
-	assert.Equal(t, 1, inv.listed("scheduler-schedule"))
-	assert.Zero(t, inv.listed("iam-policy"))
-	assert.Zero(t, inv.listed("kms-key"), "鍵は数えない")
+	t.Run("名前で見分ける種類は名前の数を返し、鍵は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 2, inv.listed("sns-topic"))
+		assert.Equal(t, 1, inv.listed("events-rule"))
+		assert.Equal(t, 1, inv.listed("scheduler-schedule"))
+		assert.Zero(t, inv.listed("iam-policy"))
+		assert.Zero(t, inv.listed("kms-key"))
+	})
+
+	t.Run("親の名前で見分ける種類は、購読と target を別に数える", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 3, inv.listed("sns-subscription"))
+		assert.Equal(t, 1, inv.listed("events-target"))
+	})
+
+	t.Run("子の表が nil なら 0", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Zero(t, inventory{}.listed("events-target"))
+	})
 }
 
 // 種類の表に親の名前で見分ける種類を足して、driver の対応を足し忘れると、その種類を列挙しないまま「残っていない」と読む。
 func Test_parentKindsCoverTable(t *testing.T) {
 	t.Parallel()
 
+	parents := map[string]string{}
+
 	for _, k := range replica.Kinds() {
 		if k.Identity != replica.ByParent {
 			continue
 		}
 
-		assert.Equal(t, subscriptionKind, k.Name)
-		assert.Equal(t, topicKind, k.Parent)
+		parents[k.Name] = k.Parent
+
+		assert.Contains(t, childListers, k.Name)
 		assert.NotEmpty(t, kindLabels[k.Name])
 	}
+
+	assert.Equal(t, map[string]string{subscriptionKind: topicKind, targetKind: ruleKind}, parents)
+	assert.Len(t, childListers, len(parents))
 
 	for _, k := range replica.Kinds() {
 		if k.Identity == replica.ByName {
@@ -566,7 +593,7 @@ func Test_job_survey(t *testing.T) {
 		assert.Equal(t, []string{region, east, oregon}, []string{sites[0].region, sites[1].region, sites[2].region})
 		assert.Equal(t, []string{homeTopic}, sites[0].inv.topics)
 		assert.Equal(t, []string{eastTopic}, sites[1].inv.topics)
-		assert.Equal(t, []string{eastTopic}, sites[1].inv.subscriptions)
+		assert.Equal(t, parentsOf(eastTopic), sites[1].inv.children[subscriptionKind])
 		assert.Equal(t, []string{sp + "chat"}, sites[2].inv.chatConfigurations)
 		assert.Nil(t, sites[1].inv.roles, "global の種類は run の region の置き場でだけ列挙する")
 		assert.Equal(t, []string{eastTopic}, sites[1].rec.Resources["sns-topic"])
@@ -839,7 +866,7 @@ func Test_checkPresent_parent(t *testing.T) {
 		t.Helper()
 
 		inv := base
-		inv.subscriptions = subscriptions
+		inv.children = map[string][]child{subscriptionKind: parentsOf(subscriptions...)}
 
 		var out bytes.Buffer
 
@@ -1188,7 +1215,7 @@ func Test_checkPresent_parentSet(t *testing.T) {
 		d.Kinds[subscriptionKind] = kd
 
 		inv := base
-		inv.subscriptions = subscriptions
+		inv.children = map[string][]child{subscriptionKind: parentsOf(subscriptions...)}
 
 		var out bytes.Buffer
 
@@ -1591,7 +1618,7 @@ func Test_classify_subscriptions(t *testing.T) {
 	t.Parallel()
 
 	d := eastOnlyDecl(t)
-	set, kept := classify(d, inventory{topics: []string{eastTopic}, subscriptions: []string{eastTopic, eastTopic}}, nil, east, now)
+	set, kept := classify(d, inventory{topics: []string{eastTopic}, children: map[string][]child{subscriptionKind: parentsOf(eastTopic, eastTopic)}}, nil, east, now)
 
 	assert.Equal(t, map[string]int{"sns-topic": 1, "sns-subscription": 2}, set.Undeletable)
 	assert.Equal(t, []held{

@@ -10,7 +10,8 @@ locals {
     dev           = aws_organizations_organizational_unit.workloads["NonProd"].id
     stg           = aws_organizations_organizational_unit.workloads["NonProd"].id
     prd           = aws_organizations_organizational_unit.workloads["Prod"].id
-    sandbox       = aws_organizations_organizational_unit.top["Sandbox"].id
+    # 3.7 の試しの間だけ PolicyStaging に置く（organization-baseline/ADR-0101 決定4）。試しの後に Sandbox へ戻す。
+    sandbox = aws_organizations_organizational_unit.top["PolicyStaging"].id
   }
 }
 
