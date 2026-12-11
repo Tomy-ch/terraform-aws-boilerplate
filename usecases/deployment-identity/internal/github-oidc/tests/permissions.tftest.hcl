@@ -1391,7 +1391,7 @@ run "policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
-      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty" },
+      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = ["arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty", "arn:aws:iam::123456789012:role/AWSServiceRoleForAmazonGuardDuty"] },
       { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
       {
         Sid       = "DenyDelegatedAdminOutsideRegions"
@@ -1404,8 +1404,8 @@ run "policies" {
     error_message = "委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail と GuardDuty の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
   }
 
-  # GuardDuty の SLR を名指す文は、plan の role では読み取りの1つ、apply-identity の role では作成と、作成の後の読み取りの2つ
-  # だけである。更新・tag・削除を名指す文は無い（deployment-identity/ADR-0201 決定3）。
+  # GuardDuty の SLR を名指す文は、plan の role では読み取りの1つ、apply-identity の role では作成とその読み取りの2つだけである。
+  # 更新・tag・削除を名指す文は無い（deployment-identity/ADR-0201 決定3）。
   assert {
     condition = jsonencode({
       for role, docs in {
@@ -1420,9 +1420,9 @@ run "policies" {
       ]]))
       }) == jsonencode({
       plan           = ["ReadGuardDutyServiceLinkedRole=iam:GetRole"]
-      apply_identity = ["CreateGuardDutyServiceLinkedRole=iam:CreateServiceLinkedRole", "ReadAbsentGuardDutyServiceLinkedRole=iam:GetRole", "ReadGuardDutyServiceLinkedRole=iam:GetRole"]
+      apply_identity = ["CreateGuardDutyServiceLinkedRole=iam:CreateServiceLinkedRole", "ReadGuardDutyServiceLinkedRole=iam:GetRole"]
     })
-    error_message = "GuardDuty の SLR を名指す文が、plan の role の読み取り1つと、apply-identity の role の作成と読み取りの文だけになっていません。"
+    error_message = "GuardDuty の SLR を名指す文が、plan の role の読み取り1つと、apply-identity の role の作成と読み取りの2つだけになっていません。"
   }
 
   assert {
@@ -1503,7 +1503,6 @@ run "policies" {
         Resource  = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"
         Condition = { StringEquals = { "iam:AWSServiceName" = "guardduty.amazonaws.com" } }
       },
-      { Sid = "ReadAbsentGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/AWSServiceRoleForAmazonGuardDuty" },
       { Sid = "GuarddutyDisableOrganizationAdminAccount", Effect = "Allow", Action = "guardduty:DisableOrganizationAdminAccount", Resource = "*" },
       { Sid = "GuarddutyEnableOrganizationAdminAccount", Effect = "Allow", Action = "guardduty:EnableOrganizationAdminAccount", Resource = "*" },
       { Sid = "Inspector2DisableDelegatedAdminAccount", Effect = "Allow", Action = "inspector2:DisableDelegatedAdminAccount", Resource = "*" },
@@ -1519,7 +1518,7 @@ run "policies" {
         Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
       },
     ]
-    error_message = "委任管理者の policy が、7つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub・Macie の信頼アクセスの有効化、CloudTrail と Inspector と GuardDuty の SLR の作成と、GuardDuty の SLR の作成の後の読み取りと、リージョンごとの Action の使うリージョンの外の拒否になっていません。"
+    error_message = "委任管理者の policy が、7つのサービスの委任管理者の指定・解除と読み取り、GuardDuty・Inspector・Security Hub・Macie の信頼アクセスの有効化、CloudTrail と Inspector と GuardDuty の SLR の作成と、リージョンごとの Action の使うリージョンの外の拒否になっていません。"
   }
 
   assert {
@@ -6127,7 +6126,7 @@ run "identity_center_policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
-      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty" },
+      { Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = ["arn:aws:iam::123456789012:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty", "arn:aws:iam::123456789012:role/AWSServiceRoleForAmazonGuardDuty"] },
       { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
       {
         Sid       = "DenyDelegatedAdminOutsideRegions"

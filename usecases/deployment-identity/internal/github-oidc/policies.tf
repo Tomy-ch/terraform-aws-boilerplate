@@ -1218,7 +1218,9 @@ locals {
     ],
     [for a in local.delegated_admin_regional_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_read_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
-    [for s in [{ Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = local.guardduty_slr_arn }] : s if local.baseline_supported],
+    # Provider は名前で GetRole を呼び、NoSuchEntity だけを不在と読む。無い role と消えた role への GetRole は path を持たない ARN で
+    # 評価されるので、作成の直後の Read と、消えた role の refresh のために両方の ARN を与える。
+    [for s in [{ Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = [local.guardduty_slr_arn, "${local.iam_arn_prefix}:role/AWSServiceRoleForAmazonGuardDuty"] }] : s if local.baseline_supported],
   ) : s if local.management]
   # 使うリージョンの外の拒否を policy の中にも置き、付けた時点から、inline policy と -governance-2 の Deny を待たずに効かせる。
   delegated_admin_read_3_statements = concat(
@@ -1290,19 +1292,13 @@ locals {
       Resource  = local.inspector_ami_slr_arn
       Condition = { StringEquals = { "iam:AWSServiceName" = "ami.inspector2.amazonaws.com" } }
     }] : s if local.baseline_supported],
-    # organization-baseline が持つ GuardDuty の SLR。Provider は作成の直後に名前で GetRole を呼び、NoSuchEntity だけを待つ。
-    # 作成の直後で見えない role への GetRole は path を持たない ARN で評価されるので、それも与える（作成を呼ばない plan の role には置かない）。
+    # organization-baseline が持つ GuardDuty の SLR の作成。読み取りは plan の role と共有する -governance-read-3 が持つ。
     [for s in [{
       Sid       = "CreateGuardDutyServiceLinkedRole"
       Effect    = "Allow"
       Action    = "iam:CreateServiceLinkedRole"
       Resource  = local.guardduty_slr_arn
       Condition = { StringEquals = { "iam:AWSServiceName" = "guardduty.amazonaws.com" } }
-      }, {
-      Sid      = "ReadAbsentGuardDutyServiceLinkedRole"
-      Effect   = "Allow"
-      Action   = "iam:GetRole"
-      Resource = "${local.iam_arn_prefix}:role/AWSServiceRoleForAmazonGuardDuty"
     }] : s if local.baseline_supported],
     [for a in local.delegated_admin_regional_manage_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ManageSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_manage_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
