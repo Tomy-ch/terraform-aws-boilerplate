@@ -1069,16 +1069,39 @@ audit_pages := {0: page_1, 1: page_2, 5: audit_page_3}
 
 test_violation_page_3_statement_missing if {
 	count(audit_page_3) == 3
-	every sid in [s.Sid | some s in audit_page_3] {
-		fixture.has(page_message("08", 5), messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, without(audit_page_3, sid))], attachments_ok))))
+	every s in audit_page_3 {
+		msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, without(audit_page_3, s.Sid))], attachments_ok)))
+		only_missing(msgs, 5, s)
 	}
 }
+
+# 頁 i の 08 がちょうど1件で、欠けた文 s の Action を名指す。残った文まで欠けと報告する退行を落とす。
+only_missing(msgs, i, s) if {
+	missing := [m | some m in msgs; startswith(m, page_message("08", i))]
+	count(missing) == 1
+	every a in action_list(s.Action) {
+		contains(missing[0], sprintf("%q", [lower(a)]))
+	}
+}
+
+action_list(a) := [a] if is_string(a)
+
+action_list(a) := a if is_array(a)
 
 test_violation_alarm_statement_moved_to_page_2 if {
 	create := [s | some s in audit_page_3; s.Sid == "CreateAuditReplicaAlarms"][0]
 	msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, array.concat(page_2, [create])), page(5, without(audit_page_3, create.Sid))], attachments_ok)))
 	fixture.has(page_message("07", 1), msgs)
-	fixture.has(page_message("08", 5), msgs)
+	only_missing(msgs, 5, create)
+}
+
+# 2枚目の文書の欠け・空・壊れた JSON も、09 で落ちる（文書の負例の本体は最後の頁を試す）。
+test_violation_audit_page_2_document_degenerate if {
+	missing := messages_for(fixture.plan(array.concat(base(valid), array.concat([d | some k, d in reference_pages; k != 1], all_attachments))))
+	fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [page_addresses[1]]), missing)
+	every x in [page(1, []), change(page_addresses[1], "aws_iam_policy", {"name": page_names[1], "arn": page_arns[1], "policy": "{"})] {
+		fixture.has(sprintf("[PLAN-INTEG-09] %s の文書が読めないか、文を持ちません", [page_addresses[1]]), messages_for(plan_with_page(1, x)))
+	}
 }
 
 test_violation_page_statement_differs if {
