@@ -174,13 +174,14 @@ hosts = [
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
-# job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の使うリージョンの各リージョンに置き、
+# job には持たせない。GuardDuty・Inspector・Security Hub・Macie は repository-wide/ADR-0209 の使うリージョンの各リージョンに置き、
 # CloudTrail と Identity Center は provider の region の endpoint を呼ぶ。
 [class.aws-governance]
 includes = ["aws"]
 hosts = [
   "guardduty.{used-regions}.amazonaws.com",
   "inspector2.{used-regions}.amazonaws.com",
+  "macie2.{used-regions}.amazonaws.com",
   "securityhub.{used-regions}.amazonaws.com",
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "sso.ap-northeast-1.amazonaws.com",

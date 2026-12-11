@@ -86,9 +86,12 @@
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
       "logs:PutResourcePolicy",
+      "macie2:DescribeOrganizationConfiguration",
       "macie2:DisableOrganizationAdminAccount",
       "macie2:EnableOrganizationAdminAccount",
+      "macie2:GetMacieSession",
       "macie2:ListOrganizationAdminAccounts",
+      "macie2:UpdateOrganizationConfiguration",
       "organizations:CreateAccount",
       "organizations:CreateOrganization",
       "organizations:DescribeCreateAccountStatus",
@@ -606,9 +609,16 @@
         ],
         "env_only_apply_denies": {
           "security": [
-            "DenyFindingExportOutsideUsedRegions"
+            "DenyFindingExportOutsideUsedRegions",
+            "DenyMacieOutsideUsedRegions"
           ]
         },
+        "regional_denies": [
+          "DenyBaselineOutsideRegions",
+          "DenyBaselineOutsideUsedRegions",
+          "DenyFindingExportOutsideUsedRegions",
+          "DenyMacieOutsideUsedRegions"
+        ],
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
         "image_registry_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]"

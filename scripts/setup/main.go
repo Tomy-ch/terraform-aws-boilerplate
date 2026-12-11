@@ -566,7 +566,7 @@ var entries = map[string]entry{
 	},
 	"staging-probe": {
 		writes: []string{
-			"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
+			"guardduty update-filter", "inspector2 update-filter", "macie2 update-findings-filter", "securityhub delete-finding-aggregator",
 			configCLI + " delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
 			"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
 			"iam delete-saml-provider",
