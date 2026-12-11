@@ -641,7 +641,7 @@ func TestKinds_places(t *testing.T) {
 			assert.Nil(t, k.IDPattern(), k.Name)
 		}
 
-		assert.Equal(t, []string{"sns-subscription"}, byParent)
+		assert.Equal(t, []string{"sns-subscription", "events-target"}, byParent)
 	})
 }
 
@@ -757,7 +757,7 @@ func TestKinds_nameGrammar(t *testing.T) {
 		"s3-bucket": true, "kms-alias": true, "iam-role": true, "log-group": true, "log-delivery-source": true, "log-delivery-destination": true,
 		"metric-alarm": true, "cloudtrail-trail": true,
 		"sns-topic": false, "iam-policy": false, "scheduler-schedule-group": false, "scheduler-schedule": false, "chatbot-slack-channel": false,
-		"ecr-repository": true, "config-recorder": false, "config-delivery-channel": false,
+		"ecr-repository": true, "config-recorder": false, "config-delivery-channel": false, "events-rule": false, "sqs-queue": false,
 	}
 	required := map[string]bool{"ecr-repository": true}
 
