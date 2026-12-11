@@ -930,6 +930,7 @@
         "aws_sns_topic",
         "aws_cloudtrail",
         "aws_config_configuration_aggregator",
+        "aws_macie2_account",
         "aws_cloudformation_stack_set",
         "aws_cloudformation_stack_instances",
         "aws_route53_zone",

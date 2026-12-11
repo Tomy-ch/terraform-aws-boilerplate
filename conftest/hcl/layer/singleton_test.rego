@@ -30,6 +30,50 @@ test_LY401_allow_owner_reference if {
 	count(ly401("LY401_allow_owner_reference")) == 0
 }
 
+# Macie の2つの型（conftest/hcl/layer/decl.json の singletons と not_attachments の項目を写したもの。layer-verify は decl.json を
+# 読まないので写す。写しと宣言の一致は conftest/plan/stateful_protection_test.rego が見る）。
+macie_types := ["aws_macie2_account", "aws_macie2_organization_configuration"]
+
+macie_decl := object.union(fixture_decl, {
+	"singletons": object.union(fixture_decl.singletons, {t: ["security-tooling"] | some t in macie_types}),
+	"not_attachments": object.union(fixture_decl.not_attachments, {t: "アカウントかリージョンの単位で設定する" | some t in macie_types}),
+})
+
+macie_schema := object.union(fixture_schema, {t: {"arguments": ["region", "auto_enable", "for_each"], "deprecated": [], "blocks": []} | some t in macie_types})
+
+macie_ly401(name) := with_id(msgs, "LY401") if {
+	doc := fx(name)
+	msgs := deny with input as doc
+		with data.layer_decl as macie_decl
+		with data.layer_files as listed_of(doc)
+		with data.hcl_parsed_files as parsed_of(doc)
+		with data.hcl_block_counts as counts_of(doc)
+		with data.layer_schema as macie_schema
+}
+
+test_LY401_allow_macie_owner if {
+	count(macie_ly401("LY401_allow_macie_owner")) == 0
+}
+
+test_LY401_deny_macie_env_root if {
+	msgs := macie_ly401("LY401_deny_macie_env_root")
+	count(msgs) == 2
+	every t in macie_types {
+		some m in msgs
+		contains(m, sprintf("env/security/main.tf の %s.this", [t]))
+		contains(m, "持ち主のユースケース（security-tooling）の外")
+	}
+}
+
+test_LY401_deny_macie_other_usecase if {
+	msgs := macie_ly401("LY401_deny_macie_other_usecase")
+	count(msgs) == 2
+	every t in macie_types {
+		some m in msgs
+		contains(m, sprintf("usecases/account-baseline/internal/x/main.tf の %s.this", [t]))
+	}
+}
+
 two_owners := object.union(fixture_decl, {"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "organization-baseline"]}})
 
 test_LY401_allow_second_owner if {

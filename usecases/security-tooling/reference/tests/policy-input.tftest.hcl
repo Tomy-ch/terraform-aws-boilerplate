@@ -62,6 +62,11 @@ override_resource {
   values          = { url = "https://sqs.ap-northeast-1.amazonaws.com/123456789012/tabp-security-sec-guardduty-dlq" }
 }
 
+# mock の provider からは import できないので、main.tf の Macie の session の取り込み先を override する。
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
+}
+
 run "policy_input" {
   command = plan
 }

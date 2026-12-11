@@ -1,0 +1,9 @@
+-- env/security/main.tf --
+resource "aws_macie2_organization_configuration" "this" {
+  region      = "us-east-1"
+  auto_enable = true
+}
+
+resource "aws_macie2_account" "this" {
+  region = "us-east-1"
+}
