@@ -1215,6 +1215,16 @@
         "parent_arguments": {},
         "whole_document": false
       },
+      "aws_macie2_organization_admin_account": {
+        "parents": {
+          "admin_account_id": [
+            "aws_organizations_account"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
       "aws_main_route_table_association": {
         "parents": {
           "vpc_id": [

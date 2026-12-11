@@ -10,7 +10,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy・有効化�
 
 - AWS の上で動く処理は無い。管理アカウントの CI の apply-identity の role が、Organizations・IAM・Systems Manager・AWS RAM・IAM Identity Center の API を呼ぶ。最初の作成だけは、bootstrap の段4 の一時 IAM user が呼ぶ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1・9）
 - Organizations の API は global の endpoint（`organizations.us-east-1.amazonaws.com`）を、IAM は `iam.amazonaws.com` を、Systems Manager と RAM は provider のリージョンの endpoint を呼ぶ
-- 委任管理者の指定は、GuardDuty・Inspector・Security Hub の API を [repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンの endpoint で、CloudTrail の API を provider のリージョンの endpoint で呼ぶ。IAM Identity Center の permission set と割当は、SSO Admin の API を provider のリージョンの endpoint で呼ぶ。宛先は `.github/egress.toml` の `aws-governance` が持つ
+- 委任管理者の指定は、GuardDuty・Inspector・Security Hub・Macie の API を [repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンの endpoint で、CloudTrail の API を provider のリージョンの endpoint で呼ぶ。IAM Identity Center の permission set と割当は、SSO Admin の API を provider のリージョンの endpoint で呼ぶ。宛先は `.github/egress.toml` の `aws-governance` が持つ
 - 外への egress は無い
 
 ## 公開契約
@@ -57,7 +57,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy・有効化�
 - メンバーアカウント security と log-archive（Security OU）、dev と stg（NonProd OU）、prd（Prod OU）、sandbox（Sandbox OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
 - 立ち上げを終えたメンバーアカウントに付ける `deny-bootstrap-role`（アカウントごと）
 - アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`、advanced tier の String。env から ID への JSON）と、それを組織へ読み取りだけで共有する AWS RAM の共有（`<project>-account-ids`、組織の外の principal を許さない）。RAM の組織との共有の有効化は持たず、人が行う（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.11、[ADR-0605](../../docs/adr/0605-cross-account-values-via-shared-parameter.md)）
-- セキュリティのサービス（GuardDuty・Inspector・Security Hub・CloudTrail・AWS Config・IAM Access Analyzer）の委任管理者を security のアカウントにする指定（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。GuardDuty・Inspector・Security Hub はリージョンごとで、[repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンに置く（同 決定1）。CloudTrail は CloudTrail の API で、Config と Access Analyzer は Organizations の API で登録する。委任管理者の側の設定（組織の trail、GuardDuty の組織の設定など）は `security-tooling`（#473）が持つ
+- セキュリティのサービス（GuardDuty・Inspector・Security Hub・Amazon Macie・CloudTrail・AWS Config・IAM Access Analyzer）の委任管理者を security のアカウントにする指定（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。GuardDuty・Inspector・Security Hub・Macie はリージョンごとで、[repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の使うリージョン（provider のリージョンと us-east-1）の各リージョンに置く（同 決定1）。CloudTrail は CloudTrail の API で、Config と Access Analyzer は Organizations の API で登録する。委任管理者の側の設定（組織の trail、GuardDuty の組織の設定など）は `security-tooling`（#473）が持つ
 - Inspector の有効化の policy（`inspector-scans`）。scan type の有効・無効を Organizations の policy で配る。型・文書の形・付け先はこのユースケースが持ち（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定13）、有効にする scan type とリージョンは [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) が決める。付け先は Security・Workloads・Sandbox で、最終の付け先に Sandbox を含むので PolicyStaging にも付く（同 決定4）。付けた後の状態は、読み取りで確かめる（手順は [`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.16）
 - GuardDuty の有効化の policy（`guardduty-enablement`）。GuardDuty と保護プランを Organizations の policy で有効にする。型・文書の形・付け先はこのユースケースが持ち（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定14）、有効にする保護プランとリージョンは [security-tooling/ADR-0402](../security-tooling/docs/adr/0402-guardduty-enablement-by-organization-policy.md) が決める。付け先は Sandbox で、最終の付け先に Sandbox を含むので PolicyStaging にも付く（同 決定4）。付けた後の状態は、読み取りで確かめる（手順は [`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.17）
 - メンバーアカウントの break-glass の role を配る CloudFormation の StackSet（service-managed、自動展開）と、組織の Root を対象にした stack instance（[organization-baseline/ADR-0202](docs/adr/0202-member-break-glass-via-stacksets.md)）
@@ -143,7 +143,7 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08、使うリージョンの外への要求の拒否の項は 2026-12-09）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08、使うリージョンの外への要求の拒否の項は 2026-12-09、Amazon Macie の委任管理者の項は 2026-12-11）
 
 - AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
 - account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
@@ -174,6 +174,7 @@ unsupported:
 - `deny-baseline-stop` が拒む `access-analyzer:DeleteAnalyzer`・`access-analyzer:CreateArchiveRule`・`access-analyzer:UpdateArchiveRule` は、IAM の Action として載っている（Service Authorization Reference「Actions, resources, and condition keys for AWS IAM Access Analyzer」の Actions の表。service prefix は `access-analyzer`、どれも Access level は Write）
 - 使うリージョンの外への要求を拒む SCP の形（`Effect: Deny`・`NotAction` で global のサービスを外す・`Resource: "*"`・`StringNotEquals aws:RequestedRegion`・`ArnNotLike aws:PrincipalARN` の例外）と `NotAction` の一覧（aws-samples/service-control-policy-examples の `Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json`、commit `d6e8a4312360`。42件を原文と照らして一致。AWS Organizations User Guide の SCP の例の頁は、この repository を案内する）。一覧は `config:*`・`kms:*`・`sts:*` を含む。それらを外す理由は原文に無い
 - AWS Control Tower の Region deny の control も、IAM・AWS Organizations などの global のサービスを外す（AWS Control Tower User Guide「Region deny」）
+- Amazon Macie の委任管理者を、管理アカウントからリージョンごとに、すべてのリージョンで同じアカウントへ指定する。指定が Organizations の信頼アクセスを有効にするので、人の手順を挟まない（Amazon Macie User Guide の、組織の委任管理者の指定の頁）。指定と解除は管理アカウントだけが行える（同）。AWS Provider v6.73.0 の `aws_macie2_organization_admin_account`（`admin_account_id`）で持つ
 
 採用しなかった知見と理由:
 

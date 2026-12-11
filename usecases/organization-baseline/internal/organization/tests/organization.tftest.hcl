@@ -1388,8 +1388,9 @@ run "delegated_admin" {
       [for k, a in aws_guardduty_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
       [for k, a in aws_inspector2_delegated_admin_account.this : a.region == k && a.account_id == aws_organizations_account.this["security"].id],
       [for k, a in aws_securityhub_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
-    )) && toset(keys(aws_guardduty_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_inspector2_delegated_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_securityhub_organization_admin_account.this)) == var.delegated_admin_regions
-    error_message = "GuardDuty・Inspector・Security Hub の委任管理者が、各リージョンで security のアカウントに指定されていません。"
+      [for k, a in aws_macie2_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
+    )) && toset(keys(aws_guardduty_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_inspector2_delegated_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_securityhub_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_macie2_organization_admin_account.this)) == var.delegated_admin_regions
+    error_message = "GuardDuty・Inspector・Security Hub・Macie の委任管理者が、各リージョンで security のアカウントに指定されていません。"
   }
 
   assert {
@@ -1403,8 +1404,8 @@ run "delegated_admin" {
   }
 
   assert {
-    condition     = jsonencode(output.delegated_admin.service_principals) == jsonencode(["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"])
-    error_message = "委任管理者を指定したサービスが、6つのサービスになっていません。"
+    condition     = jsonencode(output.delegated_admin.service_principals) == jsonencode(["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "macie.amazonaws.com", "securityhub.amazonaws.com"])
+    error_message = "委任管理者を指定したサービスが、7つのサービスになっていません。"
   }
 }
 
