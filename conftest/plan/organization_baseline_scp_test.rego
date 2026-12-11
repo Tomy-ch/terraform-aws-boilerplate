@@ -2755,3 +2755,12 @@ test_violation_management_id_is_member if {
 	]
 	fixture.has("[PLAN-ORG-00] 組織の管理アカウントの ID が、宣言のメンバーアカウントの ID と同じです", inspector_msgs(fixture.plan(rcs), decl))
 }
+
+# plan の付け先の ID が宣言の名前と同じ文字列でも、管理アカウントへの付けとは読まない。
+test_violation_management_name_as_target_id if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], array.concat([a | some a in valid_attachments; not dropped_attachment(a, "Management")], [attachment("guardduty-enablement", "Management")])),
+	))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+}

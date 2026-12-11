@@ -263,7 +263,7 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		assert.Empty(t, f.writes())
 	})
 
-	t.Run("管理アカウントの env では、使うリージョンの外を拒むものを permission set の Deny と書く", func(t *testing.T) {
+	t.Run("管理アカウントの env では、宣言したリージョンだけを読むと書き、SCP を名指さない", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdmWorld(t)
@@ -280,7 +280,8 @@ func Test_checkGuardDutyMember(t *testing.T) {
 
 		require.NoError(t, checkGuardDutyMember(o, testClient(f), &out, org))
 		assert.Contains(t, out.String(), "# tabp-admin の GuardDuty のメンバーの側の確認")
-		assert.Contains(t, out.String(), "ほかのリージョンは読まない（使うリージョンの外では permission set の Deny が人の要求を拒む）")
+		assert.Contains(t, out.String(), "ほかのリージョンは読まない（宣言したリージョンだけを読む）")
+		assert.NotContains(t, out.String(), "SCP")
 		assert.Contains(t, out.String(), "✅ AWSServiceRoleForAmazonGuardDuty が在る")
 	})
 
@@ -553,15 +554,35 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		return f
 	}
 
-	t.Run("管理アカウントの env は、資格情報が組織の管理アカウントで ACTIVE なら partition を返し、メンバーの対応表を読まない", func(t *testing.T) {
+	t.Run("管理アカウントの env は、資格情報が組織の管理アカウントで、この project の対応表を読めて ACTIVE なら partition を返す", func(t *testing.T) {
 		t.Parallel()
 
 		f := adminWorld(t)
 		got, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
 		require.NoError(t, err)
 		assert.Equal(t, "aws", got)
+		assert.Contains(t, f.ops(), "ssm get-parameter")
 		assert.Contains(t, f.ops(), imsAccountInfo)
-		assert.NotContains(t, f.ops(), "ssm get-parameter")
+	})
+
+	t.Run("管理アカウントの env で、この project の対応表を読めなければ、その失敗で止まり、アカウントの情報を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := adminWorld(t)
+		f.responses[gdAccountIDs] = fail(t, "An error occurred (ParameterNotFound) when calling the GetParameter operation: not found")
+		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.ops(), imsAccountInfo)
+	})
+
+	t.Run("管理アカウントの env で、対応表のメンバーの env が管理アカウントに解ければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := adminWorld(t)
+		f.responses[gdAccountIDs] = gdIDs(`{"dev":"` + gdMgmt + `"}`)
+		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.NotContains(t, f.ops(), imsAccountInfo)
 	})
 
 	t.Run("管理アカウントの env で資格情報が組織の管理アカウントでなければ errPrecondition で、アカウントの情報を読まず、文に ID を出さない", func(t *testing.T) {
