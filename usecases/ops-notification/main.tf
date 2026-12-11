@@ -17,7 +17,9 @@ locals {
   # Topic の ARN は鍵の Key Policy の後に決まり、心拍の role の名前は Key Policy の前に要るので、別の local に分ける。
   topic_arn           = module.sns.topic_arn
   us_east_1_topic_arn = module.us_east_1_topic.topic_arn
-  sns_args            = { name = local.topic_name, kms_key_arn = module.kms.key_arn, publishers = local.publishers }
+  # 通知の Topic は、名前が project の接頭辞で始まる alarm からの publish だけを受ける（modules/sns の Deny）。
+  alarm_name_prefix = "${var.project}-"
+  sns_args          = { name = local.topic_name, kms_key_arn = module.kms.key_arn, publishers = local.publishers, alarm_name_prefix = local.alarm_name_prefix }
   heartbeat_args = {
     name = "${local.name_prefix}-ops-heartbeat"
     # schedule group と schedule の名前の上限（64文字）に、最も長い env の log-archive でも収める。
@@ -45,6 +47,8 @@ module "sns" {
   name        = local.sns_args.name
   kms_key_arn = local.sns_args.kms_key_arn
   publishers  = local.sns_args.publishers
+
+  alarm_name_prefix = local.sns_args.alarm_name_prefix
 }
 
 module "us_east_1_topic" {
@@ -52,6 +56,7 @@ module "us_east_1_topic" {
 
   name               = local.us_east_1_topic_name
   heartbeat_role_arn = module.heartbeat.role_arn
+  alarm_name_prefix  = local.alarm_name_prefix
 }
 
 module "heartbeat" {
