@@ -862,7 +862,8 @@ type usageAlarmState struct {
 	AlarmActions            []string        `json:"AlarmActions"`
 	OKActions               []string        `json:"OKActions"`
 	InsufficientDataActions []string        `json:"InsufficientDataActions"`
-	// updated は、StateUpdatedTimestamp を時刻に読んだ値。
+	// updated は、StateUpdatedTimestamp を時刻に読み、ミリ秒に丸めた値。CloudWatch の状態の時刻はミリ秒までで、秒の数の表記は
+	// 浮動小数点を経るので、丸めないと同じ時刻が ISO 8601 の表記より数十ナノ秒ずれて新しく読める。
 	updated time.Time
 }
 
@@ -893,7 +894,7 @@ func describeUsageAlarm(c *client, name string) (usageAlarmState, bool, error) {
 		return usageAlarmState{}, false, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: alarm "+name+" の状態か、その時刻が読めません")
 	}
 
-	st.updated = updated
+	st.updated = updated.Round(time.Millisecond)
 
 	return st, true, nil
 }

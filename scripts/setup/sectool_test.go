@@ -1832,6 +1832,20 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		require.ErrorIs(t, err, errNG)
 	})
 
+	t.Run("書く直前と同じ時刻を秒の数で書いた OK は戻ったと数えない", func(t *testing.T) {
+		t.Parallel()
+
+		before := usageState("OK", "2026-12-11T00:00:00.002Z")
+		same := ok(strings.Replace(string(usageState("OK", usageBefore).stdout), `"StateUpdatedTimestamp":"`+usageBefore+`"`, `"StateUpdatedTimestamp":1796947200.002`, 1))
+		f := world(t, before, before)
+		for range 40 {
+			f.seq[describeUsage] = append(f.seq[describeUsage], same)
+		}
+
+		_, err := run(t, usageOptions(usageAlarmTF), f)
+		require.ErrorIs(t, err, errNG)
+	})
+
 	t.Run("書く直前より古い時刻の OK は戻ったと数えない", func(t *testing.T) {
 		t.Parallel()
 
