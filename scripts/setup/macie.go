@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -179,23 +180,41 @@ type automatedDiscovery struct {
 	autoEnable string
 }
 
-// readAutomatedDiscovery は、region の自動の機微データ検出の設定。応答に status が無ければ errAWSResponse。
+// readAutomatedDiscovery は、region の自動の機微データ検出の設定。欄は大文字小文字まで一致する名前だけを読む
+// （encoding/json の構造体への照合は大文字小文字を区別しない）。status が無いか空か、欄が文字列でなければ errAWSResponse。
 // autoEnableOrganizationMembers は、無ければ空で返す（ALL でないので、判定は通さない）。
 func readAutomatedDiscovery(c *client, region string) (automatedDiscovery, error) {
-	var res struct {
-		Status                        *string `json:"status"`
-		AutoEnableOrganizationMembers string  `json:"autoEnableOrganizationMembers"`
-	}
+	var res map[string]json.RawMessage
 
 	if err := c.readIn(region, &res, "macie2", "get-automated-discovery-configuration"); err != nil {
 		return automatedDiscovery{}, err
 	}
 
-	if res.Status == nil || *res.Status == "" {
-		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, "macie2 get-automated-discovery-configuration（"+region+"）: status がありません")
+	where := "macie2 get-automated-discovery-configuration（" + region + "）"
+
+	var status, autoEnable *string
+
+	for key, v := range map[string]**string{"status": &status, "autoEnableOrganizationMembers": &autoEnable} {
+		raw, ok := res[key]
+		if !ok {
+			continue
+		}
+
+		if err := json.Unmarshal(raw, v); err != nil {
+			return automatedDiscovery{}, xerrors.Join(errAWSResponse, xerrors.Wrap(err, where+": "+key+" が文字列ではありません"))
+		}
 	}
 
-	return automatedDiscovery{status: *res.Status, autoEnable: res.AutoEnableOrganizationMembers}, nil
+	if status == nil || *status == "" {
+		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, where+": status がありません")
+	}
+
+	d := automatedDiscovery{status: *status}
+	if autoEnable != nil {
+		d.autoEnable = *autoEnable
+	}
+
+	return d, nil
 }
 
 // judgeAutomatedDiscovery は、自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL であるかと、その行。
