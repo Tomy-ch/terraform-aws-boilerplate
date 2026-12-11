@@ -160,8 +160,8 @@ hosts = [
   "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
-# security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue
-# （security-tooling）の型の宛先。identity root の job には持たせない。
+# security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue と、
+# 使うリージョンの Macie の組織の設定と session（security-tooling）の型の宛先。identity root の job には持たせない。
 [class.aws-trail]
 includes = ["aws"]
 hosts = [
@@ -170,6 +170,7 @@ hosts = [
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "events.ap-northeast-1.amazonaws.com",
   "sqs.ap-northeast-1.amazonaws.com",
+  "macie2.{used-regions}.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
@@ -325,6 +326,9 @@ hosts = ["inspector2.{used-regions}.amazonaws.com"]
 
 [type.aws_kms_]
 hosts = ["kms.ap-northeast-1.amazonaws.com", "kms.us-east-1.amazonaws.com"]
+
+[type.aws_macie2_]
+hosts = ["macie2.{used-regions}.amazonaws.com"]
 
 # Organizations は global の endpoint だけを持ち、商用の partition では us-east-1 に在る。
 [type.aws_organizations_]
