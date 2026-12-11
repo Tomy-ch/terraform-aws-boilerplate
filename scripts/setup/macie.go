@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -25,8 +26,11 @@ const macieMembersHint = "。メンバーでなければ make setup-security-too
 
 // Macie の状態の値（Amazon Macie API Reference の GetMacieSession・GetMember・GetAutomatedDiscoveryConfiguration）。
 const (
-	macieSessionEnabled = "ENABLED"
-	macieMemberEnabled  = "Enabled"
+	macieSessionEnabled   = "ENABLED"
+	macieMemberEnabled    = "Enabled"
+	macieDiscoveryEnabled = "ENABLED"
+	// macieDiscoveryAll は、既に在るメンバーと新しいメンバーのすべてで自動の機微データ検出を有効にする値。
+	macieDiscoveryAll = "ALL"
 )
 
 // readMacieRegions は、-usecase の Terraform から、Macie の組織の設定を置くリージョンの集合（aws の partition）を、整列して
@@ -176,35 +180,55 @@ type automatedDiscovery struct {
 	autoEnable string
 }
 
-// readAutomatedDiscovery は、region の自動の機微データ検出の設定。応答に status が無ければ errAWSResponse。
-// autoEnableOrganizationMembers は、無ければ空で返す（判定に使わない）。
+// readAutomatedDiscovery は、region の自動の機微データ検出の設定。欄は大文字小文字まで一致する名前だけを読む
+// （encoding/json の構造体への照合は大文字小文字を区別しない）。status が無いか空か、欄が文字列でなければ errAWSResponse。
+// autoEnableOrganizationMembers は、無ければ空で返す（ALL でないので、判定は通さない）。
 func readAutomatedDiscovery(c *client, region string) (automatedDiscovery, error) {
-	var res struct {
-		Status                        *string `json:"status"`
-		AutoEnableOrganizationMembers string  `json:"autoEnableOrganizationMembers"`
-	}
+	var res map[string]json.RawMessage
 
 	if err := c.readIn(region, &res, "macie2", "get-automated-discovery-configuration"); err != nil {
 		return automatedDiscovery{}, err
 	}
 
-	if res.Status == nil || *res.Status == "" {
-		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, "macie2 get-automated-discovery-configuration（"+region+"）: status がありません")
+	where := "macie2 get-automated-discovery-configuration（" + region + "）"
+
+	var status, autoEnable *string
+
+	for key, v := range map[string]**string{"status": &status, "autoEnableOrganizationMembers": &autoEnable} {
+		raw, ok := res[key]
+		if !ok {
+			continue
+		}
+
+		if err := json.Unmarshal(raw, v); err != nil {
+			return automatedDiscovery{}, xerrors.Join(errAWSResponse, xerrors.Wrap(err, where+": "+key+" が文字列ではありません"))
+		}
 	}
 
-	return automatedDiscovery{status: *res.Status, autoEnable: res.AutoEnableOrganizationMembers}, nil
+	if status == nil || *status == "" {
+		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, where+": status がありません")
+	}
+
+	d := automatedDiscovery{status: *status}
+	if autoEnable != nil {
+		d.autoEnable = *autoEnable
+	}
+
+	return d, nil
 }
 
-// describeAutomatedDiscovery は、自動の機微データ検出の判定しない行。
-func describeAutomatedDiscovery(region string, d automatedDiscovery) string {
-	return fmt.Sprintf("  判定しない: %s: 自動の機微データ検出は %s（新しいメンバーへの自動の有効化は %s。security-tooling/ADR-0403 の公式推奨からの逸脱）",
-		region, shown(statusWord, d.status), shown(statusWord, d.autoEnable))
+// judgeAutomatedDiscovery は、自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL であるかと、その行。
+// ALL の間はメンバーごとの状態を変えられないので、ALL であることがメンバーまで有効であることを表す（security-tooling/ADR-0403 決定8）。
+func judgeAutomatedDiscovery(region string, d automatedDiscovery) (bool, string) {
+	ok := d.status == macieDiscoveryEnabled && d.autoEnable == macieDiscoveryAll
+
+	return ok, fmt.Sprintf("%s: 自動の機微データ検出が %s で、メンバーへの自動の有効化が %s", region, shown(statusWord, d.status), shown(statusWord, d.autoEnable))
 }
 
 // checkMacie は、使うリージョンの各リージョンで、security の Macie の session が ENABLED で、委任管理者の組織の設定の
 // autoEnable が true で、共有のアカウントの ID の一覧の security のほかのアカウントのそれぞれが Macie のメンバーとして
-// Enabled であることを、読み取りだけで確かめる（security-tooling/ADR-0403）。自動の機微データ検出の状態は、公式推奨からの
-// 逸脱として記録した状態なので、判定せずに出す。読めなければ ❌ にする。
+// Enabled で、自動の機微データ検出が ENABLED かつメンバーへの自動の有効化が ALL であることを、読み取りだけで確かめる
+// （security-tooling/ADR-0403）。読めなければ ❌ にする。
 func checkMacie(o options, c *client, w io.Writer) error {
 	caller, err := readCaller(c)
 	if err != nil {
@@ -284,7 +308,7 @@ func checkMacie(o options, c *client, w io.Writer) error {
 			continue
 		}
 
-		fmt.Fprintln(w, describeAutomatedDiscovery(region, d))
+		r.check(judgeAutomatedDiscovery(region, d))
 	}
 
 	return r.result()

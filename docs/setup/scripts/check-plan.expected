@@ -185,6 +185,10 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/workloads"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["guardduty-enablement/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["guardduty-enablement/sandbox"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["guardduty-enablement/security"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["guardduty-enablement/workloads"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.management
+add module.organization_baseline.module.organization.aws_iam_service_linked_role.guardduty
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["inspector-scans/security"]
