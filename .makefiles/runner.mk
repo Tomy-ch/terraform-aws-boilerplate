@@ -15,6 +15,7 @@ NODE_INSTALL_LOCK := tmp/node-tools-install.lock
 
 ifeq ($(RUNNER_MODE),host)
 GO_TOOL :=
+GO_MOD_VERIFY :=
 NODE_TOOL = $(call RUN_SCRIPT_HOST_ARGS,node-tools) exec -dir "$(CURDIR)/$(NODE_TOOLS_DIR)" -lock "$(CURDIR)/$(NODE_INSTALL_LOCK)"
 else
 # ホストの gh からトークンを借りる。未認証の GitHub API は 60 req/hour・IP 単位で、
@@ -26,11 +27,14 @@ COMPOSE_RUN = RUNNER_UID=$$(id -u) RUNNER_GID=$$(id -g) \
 	docker compose run --rm -T
 GO_TOOL := $(COMPOSE_RUN) go_tool_runner
 NODE_TOOL := $(COMPOSE_RUN) node_tool_runner
+# コンテナは Go の module の cache を volume で持ち越す（docker-compose.yaml）。展開済みの module が取得の後に
+# 書き換わっていないことを、ビルドの前に go.sum と照らす。
+GO_MOD_VERIFY := go -C scripts mod verify >/dev/null;
 endif
 
 ## 運用機構（scripts/）の起動。`go run` にせず、ビルドしてからリポジトリ直下で実行する（理由は .makefiles/README.md）。
 SCRIPT_BIN := tmp/bin
-RUN_SCRIPT = $(GO_TOOL) sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); \
+RUN_SCRIPT = $(GO_TOOL) sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); $(GO_MOD_VERIFY) \
 	go -C scripts build -o "$$PWD/$(SCRIPT_BIN)/$(1)" ./$(1); \
 	exec "./$(SCRIPT_BIN)/$(1)" $(2)'
 

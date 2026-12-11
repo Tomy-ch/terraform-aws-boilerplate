@@ -83,6 +83,8 @@ lockfile の推移的な依存の脆弱性のうち、修正版が無く許容�
 | `go_tool_runner` | `go_tools` | `$(GO_TOOL)` が前置きとして呼ぶ |
 | `node_tool_runner` | `node_tools` | `$(NODE_TOOL)` が前置きとして呼ぶ |
 
+`go_tool_runner` は、Go の module の cache（`/tmp/go-mod`）と build の cache（`/tmp/go-build`）を、名前付きの volume で `docker compose run --rm` の間に持ち越す。volume は compose の project（既定は checkout のディレクトリ名）ごとに分かれる。運用機構を起動する前に `go mod verify` で展開済みの module を `go.sum` と照らし、テストの成功は `GOFLAGS=-count=1` で再利用させない。volume を作り直すときは `docker compose down -v` で消す。置き場の権限はイメージが持つので、この設定を取り込んだ後はイメージを作り直す（`docker compose build go_tool_runner`）。
+
 ## 実行方法
 
 **直接は叩かない。** `make` のターゲットが `RUNNER_MODE` に応じて前置きを切り替える
