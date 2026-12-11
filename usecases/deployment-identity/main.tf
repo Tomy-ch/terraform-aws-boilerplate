@@ -7,6 +7,7 @@ locals {
     private-aws-access = "itpa"
     image-registry     = "itir"
     ops-notification   = "iton"
+    security-tooling   = "itst"
   }
 }
 

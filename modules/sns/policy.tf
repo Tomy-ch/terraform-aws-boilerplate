@@ -5,17 +5,21 @@ locals {
   account   = data.aws_caller_identity.current.account_id
   topic_arn = "arn:${data.aws_partition.current.partition}:sns:${data.aws_region.current.region}:${local.account}:${var.name}"
 
-  # CloudWatch の送り手は、名前が alarm_name_prefix で始まる alarm に限る。Allow は固定値のままにし、外れる alarm を Deny で拒む
-  # （README「公式推奨からの逸脱」）。aws:SourceArn が無い要求も、否定の演算子で拒まれる側に倒れる。
-  # 接頭辞の無い cloudwatch は aws_sns_topic_policy の precondition が拒むので、ここで Deny が消えた形は plan を通らない。
-  cloudwatch_deny = contains(var.publishers, "cloudwatch") && var.alarm_name_prefix != null ? [{
-    Sid       = "DenyCloudWatchPublishFromOtherAlarms"
+  # ArnNotLike は aws:SourceArn が無い要求にも当たる（README「保証しないもの」）。接頭辞の無い形は precondition が拒むので、
+  # ここで Deny が消えた形は plan を通らない。
+  named_publishers = {
+    budgets    = { sid = "DenyBudgetsPublishFromOtherBudgets", source_arn_head = "arn:${data.aws_partition.current.partition}:budgets::${local.account}:budget/" }
+    cloudwatch = { sid = "DenyCloudWatchPublishFromOtherAlarms", source_arn_head = "arn:${data.aws_partition.current.partition}:cloudwatch:${data.aws_region.current.region}:${local.account}:alarm:" }
+    events     = { sid = "DenyEventsPublishFromOtherRules", source_arn_head = "arn:${data.aws_partition.current.partition}:events:${data.aws_region.current.region}:${local.account}:rule/" }
+  }
+  name_denies = var.publisher_name_prefix == null ? [] : [for p in sort(tolist(setintersection(var.publishers, keys(local.named_publishers)))) : {
+    Sid       = local.named_publishers[p].sid
     Effect    = "Deny"
-    Principal = { Service = "cloudwatch.amazonaws.com" }
+    Principal = { Service = "${p}.amazonaws.com" }
     Action    = "sns:Publish"
     Resource  = local.topic_arn
-    Condition = { ArnNotLike = { "aws:SourceArn" = "arn:${data.aws_partition.current.partition}:cloudwatch:${data.aws_region.current.region}:${local.account}:alarm:${var.alarm_name_prefix}*" } }
-  }] : []
+    Condition = { ArnNotLike = { "aws:SourceArn" = "${local.named_publishers[p].source_arn_head}${var.publisher_name_prefix}*" } }
+  }]
 
   # Allow は、公式の例の aws:SourceArn のワイルドカードを置かず、アカウントの固定値だけで限る（README「公式推奨からの逸脱」）。
   publish_statements = [for p in sort(tolist(var.publishers)) : {
@@ -36,7 +40,7 @@ locals {
       Action    = "sns:Publish"
       Resource  = local.topic_arn
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
-    }], local.cloudwatch_deny, local.publish_statements)
+    }], local.name_denies, local.publish_statements)
   })
 }
 
@@ -47,8 +51,8 @@ resource "aws_sns_topic_policy" "this" {
   lifecycle {
     # validation が他の変数を参照できるのは Terraform 1.9 からで、下限の 1.7 では precondition に置く。
     precondition {
-      condition     = contains(var.publishers, "cloudwatch") == (var.alarm_name_prefix != null)
-      error_message = "alarm_name_prefix は、publishers に cloudwatch を含むときだけ渡してください（含むなら必須）。"
+      condition     = (length(setintersection(var.publishers, keys(local.named_publishers))) > 0) == (var.publisher_name_prefix != null)
+      error_message = "publisher_name_prefix は、publishers に budgets・cloudwatch・events のどれかを含むときだけ渡してください（含むなら必須）。"
     }
   }
 }
