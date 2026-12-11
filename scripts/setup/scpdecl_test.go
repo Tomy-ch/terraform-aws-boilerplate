@@ -52,14 +52,16 @@ func Test_valueUnit_exception(t *testing.T) {
 		u    valueUnit
 		want bool
 	}{
-		"主体の ARN の ArnNotLike は例外":      {valueUnit{element: elemCondition, operator: "ArnNotLike", key: principalArnKey}, true},
-		"主体の ARN の StringNotEquals は例外": {valueUnit{element: elemCondition, operator: "StringNotEquals", key: principalArnKey}, true},
-		"主体の ARN の ArnLike は例外でない":      {valueUnit{element: elemCondition, operator: "ArnLike", key: principalArnKey}, false},
-		"ほかの key の ArnNotLike は例外でない":   {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "aws:SourceArn"}, false},
-		"Resource は例外でない":               {valueUnit{element: elemResource, operator: "ArnNotLike", key: principalArnKey}, false},
-		"key の大文字と小文字を区別せず例外":           {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "AWS:principalArn"}, true},
-		"IfExists の後置きを持っても例外":          {valueUnit{element: elemCondition, operator: "ArnNotLikeIfExists", key: principalArnKey}, true},
-		"集合の前置きを持っても例外":                 {valueUnit{element: elemCondition, operator: "ForAllValues:StringNotLike", key: principalArnKey}, true},
+		"主体の ARN の ArnNotLike は例外":       {valueUnit{element: elemCondition, operator: "ArnNotLike", key: principalArnKey}, true},
+		"主体の ARN の StringNotEquals は例外":  {valueUnit{element: elemCondition, operator: "StringNotEquals", key: principalArnKey}, true},
+		"主体の ARN の ArnLike は例外でない":       {valueUnit{element: elemCondition, operator: "ArnLike", key: principalArnKey}, false},
+		"ほかの key の ArnNotLike は例外でない":    {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "aws:SourceArn"}, false},
+		"Resource は例外でない":                {valueUnit{element: elemResource, operator: "ArnNotLike", key: principalArnKey}, false},
+		"key の大文字と小文字を区別せず例外":            {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "AWS:principalArn"}, true},
+		"IfExists の後置きを持っても例外":           {valueUnit{element: elemCondition, operator: "ArnNotLikeIfExists", key: principalArnKey}, true},
+		"集合の前置きを持っても例外":                  {valueUnit{element: elemCondition, operator: "ForAllValues:StringNotLike", key: principalArnKey}, true},
+		"集合の前置きと IfExists の後置きを両方持っても例外": {valueUnit{element: elemCondition, operator: "ForAnyValue:ArnNotLikeIfExists", key: principalArnKey}, true},
+		"集合の前置きを2つ重ねた演算子は例外でない":          {valueUnit{element: elemCondition, operator: "ForAnyValue:ForAllValues:ArnNotLike", key: principalArnKey}, false},
 	}
 
 	for name, c := range cases {
@@ -94,31 +96,43 @@ func Test_newSCPContext(t *testing.T) {
 		assert.Equal(t, []string{"${account:sandbox}", "${ou:Prod}", "${org}", "${root}", "${root}"}, got)
 	})
 
-	t.Run("policies.tf が root_id を持てば、記号でなくその値を使う", func(t *testing.T) {
+	noRoot := strings.Replace(stagingOUMainTF, stagingRootID, "", 1)
+
+	t.Run("OU の main.tf に無く policies.tf が root_id を持てば、その値を使う", func(t *testing.T) {
 		t.Parallel()
 
-		c := testSCPContext(t, "locals {\n\troot_id = \"r-own\"\n}\n")
+		require.NotEqual(t, stagingOUMainTF, noRoot)
+
+		c, err := newSCPContext(parse(t, "locals {\n\troot_id = \"r-own\"\n}\n"), parse(t, noRoot), parse(t, stagingAccountsTF), nil)
+		require.NoError(t, err)
+
 		v, err := c.value(parseExpr(t, `local.root_id`))
 		require.NoError(t, err)
 		assert.Equal(t, "r-own", v.AsString())
 	})
 
-	t.Run("policies.tf にも OU の main.tf にも root_id が無ければ errDeclShape", func(t *testing.T) {
+	t.Run("OU の main.tf の root_id は、式を評価した値を使う", func(t *testing.T) {
 		t.Parallel()
 
-		ou := strings.Replace(stagingOUMainTF, "locals {\n\troot_id = \"r\"\n}\n", "", 1)
-		require.NotEqual(t, stagingOUMainTF, ou)
-
-		_, err := newSCPContext(parse(t, "locals {}\n"), parse(t, ou), parse(t, stagingAccountsTF), nil)
-		require.ErrorIs(t, err, errDeclShape)
+		c, err := newSCPContext(parse(t, "locals {}\n"), parse(t, noRoot+"locals {\n\troot_id = \"r-literal\"\n}\n"), parse(t, stagingAccountsTF), nil)
+		require.NoError(t, err)
+		assert.Equal(t, cty.StringVal("r-literal"), c.locals["root_id"])
 	})
 
-	t.Run("policies.tf に root_id が2つ在れば、記号に置き換えず errDeclShape", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string][2]string{
+		"policies.tf と OU の main.tf の両方に在る": {"locals {\n\troot_id = \"a\"\n}\n", stagingOUMainTF},
+		"policies.tf に2つ在る":                 {"locals {\n\troot_id = \"a\"\n}\nlocals {\n\troot_id = \"b\"\n}\n", noRoot},
+		"OU の main.tf に2つ在る":                {"locals {}\n", stagingOUMainTF + stagingRootID},
+		"OU の main.tf の式が評価できない":            {"locals {}\n", noRoot + "locals {\n\troot_id = aws_organizations_organization.other.id\n}\n"},
+		"どちらにも無い":                           {"locals {}\n", noRoot},
+	} {
+		t.Run("root_id が"+name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
 
-		_, err := testSCPContext(t, "locals {\n\troot_id = \"a\"\n}\nlocals {\n\troot_id = \"b\"\n}\n").value(parseExpr(t, `local.root_id`))
-		require.ErrorIs(t, err, errDeclShape)
-	})
+			_, err := newSCPContext(parse(t, c[0]), parse(t, c[1]), parse(t, stagingAccountsTF), nil)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
 
 	t.Run("OU の階層を読めなければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
@@ -313,6 +327,7 @@ func Test_probeContext_judge(t *testing.T) {
 		"key の大文字と小文字は区別しない":                  {valueUnit{element: elemCondition, operator: "ArnNotLike", key: "aws:principalarn", value: "arn:aws:iam::*:role/break-glass/*"}, false, true},
 		"IfExists の後置きを持つ演算子は評価しない":           {cond("ArnNotLikeIfExists", "arn:aws:iam::*:role/break-glass/*"), false, false},
 		"集合の前置きを持つ演算子は評価しない":                  {cond("ForAnyValue:ArnNotLike", "arn:aws:iam::*:role/break-glass/*"), false, false},
+		"集合の前置きと IfExists の後置きを持つ演算子は評価しない":   {cond("ForAnyValue:ArnNotLikeIfExists", "arn:aws:iam::*:role/break-glass/*"), false, false},
 		"主体と完全一致する StringNotEquals は文を外す":     {cond("StringNotEquals", p.principal), false, true},
 		"試しの文脈で評価しない Condition は確かめず、外しもしない":  {valueUnit{element: elemCondition, operator: "Null", key: "aws:AssumedRoot", value: "true"}, false, false},
 		"主体の ARN の肯定の演算子は評価しないので、確かめず、外しもしない": {cond("ArnLike", "arn:aws:iam::*:role/break-glass/*"), false, false},

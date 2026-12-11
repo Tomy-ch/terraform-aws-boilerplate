@@ -1546,6 +1546,19 @@ func Test_overlapProblems(t *testing.T) {
 		assert.Equal(t, []string{"deny-enable-region の文 DenyUnusedRegions も ssm:UpdateServiceSetting に当たり、拒否の出どころを見分けられない"}, got)
 	})
 
+	// 重なりの照合も、judge と同じく sandbox の記号を ID に置き換えて照らす。置き換えないと、この文を飛ばす。
+	t.Run("sandbox の ID を記号で名指す文も、要求の名前に当たれば重なりとして名指す", func(t *testing.T) {
+		t.Parallel()
+
+		d := denyDeclOf(t, replaceOnce(t, denyPoliciesTF(t), `{ Sid = "DenyGuardDutyStop", Action = ["guardduty:DeleteDetector"], Resource = "*" }`,
+			`{ Sid = "DenyGuardDutyStop", Action = ["ssm:UpdateServiceSetting"], Resource = "arn:aws:ssm:*:${aws_organizations_account.this["sandbox"].id}:servicesetting/*" }`))
+		m := n
+		m.decl = d
+
+		got := overlapProblems(d, baselineDenyPlan, probe(t, "ssm:UpdateServiceSetting"), m)
+		assert.Equal(t, []string{"deny-guardduty-stop の文 DenyGuardDutyStop も ssm:UpdateServiceSetting に当たり、拒否の出どころを見分けられない"}, got)
+	})
+
 	t.Run("Resource が要求の名前に当たらない文は数えない", func(t *testing.T) {
 		t.Parallel()
 

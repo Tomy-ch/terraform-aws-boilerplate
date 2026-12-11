@@ -260,13 +260,19 @@ var (
 	nothingStagedPlan = stagingPlan{untestedPolicies: fixturePlan.untestedPolicies}
 )
 
+// stagingRootID は、実物の OU の main.tf と同じ形の root_id の宣言。
+const stagingRootID = "locals {\n\troot_id = aws_organizations_organization.this.roots[0].id\n}\n"
+
 var stagingOUMainTF = func() string {
 	const two = `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]`
-	if strings.Count(ouMainTF, two) != 1 {
-		panic("stagingOUMainTF: ouMainTF に enabled_policy_types の2つの型がちょうど1つ在りません")
+	const root = "locals {\n\troot_id = \"r\"\n}\n"
+	if strings.Count(ouMainTF, two) != 1 || strings.Count(ouMainTF, root) != 1 {
+		panic("stagingOUMainTF: ouMainTF に enabled_policy_types の2つの型か root_id がちょうど1つ在りません")
 	}
 
-	return strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
+	s := strings.Replace(ouMainTF, two, `["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"]`, 1)
+
+	return strings.Replace(s, root, stagingRootID, 1)
 }()
 
 const stagingAccountsTF = `locals {
@@ -2270,9 +2276,10 @@ func Test_checkStagingCoverage(t *testing.T) {
 				{ Sid = "DenyGuardDutyNotificationQueueChange",`,
 			[]string{"文 DenyNew が、試す要求と試さない理由のちょうど一方を持たない"}, []string{"例外"},
 		},
+		// 食い違いは「、」で区切って並ぶので、「、」を含まないことが、食い違いがこの1件だけであることを示す。
 		"試す文の Action だけが要求に当たらなくなる": {
 			`{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"],`, `{ Sid = "DenyGuardDutyChange", Action = ["guardduty:CreateFilter"],`,
-			[]string{"試す文 DenyGuardDutyChange の Action に guardduty:UpdateFilter が当たらない"}, []string{"値 ", "例外"},
+			[]string{"試す文 DenyGuardDutyChange の Action に guardduty:UpdateFilter が当たらない"}, []string{"値 ", "例外", "、"},
 		},
 		"試す文に Resource の値だけを足す": {
 			`Resource = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*",`,
@@ -3419,15 +3426,22 @@ func Test_resourceName(t *testing.T) {
 		"arn:aws:events:r:" + stagingAccount + ":rule/tabp-x":      "tabp-x",
 		"arn:aws:cloudwatch:r:" + stagingAccount + ":alarm:tabp-y": "tabp-y",
 		"*": "*",
+		// project にアカウントの ID と同じ値を入れても、名前から ID を出さない。
+		"arn:aws:iam::" + stagingAccount + ":role/" + stagingAccount + "-security-sec-config-org": "<account>-security-sec-config-org",
 	}
 
 	for arn, want := range cases {
 		t.Run(arn+" の最後の区切りの後ろ", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, want, resourceName(arn))
-			assert.NotContains(t, resourceName(arn), stagingAccount)
+			assert.Equal(t, want, resourceName(arn, stagingAccount))
+			assert.NotContains(t, resourceName(arn, stagingAccount), stagingAccount)
 		})
 	}
+
+	t.Run("account が空なら、名前をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "x", resourceName("arn:a:b/x", ""))
+	})
 }
 
 func Test_runStagingProbe(t *testing.T) {

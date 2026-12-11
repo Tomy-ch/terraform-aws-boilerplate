@@ -1407,12 +1407,18 @@ func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) e
 
 // probeLabel は、試しの要求の行の見出し。
 func probeLabel(p stagingProbe, n stagingNames) string {
-	return p.policy + " / " + p.sid + ": aws " + op(p.args(n)) + " " + resourceName(p.resource(n))
+	return p.policy + " / " + p.sid + ": aws " + op(p.args(n)) + " " + resourceName(p.resource(n), n.account)
 }
 
-// resourceName は、ARN の最後の / か : の後ろ（資源の名前か ID）。同じ文・同じ操作の要求を見分けるために出す。アカウントの ID を含まない。
-func resourceName(arn string) string {
-	return arn[strings.LastIndexAny(arn, "/:")+1:]
+// resourceName は、ARN の最後の / か : の後ろ（資源の名前か ID）。同じ文・同じ操作の要求を見分けるために出す。名前に account の
+// ID が含まれれば伏せる。
+func resourceName(arn, account string) string {
+	name := arn[strings.LastIndexAny(arn, "/:")+1:]
+	if account == "" {
+		return name
+	}
+
+	return strings.ReplaceAll(name, account, "<account>")
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {

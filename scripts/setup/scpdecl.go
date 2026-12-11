@@ -51,7 +51,12 @@ func (u valueUnit) String() string {
 // exception は、u が主体を文の拒否から外しうる値であるか。集合の前置き（ForAnyValue:・ForAllValues:）と IfExists の後置きを
 // 持つ演算子も含む。Condition の key は大文字と小文字を区別しない。
 func (u valueUnit) exception() bool {
-	op := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(u.operator, "ForAnyValue:"), "ForAllValues:"), "IfExists")
+	op, found := strings.CutPrefix(u.operator, "ForAnyValue:")
+	if !found {
+		op = strings.TrimPrefix(op, "ForAllValues:")
+	}
+
+	op = strings.TrimSuffix(op, "IfExists")
 
 	return u.element == elemCondition && strings.EqualFold(u.key, principalArnKey) && slices.Contains(negatedPrincipalOps, op)
 }
@@ -101,25 +106,31 @@ func newSCPContext(policies, ou, accounts *hclsyntax.Body, vars map[string]cty.V
 		"roots":             cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("${root}")})}),
 	})
 
-	// root_id は、policies.tf に無ければ、OU の階層を持つ main.tf にちょうど1つ在るときだけ記号にする。
-	locals := map[string]cty.Value{}
-
-	if localCount(policies, "root_id") == 0 {
-		if _, err := singleLocal(ou, "root_id"); err != nil {
-			return nil, err
-		}
-
-		locals["root_id"] = cty.StringVal("${root}")
-	}
-
-	return &scpContext{
-		body: policies, vars: vars, locals: locals, evaluating: map[string]bool{},
+	c := &scpContext{
+		body: policies, vars: vars, locals: map[string]cty.Value{}, evaluating: map[string]bool{},
 		resources: map[string]cty.Value{
 			"aws_organizations_organization":        cty.ObjectVal(map[string]cty.Value{"this": org}),
 			"aws_organizations_organizational_unit": cty.ObjectVal(ous),
 			"aws_organizations_account":             cty.ObjectVal(map[string]cty.Value{"this": cty.MapVal(accts)}),
 		},
-	}, nil
+	}
+
+	// root_id は policies.tf か OU の階層を持つ main.tf のどちらかにちょうど1つ在る。main.tf に在れば、その式を同じ文脈で評価する。
+	switch inPolicies, inOU := localCount(policies, "root_id"), localCount(ou, "root_id"); {
+	case inPolicies+inOU != 1:
+		return nil, xerrors.Wrapf(errDeclShape, "locals の root_id が policies.tf に %d 件、OU の main.tf に %d 件", inPolicies, inOU)
+	case inOU == 1:
+		attr, _ := singleLocal(ou, "root_id")
+
+		v, err := c.value(attr.Expr)
+		if err != nil {
+			return nil, xerrors.Wrap(err, "OU の main.tf の locals の root_id")
+		}
+
+		c.locals["root_id"] = v
+	}
+
+	return c, nil
 }
 
 // localCount は、body の locals に name が書かれた数。
