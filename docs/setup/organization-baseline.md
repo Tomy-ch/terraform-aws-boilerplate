@@ -45,7 +45,7 @@
 
 `organization_admin` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。書き込む作業のたびに、AWS access portal の短期の資格情報から一時の profile を置き、終えたら消す。
 
-- `aws configure sso` で `organization_admin` の profile を作らない。`<project>-read-only` の profile と同じ SSO のセッションを使うので、毎日の `aws sso login` だけで `organization_admin` の資格情報も取れるようになる
+- `aws configure sso` で `organization_admin` の profile を作らない。`<project>-read-only` の profile と同じ SSO のセッションを使うので、毎日の `aws sso login` だけで `organization_admin` の資格情報も取れるようになる。例外は 3.12 の手順9 の拒否の確かめだけで、そこでは [SSO の一時の profile](#sso-の一時の-profile) の `<project>-org-admin-temp-sso` を置き、確かめを終えたら消す。書き込む作業には使わない
 - ポータルの環境変数を貼ったシェルでは、`make` の `setup-` の入口は動かない。入口は資格情報の環境変数を外し、`PROFILE=` の profile だけを使う
 
 1. AWS access portal で、管理アカウントの `<project>-organization-admin` の「Access keys」を開き、`~/.aws/credentials` に貼る形の節（Option 2）を写す
@@ -264,7 +264,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 
 - 手元の端末の日常の profile は `<project>-read-only` の permission set で作る
 - `<project>-organization-admin` は日常の profile にしない。要る作業のときだけ AWS access portal から入り、終えたらサインアウトする
-- `<project>-terraform-plan` の profile を日常の端末に置かない。plan と apply の全文を読むときだけ、下の「plan と apply の全文を読む」の一時の profile を置き、読み終えたら消す
+- `<project>-terraform-plan` の profile を日常の端末に置かない。plan と apply の全文を読むときだけ、下の [SSO の一時の profile](#sso-の一時の-profile) を置き、読み終えたら消す
 - 管理アカウントの root を日常に使わない。`make aws-login` の profile（`tabp-bootstrap`）と、それを既定に使う段2-4 の入口（`make init-admin-identity`・`make plan-admin-identity`）は bootstrap にだけ使う。日常に plan を読むときは、CI の plan の全文を下の「plan と apply の全文を読む」で読む
 
 日常の profile は次で作る。値は AWS access portal の設定（「設定」の「AWS access portal URL」と、Identity Center の region）から取る。
@@ -283,13 +283,13 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 6. 次の CI の plan が変更を示さないことを確かめる
 7. 3.6 の試験を1回行う
 8. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる（[bootstrap 手順書](bootstrap.md#一時-iam-user-の削除)。CloudTrail を読む暫定の IAM user を作っていたなら、先に消す）
-9. アカウントごとに、次の入口が `✅` だけを出すことを確かめる。先に、下の「plan と apply の全文を読む」の手順2 で、そのアカウントの `<project>-terraform-plan` の一時の profile を置く。管理アカウントでは、[organization_admin の一時の profile](#organization_admin-の一時の-profile) も置き、`DENY_PROFILES` にコンマで続ける
+9. アカウントごとに、次の入口が `✅` だけを出すことを確かめる。先に、下の [SSO の一時の profile](#sso-の一時の-profile) で、そのアカウントの `<project>-terraform-plan-temp` を置く。管理アカウントでは、同じ節で `<project>-org-admin-temp-sso` も置き、`DENY_PROFILES` にコンマで続ける
 
    ```sh
    # メンバーアカウント
    make setup-organization-baseline-output-read-check PROFILE=<project>-terraform-plan-temp DENY_PROFILES=<そのアカウントの read-only の profile> MEMBER_ENV=<env>
    # 管理アカウント
-   make setup-organization-baseline-output-read-check PROFILE=<project>-terraform-plan-temp DENY_PROFILES=<project>-read-only,<project>-org-admin-temp MEMBER_ENV=admin
+   make setup-organization-baseline-output-read-check PROFILE=<project>-terraform-plan-temp DENY_PROFILES=<project>-read-only,<project>-org-admin-temp-sso MEMBER_ENV=admin
    ```
 
    `PROFILE` と `DENY_PROFILES` は、どれも `MEMBER_ENV` のアカウントの role の profile にする。上の日常の profile（`<project>-read-only`）は管理アカウントのものなので、メンバーアカウントでは、そのアカウントの `<project>-read-only` で作った profile を渡す（3.15 の手順3 と同じ profile。無ければ、日常の profile と同じ `aws configure sso --profile <名前>` で、アカウントにそのメンバーアカウント、role に `<project>-read-only` を選んで作る）
@@ -300,7 +300,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
    - `object が在る` の行が `❌` なら、その入口の run（出力の鍵を当てた後のもの。当てる前の版は state の鍵で暗号化されたまま残り、`取り出せる` の行が `❌` になる）を待ってやり直す
    - 最後の行が `❌ 確認に通らない項目があります` なら、確かめは終わっていて、上の `❌` の行が通らなかった項目である。最後の行がそれ以外の `❌` の診断（aws の失敗、読めない応答、宣言の読みの失敗）なら、そこで止まっていて、先に `✅` の行が出ていても確かめは終わっていない（資格情報の期限、profile の名前、網を見てやり直す）
 
-   入口は読み取りだけを行い、全文を手元のファイルに書かない。Bucket の名前・アカウントの ID・key は入口が組み、出力に出さない。入口が見るのは、最新の全文を取り出せることと拒まれることまでで、取り出した中身が、ログが名指す run の全文であることは見ない。資格情報のアカウントは、Bucket の名前（env とアカウントを含む）が在ることでだけ確かめる。終えたら、「plan と apply の全文を読む」の手順5 のとおりに `[<project>-terraform-plan-temp]` を消す。管理アカウントでは、[organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順4・5 のとおりに `[<project>-org-admin-temp]` も消す。結果は env の名前と成否だけを Pull Request に書く
+   入口は読み取りだけを行い、全文を手元のファイルに書かない。Bucket の名前・アカウントの ID・key は入口が組み、出力に出さない。入口が見るのは、最新の全文を取り出せることと拒まれることまでで、取り出した中身が、ログが名指す run の全文であることは見ない。資格情報のアカウントは、Bucket の名前（env とアカウントを含む）が在ることでだけ確かめる。終えたら、[SSO の一時の profile](#sso-の一時の-profile) の手順3・4 のとおりに `<project>-terraform-plan-temp` を消す。管理アカウントでは `<project>-org-admin-temp-sso` も消す。結果は env の名前と成否だけを Pull Request に書く
 
 #### plan と apply の全文を読む
 
@@ -309,12 +309,37 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 特定の run の全文を人が読むときの手順である（失敗の診断、plan の差分の読み直し）。読めることと読めないことの確かめは、上の手順9 の入口で行う。
 
 1. 読む run のログから、`全文: key=<key> sha256=<値>` の行を探す。Bucket は、plan の job（`pr/`・`branch/`・`apply/` の key）なら plan の出力の Bucket（`<project>-<env>-tfplan-<アカウントID>-<region>-an`）、workload root の apply の job なら apply の出力の Bucket（`<project>-<env>-tfapply-<アカウントID>-<region>-an`）である
-2. [organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順1・2 と同じ形で、そのアカウントの `<project>-terraform-plan` の「Access keys」から一時の profile を置く。節の名前は `[<project>-terraform-plan-temp]` にする
+2. 下の [SSO の一時の profile](#sso-の一時の-profile) の手順1・2 で、そのアカウントの `<project>-terraform-plan-temp` を置く
 3. `aws s3api get-object --bucket <Bucket> --key <key> --expected-bucket-owner <アカウントID> --profile <project>-terraform-plan-temp tmp/full-output.txt` で読む
 4. `openssl dgst -sha256 -binary tmp/full-output.txt | base64` が、ログの `sha256=` の値と同じであることを確かめる
-5. 読み終えたら `tmp/full-output.txt` を消し、`~/.aws/credentials` から `[<project>-terraform-plan-temp]` の節を消す。`aws configure list-profiles | grep -E '^[0-9]{12}_|terraform-plan-temp'` が何も出さないことを確かめる
+5. 読み終えたら `tmp/full-output.txt` を消し、下の [SSO の一時の profile](#sso-の一時の-profile) の手順3・4 のとおりに `<project>-terraform-plan-temp` を消す
 
 出力の鍵以外の鍵で暗号化された object は、この profile でも読めない。
+
+#### SSO の一時の profile
+
+手順9 の確かめと「plan と apply の全文を読む」で使う一時の profile は、日常の profile と同じ SSO のセッション（`<project>`）から、`~/.aws/config` に置く。置いたままにすると、毎日の `aws sso login` だけでその role の資格情報が取れるようになるので、使い終えたら節ごと消す（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。
+
+| profile の名前 | role | 使う所 |
+| --- | --- | --- |
+| `<project>-terraform-plan-temp` | `<project>-terraform-plan` | 手順9 の `PROFILE`、「plan と apply の全文を読む」 |
+| `<project>-org-admin-temp-sso` | `<project>-organization-admin` | 管理アカウントの手順9 の `DENY_PROFILES` だけ |
+
+`make` の入口は `AWS_CONFIG_FILE`・`AWS_SHARED_CREDENTIALS_FILE` を外して動くので、別の設定ファイルには置けない。下の手順は、その2つの環境変数を外したシェルで打つ（外さないと、`aws configure set` と確かめが入口と違うファイルを見る）。
+
+1. 同じ名前の節が `~/.aws/config` と `~/.aws/credentials` に無いことを確かめる。在れば、前の後始末の残りなので先に消す
+2. `aws sso login` 済みの端末で、名前・role ごとに次を打つ。`<アカウントID>` は、そのアカウントの `<project>-read-only` の profile の `aws configure get sso_account_id --profile <その profile>` の値である。管理アカウントの `<project>-org-admin-temp-sso` は、`<アカウントID>` に管理アカウントを入れる
+
+   ```sh
+   aws configure set sso_session <project> --profile <名前>
+   aws configure set sso_account_id <アカウントID> --profile <名前>
+   aws configure set sso_role_name <role> --profile <名前>
+   aws configure set region <identity root の provider の region> --profile <名前>
+   ```
+
+   別のアカウントへ移るときは、`sso_account_id` だけを打ち直す
+3. 終えたら、`~/.aws/config` から `[profile <名前>]` の節を消す（`aws` に節を消すコマンドは無い）。SSO から取った role の資格情報は `~/.aws/cli/cache` に残り、permission set のセッションの長さが過ぎるまで使えるので、`~/.aws/cli/cache` の file もすべて消す（ほかの profile の分は、次の呼び出しで取り直す）
+4. `aws configure list-profiles | grep -E '^[0-9]{12}_|terraform-plan-temp|org-admin-temp'` が何も出さないことを確かめる。ポータルの既定の名前（`<アカウント ID>_<permission set>`）の節が出たら、前の Access keys の写しの残りなので消す
 
 ### 3.13 Identity Center の user が MFA を失ったとき
 
