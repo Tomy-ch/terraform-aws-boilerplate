@@ -944,9 +944,10 @@ truthy 側へ置く。
 | job | 分 | 式から外れる理由 |
 | --- | --- | --- |
 | `go-test.yaml:go-test` | 20 | 実測 約5分 |
-| `terraform-gates.yaml:tf-validate-test`、`terraform-gates.yaml:tf-policy` | 45 | 実測 約15分 |
+| `terraform-gates.yaml:tf-validate-test` | 45 | 実測 約15分。15 分で打ち切られた run があり、その所要は実測に含まない |
+| `terraform-gates.yaml:tf-policy` | 45 | 実測 約14分 |
 | `terraform-gates.yaml:tf-lint` | 15 | 実測 約4分 |
-| `terraform-gates.yaml:tf-fmt-check`、`terraform-gates.yaml:infra-code-gate` | 10 | 実測 3分未満。式の下限 |
+| `terraform-gates.yaml:tf-fmt-check`、`terraform-gates.yaml:infra-code-gate` | 10 | 実測 3分未満 |
 | `notify.yaml:notify`、`tool-outdated-report.yaml:report`、`partitions-drift-report.yaml:report` | 15 | 実測できる完了 run が無い |
 | `md-lint.yaml:adr-lint`、`md-lint.yaml:skill-lint`、`md-lint.yaml:ref-record-lint`、`go-test.yaml:test-mapping` | 15 | 同上（新設） |
 | `go-lint.yaml:go-lint`、`go-lint.yaml:go-fmt-check` | 15 | 同上（新設） |
