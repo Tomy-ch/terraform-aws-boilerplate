@@ -1418,11 +1418,21 @@ func Test_securityHubNotSubscribed(t *testing.T) {
 		assert.True(t, securityHubNotSubscribed(" "+line+".\n", stagingAccount))
 	})
 
+	t.Run("aws CLI の前置き aws: [ERROR]: の付いた文も true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, securityHubNotSubscribed("aws: [ERROR]: "+line, stagingAccount))
+		assert.True(t, securityHubNotSubscribed("aws: [ERROR]: "+line+".", stagingAccount))
+	})
+
 	t.Run("別の account・前置き・後ろの続きは false", func(t *testing.T) {
 		t.Parallel()
 
 		assert.False(t, securityHubNotSubscribed(line, "other"))
+		assert.False(t, securityHubNotSubscribed("aws: [ERROR]: "+line[:len(line)-len(" is not subscribed to AWS Security Hub CSPM")-len(stagingAccount)]+"other is not subscribed to AWS Security Hub CSPM", stagingAccount))
 		assert.False(t, securityHubNotSubscribed("x "+line, stagingAccount))
+		assert.False(t, securityHubNotSubscribed("aws: [ERROR] "+line, stagingAccount))
+		assert.False(t, securityHubNotSubscribed("aws: [ERROR]: aws: [ERROR]: "+line, stagingAccount))
 		assert.False(t, securityHubNotSubscribed(line+" in this Region", stagingAccount))
 		assert.False(t, securityHubNotSubscribed(line+"..", stagingAccount))
 	})
@@ -1468,6 +1478,13 @@ func Test_findingsFilterPre(t *testing.T) {
 		return findingsFilterPre(testClient(newFakeAWS(t, map[string]awsResult{get: r})), stagingNamesOf(t))
 	}
 
+	// Macie が有効なアカウントは、hyphen の無い 32 桁の hex を ValidationException で弾き、前提を読めなくする。
+	t.Run("ID は hyphen を含む UUID の形", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, stagingFindingsFilterID)
+	})
+
 	t.Run("filter が在れば試さない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1487,7 +1504,7 @@ func Test_findingsFilterPre(t *testing.T) {
 	})
 
 	// 実際の試しの宣言を runStagingProbe に渡し、前提の結果で更新の要求を打つか打たないかを見る。
-	t.Run("試しの宣言は、有効でない応答の後にだけ更新の要求を1回打つ", func(t *testing.T) {
+	t.Run("試しの宣言は、filter が無いと確かめられたときだけ更新の要求を1回打つ", func(t *testing.T) {
 		t.Parallel()
 
 		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
@@ -1499,10 +1516,13 @@ func Test_findingsFilterPre(t *testing.T) {
 			read   awsResult
 			writes int
 		}{
-			"有効でない":        {fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."), 1},
-			"権限不足":         {fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"), 0},
-			"別の operation": {fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"), 0},
-			"起動の失敗":        {awsResult{err: xerrors.New("exec: aws: not found"), stderr: "Macie is not enabled."}, 0},
+			"有効でない": {fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."), 1},
+			// Macie が有効なアカウントで、UUID の形の存在しない ID に返る応答の形（T1′ の後に sandbox で観測した）。
+			"有効で filter が無い": {fail(t, "\naws: [ERROR]: An error occurred (ResourceNotFoundException) when calling the GetFindingsFilter operation: Resource not found. Verify any provided IDs are correct.\n"), 1},
+			"ID の形が弾かれる":     {fail(t, "\naws: [ERROR]: An error occurred (ValidationException) when calling the GetFindingsFilter operation: Invalid filter id provided.\n"), 0},
+			"権限不足":           {fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"), 0},
+			"別の operation":   {fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"), 0},
+			"起動の失敗":          {awsResult{err: xerrors.New("exec: aws: not found"), stderr: "Macie is not enabled."}, 0},
 		} {
 			f := newFakeAWS(t, map[string]awsResult{get: tc.read, update: fail(t, deniedBy(probe, "service control"))})
 
@@ -1683,6 +1703,50 @@ func Test_findingAggregatorPre(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errAWSStart)
 		assert.Empty(t, skip)
+	})
+
+	// aws CLI は失敗の文の前に空行と前置き aws: [ERROR]: を出す（T1′ の staging-probe で describe-hub が返した形）。
+	t.Run("試しの宣言は、aws CLI の形の未購読の応答の後に、集約の削除の要求を1回打つ", func(t *testing.T) {
+		t.Parallel()
+
+		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenySecurityHubChange" })
+		require.GreaterOrEqual(t, j, 0)
+		probe := stagingProbes[j]
+		del := "securityhub delete-finding-aggregator --finding-aggregator-arn " + stagingAggregator
+		cli := func(operation, account string) awsResult {
+			return fail(t, "\naws: [ERROR]: An error occurred (InvalidAccessException) when calling the "+operation+
+				" operation: Account "+account+" is not subscribed to AWS Security Hub CSPM\n")
+		}
+
+		reads := []string{get, hub}
+
+		for name, tc := range map[string]struct {
+			hub   awsResult
+			calls []string
+		}{
+			"sandbox の未購読": {cli("DescribeHub", stagingAccount), append(slices.Clone(reads), del)},
+			"別の account":   {cli("DescribeHub", "other"), reads},
+			"別の operation": {cli("GetHub", stagingAccount), reads},
+		} {
+			f := newFakeAWS(t, map[string]awsResult{
+				get: cli("GetFindingAggregator", stagingAccount), hub: tc.hub,
+				del: fail(t, deniedBy(probe, "service control")),
+			})
+
+			var out bytes.Buffer
+
+			_ = runStagingProbe(testClient(f, "securityhub delete-finding-aggregator"), newReport(&out, "t"), probe, stagingNamesOf(t))
+
+			var calls []string
+
+			for _, c := range f.joined() {
+				if strings.HasPrefix(c, "securityhub ") {
+					calls = append(calls, c)
+				}
+			}
+
+			assert.Equal(t, tc.calls, calls, name)
+		}
 	})
 
 	t.Run("末尾の句点だけが違う未購読の文は、Security Hub が有効でないと読んで試す", func(t *testing.T) {
