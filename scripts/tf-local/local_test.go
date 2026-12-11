@@ -190,7 +190,7 @@ func Test_permissionsCommand(t *testing.T) {
 		root := t.TempDir()
 		c := permissionsCommand(context.Background(), root, []string{"tabp", "ap-northeast-1"})
 		require.NoError(t, c.Err)
-		assert.Equal(t, []string{filepath.Join(root, "tmp", "bin", "bootstrap-check"), "plan-permissions", "-plan", "plan.json", "-decl", "decl.json", "-project=tabp", "-region=ap-northeast-1"}, c.Args)
+		assert.Equal(t, []string{filepath.Join(root, "tmp", "bin", "bootstrap-check"), "plan-permissions", "-plan", "plan.json", "-decl", "decl.json", "-detail", "detail.txt", "-project=tabp", "-region=ap-northeast-1"}, c.Args)
 	})
 
 	t.Run("root が相対パスでも、絶対パスの bootstrap-check を起動する", func(t *testing.T) {

@@ -86,7 +86,7 @@ s3api-put-object) cat input.json >> "$k/upload.log"; echo >> "$k/upload.log"; cp
 s3api-get-bucket-encryption) cat input.json >> "$k/encryption.log" ;;
 ci-terraform-plan*) out="${TF_CLI_ARGS_plan#-out=}"; echo tfplan > "$out" ;;
 ci-conftest) ls -R > "$k/conftest.ls" ;;
-bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; cp decl.json "$k/permissions.decl"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env" ;;
+bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; cp decl.json "$k/permissions.decl"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env"; if [ -e "$k/permissions.detail" ]; then cp "$k/permissions.detail" detail.txt; fi ;;
 ci-terraform-apply) if [ -e "$k/apply.sleep" ]; then while :; do sleep 0.05; done; fi ;;
 s3api-get-object) shift; printf '%s\n' "$@" >> "$k/get.args"; if [ -e "$k/lock.body" ]; then cp "$k/lock.body" lock.json; fi ;;
 s3api-delete-object) cat input.json >> "$k/delete.log"; echo >> "$k/delete.log" ;;
@@ -1249,6 +1249,94 @@ func Test_ciRunPermissions(t *testing.T) {
 		require.ErrorIs(t, err, errCIPermissions)
 		assert.Equal(t, "out <account>\n", out.String())
 		assert.Equal(t, "err <account>\n", stderr.String())
+	})
+
+	t.Run("子が書いた aws の error の文は全文へ足し、ログには在ることだけを出し、判定は子の終了コードのまま", func(t *testing.T) {
+		t.Parallel()
+		body := "An error occurred (ValidationError) when calling the SimulateCustomPolicy operation: bad arn:aws:iam::123456789012:role/r\n"
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "NG  x（呼び出しが失敗: kind=cli; operation=SimulateCustomPolicy; code=ValidationError）\n", stepCIPermissions + ".rc": "1", "permissions.detail": body})
+		s := state(t)
+		s.Out = fileWith(t, "head\n")
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissions)
+		assert.Empty(t, stderr.String())
+		raw, rerr := os.ReadFile(s.Out)
+		require.NoError(t, rerr)
+		assert.Equal(t, "head\nbootstrap-check の aws の error の文:\n"+body, string(raw))
+		assert.Equal(t, "NG  x（呼び出しが失敗: kind=cli; operation=SimulateCustomPolicy; code=ValidationError）\nbootstrap-check の aws の error の文は全文にあります\n", out.String())
+		assert.NotContains(t, out.String(), "arn:")
+	})
+
+	t.Run("子が一致で終わり、aws の error の文を全文へ足せなければ、評価できなかったとして終了コード 2 で、パスを出さない", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{"permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotContains(t, err.Error(), "none")
+		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("子が不一致で終わり、aws の error の文を全文へ足せなければ、不一致の判定を残して終了コード 1", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "1", "permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissions)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotErrorIs(t, err, errCIPermissionsRun)
+		assert.Equal(t, 1, exitCode(err))
+	})
+
+	t.Run("子が評価できずに終わっても、aws の error の文は全文へ足し、終了コード 2 を保つ", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "2", "permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = fileWith(t, "head\n")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		assert.NotErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
+		raw, rerr := os.ReadFile(s.Out)
+		require.NoError(t, rerr)
+		assert.Equal(t, "head\nbootstrap-check の aws の error の文:\nx\n", string(raw))
+	})
+
+	t.Run("子が評価できずに終わり、aws の error の文を全文へ足せなければ、両方を残して終了コード 2 で、その文をどこにも出さない", func(t *testing.T) {
+		t.Parallel()
+		body := "An error occurred (ValidationError) when calling the X operation: ContextKeyValues=secret-ctx arn:aws:iam::123456789012:role/r\n"
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "公開の行\n", stepCIPermissions + ".rc": "2", "permissions.detail": body})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Equal(t, "公開の行\n", out.String())
+		assert.Empty(t, stderr.String())
+		assert.Equal(t, errors.Join(xerrors.Wrapf(errCIPermissionsRun, "bootstrap-check の終了コード %d", 2), errPermissionsDetail).Error(), err.Error())
+	})
+
+	t.Run("全文だけが無ければ、作らずに errPermissionsDetail を足し、その文をどこにも出さない", func(t *testing.T) {
+		t.Parallel()
+		body := "An error occurred (ValidationError) when calling the X operation: ContextKeyValues=secret-ctx arn:aws:iam::123456789012:role/r\n"
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "公開の行\n", "permissions.detail": body})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "o.txt")
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.Equal(t, 2, exitCode(err))
+		assert.NoFileExists(t, s.Out)
+		assert.Equal(t, "公開の行\n", out.String())
+		assert.Empty(t, stderr.String())
+		assert.Equal(t, errors.Join(errCIPermissionsRun, errPermissionsDetail).Error(), err.Error())
 	})
 
 	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {
