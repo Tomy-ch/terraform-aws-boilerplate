@@ -116,6 +116,11 @@ run "security_tooling_wiring" {
   }
 
   assert {
+    condition     = local.audit_reader_permission_set_name == "tabp-audit-reader"
+    error_message = "調査用の role を引き受けてよい permission set の名前が、tabp-audit-reader ではありません。"
+  }
+
+  assert {
     condition     = local.organization_trail_arn == "arn:aws:cloudtrail:ap-northeast-1:222222222222:trail/tabp-organization"
     error_message = "取り込む組織の trail の ARN が、組織の管理アカウントの ID を持つ tabp-organization の ARN になっていません。"
   }

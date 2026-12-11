@@ -11,9 +11,10 @@
 //	bootstrap-check plan -mock -test-exit-file <file> <terraform test -json -verbose の出力>
 //	    env/admin/identity/tests/imports.tftest.hcl の run "check_plan" が mock の provider で作った plan を、
 //	    同じ判定に通す。-test-exit-file は、その terraform test の終了コードを書いたファイル
-//	bootstrap-check account -project <project> -region <region>
+//	bootstrap-check account -project <project> -region <region> [-tf-base <木の根>]
 //	    アカウントの準備（docs/setup/bootstrap.md の 1-0 から 2-4）を、一時 IAM user の資格情報で読んで確かめる。
-//	    何も作らず、何も変えない
+//	    併せて、-tf-base（既定 .）の下の env/admin/identity の木が立ち上げの中のメンバーアカウントを持たないことを、
+//	    ファイルを読んで確かめる（段2-4 の前提。ADR-0602 決定8）。何も作らず、何も変えない
 //	bootstrap-check verify -stage <stage> -project <project> -region <region> [-executor <user>] [-policy-source live|reference -reference-dir <make tf-policy の -out>]
 //	    bootstrap の段の確認（stage1・before-apply・stage4・permissions・stage5・output-policy）と、IAM user と
 //	    アクセスキーが break-glass の宣言のほかに無いことの確認（iam-users）を、実環境を読んで行う。
@@ -57,7 +58,7 @@ const (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: bootstrap-check plan [-partial] -header-file <plan-header の出力> <plan の JSON | -> | bootstrap-check plan -mock -test-exit-file <file> <terraform test -json -verbose の出力> | bootstrap-check account -project <project> -region <region> | bootstrap-check verify -stage <stage1|before-apply|stage4|permissions|stage5|output-policy|iam-users> -project <project> -region <region> [-executor <user>] [-policy-source live|reference -reference-dir <make tf-policy の -out>] | bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region>")
+	errUsage = xerrors.New("使い方: bootstrap-check plan [-partial] -header-file <plan-header の出力> <plan の JSON | -> | bootstrap-check plan -mock -test-exit-file <file> <terraform test -json -verbose の出力> | bootstrap-check account -project <project> -region <region> [-tf-base <木の根>] | bootstrap-check verify -stage <stage1|before-apply|stage4|permissions|stage5|output-policy|iam-users> -project <project> -region <region> [-executor <user>] [-policy-source live|reference -reference-dir <make tf-policy の -out>] | bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region>")
 	// errMismatch は、期待値と plan に差分があること。理由は結果の行が述べるので、メッセージを持たない。
 	errMismatch = xerrors.New("差分があります")
 )
@@ -66,6 +67,7 @@ type deps struct {
 	expected    string
 	conditional string
 	readFile    func(string) ([]byte, error)
+	listDir     func(string) ([]string, error)
 	stdin       io.Reader
 	aws         awsFunc
 	getenv      func(string) string
@@ -74,7 +76,7 @@ type deps struct {
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
 	}))
 }
 
