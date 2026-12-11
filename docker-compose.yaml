@@ -23,8 +23,7 @@ services:
       # 読み取り専用で置かないと、コンテナの中の git が履歴にも追跡ファイルにも届かない。
       - ${RUNNER_GIT_COMMON_DIR:-./.git}:${RUNNER_GIT_COMMON_DIR:-/tmp/git-common}:ro
       # Go の module と build の cache を、使い捨てのコンテナの間で持ち越す。無いと `docker compose run --rm` の
-      # たびに module を取り直してビルドし直す。展開済みの module は、運用機構を起動する前に go mod verify で
-      # go.sum と照らす（.makefiles/runner.mk の GO_MOD_VERIFY）。
+      # たびに module を取り直してビルドし直す。持ち越した module は、entrypoint が起動のたびに照らす。
       - go_mod_cache:/tmp/go-mod
       - go_build_cache:/tmp/go-build
     working_dir: /app
@@ -34,7 +33,10 @@ services:
       # 持ち越した build の cache から、テストの成功を再利用させない。テストが起動する git などの外の道具は、
       # Go のテストの cache の鍵に入らないので、イメージを作り直しても前の成功が返りうる。
       GOFLAGS: -count=1
-    entrypoint: ""
+    # 持ち越した module の cache を、起動のたびに CI（.github/actions/go-modules）と同じ順で照らしてから、渡された
+    # コマンドを起動する。go mod download は cache の module を go.sum と照らし、go mod verify は展開済みの中身を
+    # 取得の時のハッシュと照らす。
+    entrypoint: ["sh", "-c", "go -C scripts mod download && go -C scripts mod verify >/dev/null && exec \"$$@\"", "--"]
     init: true
 
   node_tool_runner:
