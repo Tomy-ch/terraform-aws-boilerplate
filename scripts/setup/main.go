@@ -102,8 +102,8 @@
 //	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-check         使うリージョン（-region と us-east-1）の各リージョンで、security の Macie の session が ENABLED で、
 //	                            委任管理者の組織の設定の autoEnable が true で、共有のアカウントの ID の一覧の security のほかの
-//	                            アカウントのそれぞれがメンバーとして Enabled であることを、読み取りだけで確かめる。自動の機微データ
-//	                            検出の状態は判定せずに出す（-usecase）
+//	                            アカウントのそれぞれがメンバーとして Enabled で、自動の機微データ検出が ENABLED かつメンバーへの
+//	                            自動の有効化が ALL であることを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-members       security の資格情報と、-org-profile の管理アカウントの資格情報で、使うリージョンの各リージョンの、
 //	                            共有のアカウントの ID の一覧の security のほかのアカウントのうち Macie のメンバーでないものを、
 //	                            組織の一覧のメールで委任管理者のメンバーに足す。メールは引数にも出力にも載せない（-usecase）

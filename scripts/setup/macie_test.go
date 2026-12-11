@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"maps"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,7 +60,8 @@ func macieOptions() options {
 }
 
 // macieWorld は、security のアカウントの資格情報で、どのリージョンにも、security の session が ENABLED で、組織の設定の
-// autoEnable が true で、log-archive と dev が Enabled のメンバーで、自動の機微データ検出が DISABLED の世界。
+// autoEnable が true で、log-archive と dev が Enabled のメンバーで、自動の機微データ検出が ENABLED でメンバーへの自動の有効化が
+// ALL の世界。
 func macieWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
@@ -70,7 +73,7 @@ func macieWorld(t *testing.T) *fakeAWS {
 		describeMacieOrgConfig: ok(`{"autoEnable":true,"maxAccountLimitReached":false}`),
 		getMacieMemberLA:       ok(`{"accountId":"` + auditLA + `","relationshipStatus":"Enabled"}`),
 		getMacieMemberDev:      ok(`{"accountId":"444444444444","relationshipStatus":"Enabled"}`),
-		getAutomatedDiscovery:  ok(`{"status":"DISABLED","autoEnableOrganizationMembers":"NONE"}`),
+		getAutomatedDiscovery:  ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`),
 	})
 	maps.Copy(f.responses, callerResult("333333333333", "arn:aws:sts::333333333333:assumed-role/tabp-read-only/s"))
 
@@ -275,23 +278,84 @@ func Test_readAutomatedDiscovery(t *testing.T) {
 		_, err := readAutomatedDiscovery(testClient(f), "us-east-1")
 		require.ErrorIs(t, err, errAWSResponse)
 	})
+
+	t.Run("欄名は大文字小文字まで一致するものだけを読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(`{"status":"ENABLED","AutoEnableOrganizationMembers":"ALL"}`)})
+
+		got, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+		require.NoError(t, err)
+		assert.Equal(t, automatedDiscovery{status: "ENABLED"}, got)
+	})
+
+	for name, tc := range map[string]struct {
+		body string
+		want automatedDiscovery
+	}{
+		"ENABLED と ALL の組":                     {`{"status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`, automatedDiscovery{status: "ENABLED", autoEnable: "ALL"}},
+		"autoEnableOrganizationMembers が null": {`{"status":"ENABLED","autoEnableOrganizationMembers":null}`, automatedDiscovery{status: "ENABLED"}},
+	} {
+		t.Run(name+"を読む", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(tc.body)})
+
+			got, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"status が null":                         `{"status":null,"autoEnableOrganizationMembers":"ALL"}`,
+		"先頭が大文字の Status だけ":                     `{"Status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`,
+		"status が文字列でない":                        `{"status":1,"autoEnableOrganizationMembers":"ALL"}`,
+		"autoEnableOrganizationMembers が文字列でない": `{"status":"ENABLED","autoEnableOrganizationMembers":["ALL"]}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{getAutomatedDiscovery: ok(body)})
+
+			_, err := readAutomatedDiscovery(testClient(f), "us-east-1")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
 }
 
-func Test_describeAutomatedDiscovery(t *testing.T) {
+func Test_judgeAutomatedDiscovery(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "  判定しない: us-east-1: 自動の機微データ検出は DISABLED（新しいメンバーへの自動の有効化は NONE。security-tooling/ADR-0403 の公式推奨からの逸脱）",
-		describeAutomatedDiscovery("us-east-1", automatedDiscovery{status: "DISABLED", autoEnable: "NONE"}))
-	assert.Equal(t, "  判定しない: us-east-1: 自動の機微データ検出は ENABLED（新しいメンバーへの自動の有効化は (空)。security-tooling/ADR-0403 の公式推奨からの逸脱）",
-		describeAutomatedDiscovery("us-east-1", automatedDiscovery{status: "ENABLED"}))
-	assert.Equal(t, "  判定しない: us-east-1: 自動の機微データ検出は (出さない値)（新しいメンバーへの自動の有効化は (出さない値)。security-tooling/ADR-0403 の公式推奨からの逸脱）",
-		describeAutomatedDiscovery("us-east-1", automatedDiscovery{status: "x y", autoEnable: "\x1b[31m"}))
+	for name, tc := range map[string]struct {
+		d    automatedDiscovery
+		ok   bool
+		line string
+	}{
+		"ENABLED で ALL":  {automatedDiscovery{status: "ENABLED", autoEnable: "ALL"}, true, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL"},
+		"DISABLED":       {automatedDiscovery{status: "DISABLED", autoEnable: "ALL"}, false, "us-east-1: 自動の機微データ検出が DISABLED で、メンバーへの自動の有効化が ALL"},
+		"ENABLED で NEW":  {automatedDiscovery{status: "ENABLED", autoEnable: "NEW"}, false, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NEW"},
+		"ENABLED で NONE": {automatedDiscovery{status: "ENABLED", autoEnable: "NONE"}, false, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE"},
+		"自動の有効化が無い":      {automatedDiscovery{status: "ENABLED"}, false, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が (空)"},
+		"status だけが小文字":  {automatedDiscovery{status: "enabled", autoEnable: "ALL"}, false, "us-east-1: 自動の機微データ検出が enabled で、メンバーへの自動の有効化が ALL"},
+		"自動の有効化だけが小文字":   {automatedDiscovery{status: "ENABLED", autoEnable: "all"}, false, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が all"},
+		"自動の有効化が一覧に無い値":  {automatedDiscovery{status: "ENABLED", autoEnable: "SOMETHING_NEW"}, false, "us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が SOMETHING_NEW"},
+		"出さない形の値":        {automatedDiscovery{status: "x y", autoEnable: "\x1b[31m"}, false, "us-east-1: 自動の機微データ検出が (出さない値) で、メンバーへの自動の有効化が (出さない値)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ok, line := judgeAutomatedDiscovery("us-east-1", tc.d)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.line, line)
+		})
+	}
 }
 
 func Test_checkMacie(t *testing.T) {
 	t.Parallel()
 
-	t.Run("使うリージョンのすべてで有効なら通し、自動の機微データ検出を判定せずに出し、書き込まない", func(t *testing.T) {
+	t.Run("使うリージョンのすべてで有効で、自動の機微データ検出が ENABLED で ALL なら通し、書き込まない", func(t *testing.T) {
 		t.Parallel()
 
 		f := macieWorld(t)
@@ -305,7 +369,7 @@ func Test_checkMacie(t *testing.T) {
 			assert.Contains(t, out.String(), "✅ "+region+": 組織の設定の autoEnable が true")
 			assert.Contains(t, out.String(), "✅ "+region+": dev のメンバーの状態が Enabled")
 			assert.Contains(t, out.String(), "✅ "+region+": log-archive のメンバーの状態が Enabled")
-			assert.Contains(t, out.String(), "  判定しない: "+region+": 自動の機微データ検出は DISABLED")
+			assert.Contains(t, out.String(), "✅ "+region+": 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL")
 		}
 
 		assert.NotContains(t, out.String(), "security のメンバー")
@@ -356,6 +420,39 @@ func Test_checkMacie(t *testing.T) {
 		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 		"自動の機微データ検出の status が無い": {map[string]awsResult{getAutomatedDiscovery: ok(`{}`)}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 		"自動の機微データ検出の status が空":  {map[string]awsResult{getAutomatedDiscovery: ok(`{"status":""}`)}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
+		"自動の機微データ検出が DISABLED": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"DISABLED","autoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が DISABLED で、メンバーへの自動の有効化が ALL"},
+		"メンバーへの自動の有効化が NEW": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"NEW"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NEW"},
+		"メンバーへの自動の有効化が NONE": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"NONE"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE"},
+		"メンバーへの自動の有効化が無い": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が (空)"},
+		"メンバーへの自動の有効化の欄名の先頭が大文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","AutoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が (空)"},
+		"status だけが小文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"enabled","autoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が enabled で、メンバーへの自動の有効化が ALL"},
+		"メンバーへの自動の有効化だけが小文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"all"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が all"},
+		"メンバーへの自動の有効化が一覧に無い値": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"SOMETHING_NEW"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が SOMETHING_NEW"},
+		"自動の機微データ検出の status が文字列でない": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":1,"autoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
+		"メンバーへの自動の有効化が文字列でない": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"status":"ENABLED","autoEnableOrganizationMembers":["ALL"]}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
+		"status の欄名の先頭が大文字": {map[string]awsResult{
+			getAutomatedDiscovery: ok(`{"Status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`),
+		}, "❌ ap-northeast-1: 自動の機微データ検出の設定を読めない"},
 	} {
 		t.Run(name+"なら errNG で、ほかの項目とリージョンへ進む", func(t *testing.T) {
 			t.Parallel()
@@ -389,17 +486,45 @@ func Test_checkMacie(t *testing.T) {
 		assert.Equal(t, 4, strings.Count(out.String(), "setup-security-tooling-macie-members"))
 	})
 
-	t.Run("自動の機微データ検出が ENABLED でも DISABLED でも合否に使わない", func(t *testing.T) {
-		t.Parallel()
+	for name, tc := range map[string]struct {
+		firstRegion string
+		code        int
+		lines       []string
+	}{
+		"すべてのリージョンで ENABLED と ALL": {`{"status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`, 0, []string{
+			"✅ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL",
+			"✅ us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL",
+		}},
+		"先頭のリージョンだけ NONE": {`{"status":"ENABLED","autoEnableOrganizationMembers":"NONE"}`, 1, []string{
+			"❌ ap-northeast-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE",
+			"✅ us-east-1: 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL",
+		}},
+	} {
+		t.Run("入口から起動して"+name+"なら、終了コードが "+strconv.Itoa(tc.code), func(t *testing.T) {
+			t.Parallel()
 
-		f := macieWorld(t)
-		f.responses[getAutomatedDiscovery] = ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"ALL"}`)
+			f := macieWorld(t)
+			d := testDeps(f, "", nil)
+			d.readFile = readFiles(macieFiles())
+			base := d.aws
+			d.aws = func(args ...string) awsResult {
+				r := base(args...)
+				if args[len(args)-1] == "ap-northeast-1" && strings.Join(stripCommon(args), " ") == getAutomatedDiscovery {
+					return ok(tc.firstRegion)
+				}
 
-		var out bytes.Buffer
+				return r
+			}
 
-		require.NoError(t, checkMacie(macieOptions(), testClient(f), &out))
-		assert.Contains(t, out.String(), "  判定しない: ap-northeast-1: 自動の機微データ検出は ENABLED（新しいメンバーへの自動の有効化は ALL。")
-	})
+			var out bytes.Buffer
+
+			code := execute([]string{"sectool-macie-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
+			assert.Equal(t, tc.code, code)
+
+			discovery := slices.DeleteFunc(strings.Split(out.String(), "\n"), func(l string) bool { return !strings.Contains(l, "自動の機微データ検出") })
+			assert.ElementsMatch(t, tc.lines, discovery)
+		})
+	}
 
 	t.Run("資格情報が security のアカウントでなければ、何も読まずに errPrecondition", func(t *testing.T) {
 		t.Parallel()
