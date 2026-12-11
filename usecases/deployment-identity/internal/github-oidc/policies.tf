@@ -1621,6 +1621,11 @@ locals {
     "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule/${local.ops_notification_replica_name}-us-east-1/${local.ops_notification_replica_name}-us-east-1",
   ] : arn if i == 0 || local.ops_notification_replica_east]
   ops_notification_replica_boundary_condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+  ops_notification_replica_request_condition = {
+    StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["ops-notification"]}*" }
+    StringEquals                = { "aws:RequestTag/tabp:usecase" = "ops-notification" }
+    "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+  }
 
   # us-east-1 は aws の partition の region なので、ほかの partition では、us-east-1 の文と Resource を置かない
   # （repository-wide/ADR-0208 決定5）。頁の集合は partition に依らず同じにする。
@@ -1631,10 +1636,11 @@ locals {
   # resource type を持たない Action は、1つの Action を1つの文にして "*" で与える（決定1）。
   ops_notification_replica_pages = [
     [
+      { Sid = "CreateOpsReplicaTopics", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.ops_notification_replica_topic_arns, Condition = local.ops_notification_replica_request_condition },
       {
         Sid      = "ManageOpsReplicaTopics"
         Effect   = "Allow"
-        Action   = ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]
+        Action   = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"]
         Resource = local.ops_notification_replica_topic_arns
       },
       { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = local.ops_notification_replica_list_regions },

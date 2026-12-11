@@ -996,11 +996,8 @@ ops_list_regions := {"StringEquals": {"aws:RequestedRegion": ops_regions}}
 ops_arns(regional, east) := array.concat([regional], [east | some _ in ops_east_regions])
 
 page_expected("ops-notification", 0, prefix) := ({
-	statement(
-		["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"],
-		ops_arns(sprintf("arn:%s:sns:%s:%s:%s-notification", [partition, region, account, name]), sprintf("arn:%s:sns:%s:%s:%s-notification-us-east-1", [partition, ops_east, account, name])),
-		{},
-	),
+	statement(["sns:CreateTopic", "sns:TagResource"], topics, request_tag_condition("ops-notification", prefix)),
+	statement(["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"], topics, {}),
 	statement(
 		["kms:CreateAlias", "kms:DeleteAlias"],
 		array.concat(
@@ -1031,6 +1028,7 @@ page_expected("ops-notification", 0, prefix) := ({
 } if {
 	name := sprintf("%s*-%s-ops", [prefix, cfg.env])
 	east_key := sprintf("arn:%s:kms:%s:%s:key/*", [partition, ops_east, account])
+	topics := ops_arns(sprintf("arn:%s:sns:%s:%s:%s-notification", [partition, region, account, name]), sprintf("arn:%s:sns:%s:%s:%s-notification-us-east-1", [partition, ops_east, account, name]))
 }
 
 # 検証の role が managed policy の付与を持つのは、3つ目の文の1組だけ: 付ける先は複製の channel role、付ける policy は複製の読み取りの
