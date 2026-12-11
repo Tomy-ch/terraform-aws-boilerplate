@@ -1504,7 +1504,7 @@ func Test_findingsFilterPre(t *testing.T) {
 	})
 
 	// 実際の試しの宣言を runStagingProbe に渡し、前提の結果で更新の要求を打つか打たないかを見る。
-	t.Run("試しの宣言は、有効でない応答の後にだけ更新の要求を1回打つ", func(t *testing.T) {
+	t.Run("試しの宣言は、filter が無いと確かめられたときだけ更新の要求を1回打つ", func(t *testing.T) {
 		t.Parallel()
 
 		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
@@ -1718,13 +1718,15 @@ func Test_findingAggregatorPre(t *testing.T) {
 				" operation: Account "+account+" is not subscribed to AWS Security Hub CSPM\n")
 		}
 
+		reads := []string{get, hub}
+
 		for name, tc := range map[string]struct {
-			hub    awsResult
-			writes int
+			hub   awsResult
+			calls []string
 		}{
-			"sandbox の未購読": {cli("DescribeHub", stagingAccount), 1},
-			"別の account":   {cli("DescribeHub", "other"), 0},
-			"別の operation": {cli("GetHub", stagingAccount), 0},
+			"sandbox の未購読": {cli("DescribeHub", stagingAccount), append(slices.Clone(reads), del)},
+			"別の account":   {cli("DescribeHub", "other"), reads},
+			"別の operation": {cli("GetHub", stagingAccount), reads},
 		} {
 			f := newFakeAWS(t, map[string]awsResult{
 				get: cli("GetFindingAggregator", stagingAccount), hub: tc.hub,
@@ -1735,15 +1737,15 @@ func Test_findingAggregatorPre(t *testing.T) {
 
 			_ = runStagingProbe(testClient(f, "securityhub delete-finding-aggregator"), newReport(&out, "t"), probe, stagingNamesOf(t))
 
-			writes := 0
+			var calls []string
 
 			for _, c := range f.joined() {
-				if c == del {
-					writes++
+				if strings.HasPrefix(c, "securityhub ") {
+					calls = append(calls, c)
 				}
 			}
 
-			assert.Equal(t, tc.writes, writes, name)
+			assert.Equal(t, tc.calls, calls, name)
 		}
 	})
 
