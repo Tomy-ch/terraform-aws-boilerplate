@@ -86,6 +86,20 @@ func Test_parseWithRegions(t *testing.T) {
 		assert.Equal(t, []string{"module.a", "module.default_regions"}, labels(merged.Blocks))
 	})
 
+	t.Run("regions.tf が HCL として読めなければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		fs := map[string]string{
+			path.Join(testUsecase, "a.tf"):             files[path.Join(testUsecase, "a.tf")],
+			path.Join(testUsecase, sectoolRegionsFile): sectoolRegionsTF + "\nlocals {\n",
+		}
+		o := sectoolOptions()
+		o.readFile = readFiles(fs)
+
+		_, _, err := parseWithRegions(o, "a.tf")
+		require.ErrorIs(t, err, errHCL)
+	})
+
 	for name, missing := range map[string]string{
 		"file が無ければ errHCL":       path.Join(testUsecase, "a.tf"),
 		"regions.tf が無ければ errHCL": path.Join(testUsecase, sectoolRegionsFile),

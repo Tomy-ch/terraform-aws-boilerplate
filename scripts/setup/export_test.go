@@ -124,11 +124,11 @@ func Test_readExportRegions(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
-	t.Run("regions.tf に module default_regions が無ければ errDeclShape", func(t *testing.T) {
+	t.Run("root のファイルと regions.tf を合わせて module default_regions が無ければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
 		files := exportFiles()
-		files[path.Join(testUsecase, sectoolRegionsFile)] = "locals {}\n"
+		files[path.Join(testUsecase, sectoolRegionsFile)] = ""
 		o := sectoolOptions()
 		o.readFile = readFiles(files)
 
