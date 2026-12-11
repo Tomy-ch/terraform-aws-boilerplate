@@ -160,7 +160,6 @@ func newRepo(t *testing.T) *repo {
 	return &repo{f}
 }
 
-// name は、偽物が控える root の作業ディレクトリの名前である。
 // unbornRepo は、設定と抑止のファイルを持つが commit を1つも持たないリポジトリである（HEAD を解決できない）。
 func unbornRepo(t *testing.T) *repo {
 	t.Helper()
@@ -175,6 +174,7 @@ func unbornRepo(t *testing.T) *repo {
 	return &repo{f}
 }
 
+// name は、偽物が控える root の作業ディレクトリの名前である。
 func (r *repo) name() string {
 	return filepath.Base(r.dir)
 }

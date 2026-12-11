@@ -25,8 +25,8 @@ var gitleaksModes = map[scanMode]struct{ work, step string }{
 
 // runGitleaks は、gitleaks-range・gitleaks-line・gitleaks-history を走らせます。範囲の走査は起点を、線の走査は
 // HEAD を commit へ解決してから、全履歴の走査はそのまま canary を走らせ、通れば root で本走査を起動します。本走査の
-// 出力（gitleaks のログ）は落ちるときも先に log へ流し、そのうえで走査した数を runCount で突き合わせます。範囲と線は
-// git の数えた範囲、全履歴は1件以上です。
+// 出力（gitleaks のログ）は落ちるときも先に log へ流し、そのうえで走査した数を runCount で突き合わせます。範囲は
+// git の数えた範囲、線は git の数えた範囲かつ1件以上、全履歴は1件以上です。
 func runGitleaks(args []string, mode scanMode, log io.Writer, r runner) error {
 	work, step := gitleaksModes[mode].work, gitleaksModes[mode].step
 	name := "secret-scan " + work
@@ -62,10 +62,12 @@ func runGitleaks(args []string, mode scanMode, log io.Writer, r runner) error {
 	minimum := 1
 	var ns []byte
 	if mode != modeHistory {
-		minimum = 0
 		if ns, err = numstat(r, env, r.root, mode, rev); err != nil {
 			return err
 		}
+	}
+	if mode == modeRange {
+		minimum = 0
 	}
 	var out bytes.Buffer
 	cmd := r.tool(r.root, env, step, rev)

@@ -82,7 +82,8 @@ func numstat(r runner, env []string, dir string, mode scanMode, rev string) ([]b
 	step := map[scanMode]string{modeRange: stepNumstatRange, modeLine: stepNumstatLine, modeHistory: stepNumstatHead}[mode]
 	out, err := gitOutput(r, env, dir, step, rev, "")
 
-	return []byte(out), err
+	// nil は runCount で「範囲を突き合わせない」を意味するので、空の出力も nil でない空として返す。
+	return append([]byte{}, out...), err
 }
 
 // buildCanaryRepo は、dir にリポジトリを建て、空の base の commit と、偽の資格情報 credentials を足す commit を
