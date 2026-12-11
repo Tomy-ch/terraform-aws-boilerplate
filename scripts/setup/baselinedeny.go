@@ -80,6 +80,7 @@ type baselineDenyDecl struct {
 	sharing  string
 	scanning registryScanning
 	used     []string
+	home     string
 }
 
 // denyNames は、確かめの要求が名指す値。
@@ -426,6 +427,7 @@ func readBaselineDenyDecl(o options) (baselineDenyDecl, error) {
 		return baselineDenyDecl{}, err
 	}
 
+	d.home = home
 	d.used = []string{home}
 	if home != "us-east-1" {
 		d.used = append(d.used, "us-east-1")
@@ -799,8 +801,8 @@ func overlapProblems(d baselineDenyDecl, plan denyPlan, p denyProbe, n denyNames
 	return problems
 }
 
-// requireBaselineDenyCaller は、資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションであることを確かめ、
-// 書き込む先を出す。崩れていれば、試しの要求を1つも打たずに止める。
+// requireBaselineDenyCaller は、資格情報が、ACTIVE で共有の parameter の sandbox の ID を持つアカウントの break-glass の role の
+// セッションであることを確かめ、書き込む先を出す。崩れていれば、試しの要求を1つも打たずに止める。
 func requireBaselineDenyCaller(o options, c *client, profile string, w io.Writer) error {
 	if o.env != stagingEnv {
 		return xerrors.Wrap(errPrecondition, "-env は "+stagingEnv+" だけを受けます")
@@ -811,21 +813,13 @@ func requireBaselineDenyCaller(o options, c *client, profile string, w io.Writer
 		return err
 	}
 
-	s, err := readSandboxSession(c, o.project, d.org.breakGlassRole, false)
+	s, err := readSandboxSession(c, o.project, d.org.breakGlassRole, d.home, false)
 	if err != nil {
 		return err
 	}
 
-	if !s.role {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+d.org.breakGlassRole+" のセッションではありません")
-	}
-
-	if s.accountErr != nil {
-		return s.accountErr
-	}
-
-	if !s.account {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	if err := s.require(profile, d.org.breakGlassRole); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, d.org.breakGlassRole, s.want)

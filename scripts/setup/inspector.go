@@ -177,52 +177,6 @@ func failedWithCode(err error, code, operation string) bool {
 	return ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == code && fields[2].Value == operation
 }
 
-// hasInspectorRole は、資格情報のアカウントに Inspector の service-linked role が在るか。無いと読むのは、失敗の error code が
-// NoSuchEntity のときだけで、RoleName の違う応答は errAWSResponse。
-func hasInspectorRole(c *client) (bool, error) {
-	var role struct {
-		Role struct {
-			RoleName string `json:"RoleName"`
-		} `json:"Role"`
-	}
-
-	err := c.read(&role, "iam", "get-role", "--role-name", inspectorRole)
-	if err == nil {
-		if role.Role.RoleName != inspectorRole {
-			return false, xerrors.Wrap(errAWSResponse, "iam get-role: "+inspectorRole+" の RoleName がありません")
-		}
-
-		return true, nil
-	}
-
-	if failedWithCode(err, noSuchEntity, "GetRole") {
-		return false, nil
-	}
-
-	return false, err
-}
-
-// inspectorPolicyTypeStatus は、root での INSPECTOR_POLICY の状態。型が一覧に無ければ「無い」。Status の欠けた型と、
-// 同じ型の重複は errAWSResponse。
-func inspectorPolicyTypeStatus(root orgRoot) (string, error) {
-	status := "無い"
-	seen := false
-
-	for _, p := range root.PolicyTypes {
-		if p.Type != inspectorPolicyType {
-			continue
-		}
-
-		if p.Status == "" || seen {
-			return "", xerrors.Wrap(errAWSResponse, "organizations list-roots: "+inspectorPolicyType+" の Status が無いか、型が重複しています")
-		}
-
-		status, seen = p.Status, true
-	}
-
-	return status, nil
-}
-
 type inspectorAdmin struct {
 	AccountID string `json:"accountId"`
 	Status    string `json:"status"`
@@ -341,7 +295,7 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 		r.check(same, fmt.Sprintf("%s の Inspector の委任管理者が %s（%s）だけで ENABLED（今: %s）", region, name, admin.ID, joinOrNone(now)))
 	}
 
-	hasRole, err := hasInspectorRole(c)
+	hasRole, err := hasServiceRole(c, inspectorRole)
 	if err != nil {
 		return err
 	}
@@ -358,7 +312,7 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	status, err := inspectorPolicyTypeStatus(root)
+	status, err := policyTypeStatus(root, inspectorPolicyType)
 	if err != nil {
 		return err
 	}

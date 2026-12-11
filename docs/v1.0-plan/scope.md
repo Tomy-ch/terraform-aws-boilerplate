@@ -272,7 +272,7 @@ AWSサービスへの到達はVPC Endpointを使い、NATを要しない（第9.
 | Network | `dns-zone` | 環境ごとのサブドメインのRoute53 Hosted Zone。prdは親のzoneとdev / stgへの委任を持つ。zoneの置換をplanで止める。レコードは、それが指す先を持つusecaseが書く。公開DNSのクエリログとDNSSECの署名を持ち、Log Group・鍵・alarmはus-east-1に置く。常駐層（#94） |
 | Security | `organization-baseline` | AWS Organizations、SCP、IAM Identity Center（人間のSSOログイン）。第10.1節のアカウント構成を構築する |
 | Security | `account-baseline` | アカウント単位の安全側の設定。S3 Public Access Block、EBS既定暗号化、VPC Block Public Access、EMRのblock public access、SSM documentの公開共有のブロックとAutomationのログ、IAM Access Analyzer（外部アクセス）、AWS Configの記録、セキュリティの代替連絡先、メンバーのpassword policy。全アカウントのworkload rootから呼ぶ |
-| Security | `security-tooling` | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織）、Inspector、Security Hub、検知の通知（#473）。Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
+| Security | `security-tooling` | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織）、Inspector、Security Hub、検知の通知（#473）。GuardDutyと保護プラン、Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
 | Security | `audit-evidence` | 監査証跡（CloudTrail等）の改ざん防止保管。S3 Object Lock、長期保持、アクセス記録 |
 | Access | `operator-access` | SSM Session Managerのポートフォワーディング、ECS Exec。インバウンドを開けずに人間がprivate資源へ到達 |
 | Data | `data-refresh` | 本番（prd）→stgへの一方向のデータ同期。DBはBE提供のマスキングJobを必須とし、公開画像はコピー、非公開画像は同期しない（第9.6節）。既定は無効 |
@@ -490,7 +490,7 @@ SCPによる方向の強制は、ライブで逆流を試して確かめない�
 ### 10.2 sandbox運用
 
 - **予算:** 月1万円程度。検証リソースは常駐させず、検証後に即座に破棄する。
-- **常駐層:** `state-backend`、`deployment-identity`、`dns-zone`、`image-registry`、`organization-baseline`（管理アカウント側）、`finops`、`ops-notification`、GuardDuty（組織の委任管理者が全アカウントで有効にする。sandboxも含む）、Inspector（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）。
+- **常駐層:** `state-backend`、`deployment-identity`、`dns-zone`、`image-registry`、`organization-baseline`（管理アカウント側）、`finops`、`ops-notification`、GuardDuty（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）、Inspector（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）。
 - **定期plan:** 常駐層を含む各 root の drift 検知として、デプロイブランチの先頭の木を `terraform plan -detailed-exitcode` で毎日 plan する。終了コード2（宣言との差）か、plan の JSON の `resource_drift`（前回の state との差。ADR-0601 決定20 の一覧の属性を除く）があれば drift とする（ADR-0601 決定12）。デプロイブランチを持たない sandbox の木の決め方は、sandbox の apply の経路が決める。
 - **掃除CI:** 実環境テストの期待残存の照合（ADR-0401 決定16）が余剰とした resource だけを、aws-nuke（ekristen版）で定期的に消す。鍵の削除の予約は30日の待機で行う。照合の外のもの（常駐層を含む）は消さない。テストジョブの最後に常に実行するステップとして、残存検出も置く。
 - **越境検証でdev側に作る資源:** スナップショットの共有設定、KMSのkey grant等はテストのteardownで消し、残存検出をdev側にも掛ける。devはaws-nukeの対象にしない —— リリース経路の最初の段であり、丸ごと消してよい場所ではない。
@@ -598,7 +598,7 @@ moduleのIssueは適用経路を持たないため、完了条件を別に置く
 
 起票の規約とIssueの構成は、統括Issueに置く。
 
-**フェーズ1で解決した論点:** 通知Topicのアカウント配置（#97、第9.3節）。同一アカウント構成の扱い（#99、第10.1節。サポートしない）。検知の常駐（#86・#473、第10.2節。sandboxはGuardDuty（`security-tooling`）とInspector（有効化のpolicyは`organization-baseline`、中身は`security-tooling`）を常駐させ、Config（`account-baseline`）は常駐させない）。共有基盤の所有者（#94、第3節・第7節。資源ごとの専用usecaseを各環境のアカウントに置き、共有基盤用のアカウントは設けない）。コード実行許可リストの人間レビューの成立条件（#100。ADR-0103 の機械のゲートを保証とし、人のレビューは2人目のメンテナが加わるまで運用にとどめる）。コンテナイメージdigestの供給経路（#95、第9.4節・ADR-0601 決定20-23。発火側がTask定義のrevisionを登録してServiceを更新し、Terraformは`aws_ecs_service.task_definition`だけを無視する）。
+**フェーズ1で解決した論点:** 通知Topicのアカウント配置（#97、第9.3節）。同一アカウント構成の扱い（#99、第10.1節。サポートしない）。検知の常駐（#86・#473、第10.2節。sandboxはGuardDutyとInspector（どちらも有効化のpolicyは`organization-baseline`、中身は`security-tooling`）を常駐させ、Config（`account-baseline`）は常駐させない）。共有基盤の所有者（#94、第3節・第7節。資源ごとの専用usecaseを各環境のアカウントに置き、共有基盤用のアカウントは設けない）。コード実行許可リストの人間レビューの成立条件（#100。ADR-0103 の機械のゲートを保証とし、人のレビューは2人目のメンテナが加わるまで運用にとどめる）。コンテナイメージdigestの供給経路（#95、第9.4節・ADR-0601 決定20-23。発火側がTask定義のrevisionを登録してServiceを更新し、Terraformは`aws_ecs_service.task_definition`だけを無視する）。
 
 **フェーズ0で解決した論点:** 管理アカウントの作成前提（#130）、state Bucketのアカウント配置（#96）、メンバーアカウントのCI Roleとstateの用意（#142）—— いずれも #11 の横断決定による。層検査の入力形式と道具（#93）。常駐層usecaseの完了条件（#98、第11.1節）。stateの分割粒度（#83、ADR-0604）。
 

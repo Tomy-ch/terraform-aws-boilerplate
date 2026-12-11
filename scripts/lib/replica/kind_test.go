@@ -13,7 +13,7 @@ import (
 func TestKinds(t *testing.T) {
 	t.Parallel()
 
-	t.Run("公開の行に並べる順で23種類を返す", func(t *testing.T) {
+	t.Run("公開の行に並べる順で26種類を返す", func(t *testing.T) {
 		t.Parallel()
 
 		var names []string
@@ -26,7 +26,7 @@ func TestKinds(t *testing.T) {
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
 			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription", "ecr-repository",
-			"config-recorder", "config-delivery-channel",
+			"config-recorder", "config-delivery-channel", "events-rule", "events-target", "sqs-queue",
 		}, names)
 	})
 
@@ -48,7 +48,7 @@ func TestKinds(t *testing.T) {
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
 			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription", "ecr-repository",
-			"config-recorder", "config-delivery-channel",
+			"config-recorder", "config-delivery-channel", "events-rule", "events-target", "sqs-queue",
 		}, emptyOK)
 	})
 
@@ -87,6 +87,22 @@ func TestKinds(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"subnet", "route-table", "security-group", "vpc-endpoint"}, member)
+	})
+
+	t.Run("要素が region を書ける種類は7つだけ（rule・target・queue は run の region にだけ置く）", func(t *testing.T) {
+		t.Parallel()
+
+		var perRegion []string
+
+		for _, k := range Kinds() {
+			if k.PerRegion {
+				perRegion = append(perRegion, k.Name)
+			}
+		}
+
+		assert.Equal(t, []string{
+			"kms-key", "kms-alias", "sns-topic", "scheduler-schedule-group", "scheduler-schedule", "config-recorder", "config-delivery-channel",
+		}, perRegion)
 	})
 
 	t.Run("AccountRegionToken を書けるのは alarm だけ", func(t *testing.T) {
@@ -261,7 +277,7 @@ func TestKind_Form_addedKinds(t *testing.T) {
 		return re.MatchString
 	}
 
-	for _, kind := range []string{"log-group", "log-delivery-source", "log-delivery-destination", "cloudtrail-trail", "sns-topic", "ecr-repository"} {
+	for _, kind := range []string{"log-group", "log-delivery-source", "log-delivery-destination", "cloudtrail-trail", "sns-topic", "ecr-repository", "events-rule", "sqs-queue"} {
 		t.Run(kind+" は project と後ろの形だけを受け、AccountRegionToken を字面として読む", func(t *testing.T) {
 			t.Parallel()
 
@@ -397,4 +413,56 @@ func TestKind_Lead(t *testing.T) {
 			assert.Contains(t, re.String(), "^"+regexp.QuoteMeta(k.Lead("itsbabc1"))+"-", k.Name)
 		}
 	})
+}
+
+func TestReadDeclaration_events(t *testing.T) {
+	t.Parallel()
+
+	decl := func(kinds string) string {
+		return `{"usecase":"security-tooling","name_prefix":"itst","project_max_length":20,"fixture_vars":[],"kinds":{` + kinds +
+			`},"residue":[],"probes":["wiring"],"destroy":["clean"]}`
+	}
+
+	const (
+		rule   = `"events-rule":{"names":[{"name":"security-sec-guardduty","output":"rule_name"}],"delete":"none"}`
+		target = `"events-target":{"count":1,"delete":"none"}`
+		queue  = `"sqs-queue":{"names":[{"name":"security-sec-guardduty-dlq","output":"queue_name"}],"delete":"none"}`
+	)
+
+	t.Run("rule・target・queue を受け、target の数は rule の1つあたりの数に rule の数を掛けた数", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, decl(rule+","+target+","+queue))
+		require.NoError(t, err)
+		assert.Equal(t, 1, d.Count("events-target"))
+		assert.Zero(t, d.Recorded("events-target"))
+		assert.Equal(t, []string{"events-rule", "events-target", "sqs-queue"}, d.DeclaredKinds())
+	})
+
+	t.Run("rule 2つ・rule の1つあたり 3 の target は 6", func(t *testing.T) {
+		t.Parallel()
+
+		rules := `"events-rule":{"names":[{"name":"security-a","output":"a_name"},{"name":"security-b","output":"b_name"}],"delete":"none"}`
+
+		d, err := read(t, decl(rules+`,"events-target":{"count":3,"delete":"none"}`))
+		require.NoError(t, err)
+		assert.Equal(t, 6, d.Count("events-target"))
+		assert.Zero(t, d.Recorded("events-target"))
+	})
+
+	for name, c := range map[string]struct{ kinds, reason string }{
+		"rule の無い target":       {target + "," + queue, "kinds の events-target は、events-rule の宣言が要ります"},
+		"target の消し方が none でない": {rule + `,"events-target":{"count":1,"delete":"nuke"}`, "kinds の events-target の delete"},
+		"queue の消し方が none でない":  {`"sqs-queue":{"names":[{"name":"x","output":"queue_name"}],"delete":"nuke"}`, "kinds の sqs-queue の delete"},
+		"rule の要素が region を書く":  {`"events-rule":{"names":[{"name":"x","output":"rule_name","region":"us-east-1"}],"delete":"none"}`, "kinds の events-rule"},
+		"queue の要素が region を書く": {`"sqs-queue":{"names":[{"name":"x","output":"queue_name","region":"us-east-1"}],"delete":"none"}`, "kinds の sqs-queue"},
+	} {
+		t.Run(name+"は誤り", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, decl(c.kinds))
+			require.ErrorIs(t, err, ErrDeclaration)
+			assert.ErrorContains(t, err, c.reason)
+		})
+	}
 }

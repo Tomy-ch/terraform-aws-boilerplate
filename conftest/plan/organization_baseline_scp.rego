@@ -20,9 +20,9 @@ task_actions := {lower(a) | some a in object.get(ob, "assume_root_task_actions",
 break_glass := object.get(ob, "break_glass", {})
 
 # 規則が名指しで読む policy と OU。宣言から消えると、その規則が黙るので、必須として列挙する。
-required_policies := statement_policies | {"inspector-scans"}
+required_policies := statement_policies | {"inspector-scans", "guardduty-enablement"}
 
-# 文書が Statement を持つ policy。Inspector の policy の文書は Statement を持たない。
+# 文書が Statement を持つ policy。Inspector と GuardDuty の policy の文書は Statement を持たない。
 statement_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
@@ -32,6 +32,9 @@ statement_policies := {
 
 # Inspector の policy の宣言（organization-baseline/ADR-0101 決定13、security-tooling/ADR-0401 決定2）。
 inspector_decl := object.get(ob, "inspector", null)
+
+# GuardDuty の policy の宣言（organization-baseline/ADR-0101 決定14、security-tooling/ADR-0402 決定2）。
+guardduty_decl := object.get(ob, "guardduty", null)
 
 # リージョンの集合は repository-wide/ADR-0209 の写し（data.policy_plan.default_regions。正は modules/default-regions）。
 default_region_list := object.get(object.get(data.policy_plan, "default_regions", {}), "aws", null)
@@ -69,6 +72,20 @@ target_names[id] := env if {
 	is_string(id)
 }
 
+# 管理アカウントへの直の付けは Management と読む（organization-baseline/ADR-0101 決定14）。メンバーのアカウントの ID と重なる
+# 宣言の組み立ての誤りは PLAN-ORG-00 が拒み、名前を2つ持たせない。
+management_id := organization.master_account_id
+
+management_is_member if {
+	some a in accounts
+	after(a.address).id == management_id
+}
+
+target_names[management_id] := "Management" if {
+	is_string(management_id)
+	not management_is_member
+}
+
 policy_ids[id] := key if {
 	some key, address in policy_addresses
 	id := after(address).id
@@ -85,7 +102,7 @@ statements(key) := lib.statements(content(key))
 # Statement の無い文書でも件数を数えられる形。statements(key) は Statement が無いと未定義になり、規則ごと黙る。
 statement_count(key) := count(lib.as_array(object.get(content(key), "Statement", [])))
 
-policy_types := {"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"}
+policy_types := {"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "GUARDDUTY_POLICY"}
 
 policy_changes contains c if {
 	some c in lib.changes
@@ -97,10 +114,21 @@ attachment_changes contains c if {
 	c.rc.type == "aws_organizations_policy_attachment"
 }
 
-attachments contains {"address": c.rc.address, "policy": policy_ids[pid], "target": object.get(target_names, tid, tid)} if {
+attachments contains {"address": c.rc.address, "policy": policy_ids[pid], "target": object.get(target_names, tid, unresolved_target(tid))} if {
 	some c in attachment_changes
 	pid := c.rc.change.after.policy_id
 	tid := c.rc.change.after.target_id
+}
+
+# 名前へ戻せない付け先の ID は、その文字列のまま読む。宣言の付け先の名前と同じ文字列（Root・Management・OU・env の名前）は、
+# plan の値から解けた名前と取り違えないよう印を付ける。Management は master_account_id との一致からだけ生まれる。
+unresolved_target(tid) := sprintf("%s（付け先の ID として解けない）", [tid]) if declared_target_name(tid)
+
+unresolved_target(tid) := tid if not declared_target_name(tid)
+
+declared_target_name(n) if {
+	some _, names in declared_targets
+	n in names
 }
 
 attached_targets(key) := {a.target | some a in attachments; a.policy == key}
@@ -141,7 +169,7 @@ deny contains msg if {
 deny contains msg if {
 	some c in policy_changes
 	not object.get(c.rc.change.after, "type", null) in policy_types
-	msg := sprintf("[PLAN-ORG-00] policy %s の種類が SCP・RCP・EC2 の declarative policy・Inspector の policy のどれでもないか、plan で決まりません", [c.rc.address])
+	msg := sprintf("[PLAN-ORG-00] policy %s の種類が SCP・RCP・EC2 の declarative policy・Inspector の policy・GuardDuty の policy のどれでもないか、plan で決まりません", [c.rc.address])
 }
 
 deny contains msg if {
@@ -154,6 +182,17 @@ deny contains msg if {
 	is_object(object.get(data.policy_plan, "organization_baseline", null))
 	not strings_nonempty(default_region_list)
 	msg := "[PLAN-ORG-00] 宣言 default_regions.aws が無いか、空か、文字列の並びではありません"
+}
+
+deny contains msg if {
+	management_is_member
+	msg := "[PLAN-ORG-00] 組織の管理アカウントの ID が、宣言のメンバーアカウントの ID と同じです"
+}
+
+deny contains msg if {
+	is_object(object.get(data.policy_plan, "organization_baseline", null))
+	not guardduty_decl_valid
+	msg := "[PLAN-ORG-00] 宣言 organization_baseline.guardduty の features（foundational を含み runtime_monitoring を含まない、重複と空の文字列の無い並び）か runtime_agents（重複と空の文字列の無い並び）が無いか、形が違います"
 }
 
 strings_nonempty(xs) if {
@@ -171,6 +210,25 @@ strings(xs) if {
 inspector_decl_valid if {
 	strings_nonempty(inspector_decl.scan_types)
 	strings(inspector_decl.lambda_code_unavailable_regions)
+}
+
+# runtime_monitoring を常に有効にするので、同じブロックに foundational が要る（Organizations User Guide の GuardDuty
+# policy syntax の "Within any block, foundational must be enabled if any other feature in that same block is enabled."）。
+# 期待のブロックは並びを object にして組むので、重複・空の文字列・features の中の runtime_monitoring は object の中で消える。
+# 組む前に拒む。
+guardduty_decl_valid if {
+	unique_names(guardduty_decl.features)
+	"foundational" in guardduty_decl.features
+	not "runtime_monitoring" in guardduty_decl.features
+	unique_names(guardduty_decl.runtime_agents)
+}
+
+unique_names(xs) if {
+	strings_nonempty(xs)
+	every x in xs {
+		x != ""
+	}
+	count(xs) == count({x | some x in xs})
 }
 
 deny contains msg if {
@@ -421,6 +479,28 @@ stacksets_exec_protected if {
 	every a in {"iam:create*", "iam:update*", "iam:put*", "iam:attach*", "iam:passrole"} {
 		a in lib.lower_all(s.Action)
 	}
+}
+
+# メンバーの IAM Identity Center の role と SAML provider への書き込みの拒否（organization-baseline/ADR-0101 決定5）。PolicyStaging で
+# 試す間は protect-identity-center-roles に、広げた後は protect-governance-roles に在る。
+identity_center_resources := {"arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", "arn:aws:iam::*:saml-provider/AWSSSO_*"}
+
+identity_center_actions := {"iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"}
+
+deny contains msg if {
+	content("protect-governance-roles")
+	some resource in identity_center_resources
+	not identity_center_protected(resource)
+	msg := sprintf("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、%s への書き込みの動詞（%v）を条件なしに拒む文がありません", [resource, sort(identity_center_actions)])
+}
+
+identity_center_protected(resource) if {
+	some key in {"protect-identity-center-roles", "protect-governance-roles"}
+	some s in statements(key)
+	s.Effect == "Deny"
+	s.Resource == resource
+	not s.Condition
+	{a | some a in lib.as_array(s.Action)} == identity_center_actions
 }
 
 deny contains msg if {
@@ -938,7 +1018,7 @@ detection_key_aliases := {
 }
 
 # Resource "*" の文が拒んでよいサービス。ほかのサービスの Action を拒むと、sandbox の掃除を妨げる。
-detection_wildcard_services := {"guardduty", "inspector2", "securityhub", "config"}
+detection_wildcard_services := {"guardduty", "inspector2", "macie2", "securityhub", "config"}
 
 detection_required contains [a, "any"] if {
 	some a in {
@@ -950,6 +1030,14 @@ detection_required contains [a, "any"] if {
 		"inspector2:createfilter", "inspector2:disable", "inspector2:disassociatemember", "inspector2:enable",
 		"inspector2:updateconfiguration", "inspector2:updateec2deepinspectionconfiguration", "inspector2:updatefilter",
 		"inspector2:updateorgec2deepinspectionconfiguration", "inspector2:updateorganizationconfiguration",
+		"macie2:batchupdateautomateddiscoveryaccounts", "macie2:createallowlist", "macie2:createfindingsfilter",
+		"macie2:deletemember", "macie2:disablemacie", "macie2:disassociatefromadministratoraccount",
+		"macie2:disassociatefrommasteraccount", "macie2:disassociatemember", "macie2:enablemacie",
+		"macie2:putclassificationexportconfiguration", "macie2:putfindingspublicationconfiguration",
+		"macie2:updateallowlist", "macie2:updateautomateddiscoveryconfiguration", "macie2:updateclassificationscope",
+		"macie2:updatefindingsfilter", "macie2:updatemaciesession", "macie2:updatemembersession",
+		"macie2:updateorganizationconfiguration", "macie2:updateresourceprofile", "macie2:updateresourceprofiledetections",
+		"macie2:updatesensitivityinspectiontemplate",
 		"securityhub:batchdisablestandards", "securityhub:batchupdateautomationrules",
 		"securityhub:batchupdatestandardscontrolassociations", "securityhub:createautomationrule",
 		"securityhub:createfindingaggregator", "securityhub:deleteconfigurationpolicy", "securityhub:deletefindingaggregator",
@@ -1273,7 +1361,7 @@ deny contains msg if {
 
 deny contains msg if {
 	inspector_doc
-	not is_object(enablement)
+	not is_object(object.get(object.get(inspector_doc, "inspector", {}), "enablement", null))
 	msg := sprintf("[PLAN-ORG-13] %s の文書の enablement が object ではありません", [inspector_key])
 }
 
@@ -1364,6 +1452,72 @@ deny contains msg if {
 	extra := code_unavailable - region_set
 	count(extra) > 0
 	msg := sprintf("[PLAN-ORG-13] 宣言の lambda_code_unavailable_regions に default_regions.aws の外のリージョン %v があります", [extra])
+}
+
+# GuardDuty の有効化の policy（organization-baseline/ADR-0101 決定14。保護プランとリージョンは security-tooling/ADR-0402
+# 決定2・3）。リージョンのブロックは default を継がないので、どのブロックも宣言の保護プランをすべて持つ。
+guardduty_key := "guardduty-enablement"
+
+guardduty_changes := [c | some c in policy_changes; object.get(c.rc.change.after, "type", null) == "GUARDDUTY_POLICY"]
+
+# 付けずに作った2個目は PLAN-ORG-01 に現れないので、種類で数える（PLAN-ORG-13 と同じ理由）。
+deny contains msg if {
+	some c in guardduty_changes
+	c.rc.address != object.get(policy_addresses, guardduty_key, "")
+	msg := sprintf("[PLAN-ORG-14] GuardDuty の policy %s が、宣言の %s ではありません", [c.rc.address, guardduty_key])
+}
+
+deny contains msg if {
+	policy_addresses[guardduty_key]
+	count([c | some c in guardduty_changes; c.rc.address == policy_addresses[guardduty_key]]) != 1
+	msg := sprintf("[PLAN-ORG-14] 宣言の %s が、種類 GUARDDUTY_POLICY の policy として入力にちょうど1つありません", [guardduty_key])
+}
+
+guardduty_doc := content(guardduty_key)
+
+guardduty_enablement := guardduty_doc.guardduty.enablement
+
+enabled_status := {"status": {"@@assign": "enabled"}}
+
+guardduty_block := object.union(
+	{f: enabled_status | some f in guardduty_decl.features},
+	{"runtime_monitoring": object.union(enabled_status, {"additional_configuration": {a: enabled_status | some a in guardduty_decl.runtime_agents}})},
+)
+
+deny contains msg if {
+	guardduty_doc
+	object.keys(guardduty_doc) != {"guardduty"}
+	msg := sprintf("[PLAN-ORG-14] %s の文書の最上位が guardduty だけではありません（%v）", [guardduty_key, object.keys(guardduty_doc)])
+}
+
+deny contains msg if {
+	guardduty_doc
+	object.keys(object.get(guardduty_doc, "guardduty", {})) != {"enablement"}
+	msg := sprintf("[PLAN-ORG-14] %s の文書の guardduty が enablement だけを持ちません", [guardduty_key])
+}
+
+deny contains msg if {
+	guardduty_doc
+	not is_object(object.get(object.get(guardduty_doc, "guardduty", {}), "enablement", null))
+	msg := sprintf("[PLAN-ORG-14] %s の文書の enablement が object ではありません", [guardduty_key])
+}
+
+# ブロックは使うリージョンだけ（repository-wide/ADR-0209 決定1・8）。default は集合の外と将来のリージョンに当たるので置かない。
+deny contains msg if {
+	count(declared_used_regions) > 0
+	is_object(guardduty_enablement)
+	got := object.keys(guardduty_enablement)
+	got != declared_used_regions
+	msg := sprintf("[PLAN-ORG-14] %s のブロック %v が使うリージョン %v と違います（余分 %v、不足 %v）", [guardduty_key, got, declared_used_regions, got - declared_used_regions, declared_used_regions - got])
+}
+
+# 値は @@assign の enabled だけ。disabled と子の policy の演算子の制限は置かない（security-tooling/ADR-0402 決定4）。
+deny contains msg if {
+	guardduty_decl_valid
+	is_object(guardduty_enablement)
+	some region, block in guardduty_enablement
+	block != guardduty_block
+	msg := sprintf("[PLAN-ORG-14] %s の %s のブロックが、宣言の保護プランと agent の管理をすべて @@assign の enabled で持つ形と違います", [guardduty_key, region])
 }
 
 # 使うリージョンの外への要求の拒否（repository-wide/ADR-0209、organization-baseline/ADR-0101）。宣言 unused_regions の

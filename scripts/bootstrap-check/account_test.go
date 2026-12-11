@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"terraform-aws-boilerplate/scripts/lib/fakeexec"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,7 +126,9 @@ func newFake(t *testing.T, override map[string]awsResult) *fakeAWS {
 }
 
 func accountDeps(f *fakeAWS) deps {
-	return deps{aws: f.fn, getenv: func(k string) string {
+	list, read := fakeTree(tree(cleanMain, cleanProviders))
+
+	return deps{aws: f.fn, listDir: list, readFile: read, getenv: func(k string) string {
 		if k == "AWS_PROFILE" {
 			return "tabp-bootstrap"
 		}
@@ -134,7 +137,7 @@ func accountDeps(f *fakeAWS) deps {
 	}}
 }
 
-var accountOpts = accountOptions{project: testProject, region: testRegion}
+var accountOpts = accountOptions{project: testProject, region: testRegion, tfBase: "."}
 
 func runAccount(t *testing.T, f *fakeAWS) ([]string, error) {
 	t.Helper()
@@ -246,7 +249,16 @@ func Test_parseAccountArgs(t *testing.T) {
 		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r"})
 
 		require.NoError(t, err)
-		assert.Equal(t, accountOptions{project: "p", region: "r"}, o)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "."}, o, "-tf-base を省けば .")
+	})
+
+	t.Run("-tf-base を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseAccountArgs([]string{"-project", "p", "-region", "r", "-tf-base", "x/y"})
+
+		require.NoError(t, err)
+		assert.Equal(t, accountOptions{project: "p", region: "r", tfBase: "x/y"}, o)
 	})
 
 	for name, args := range map[string][]string{
@@ -254,6 +266,7 @@ func Test_parseAccountArgs(t *testing.T) {
 		"project が無い": {"-region", "r"},
 		"region が無い":  {"-project", "p"},
 		"region が空":   {"-project", "p", "-region", ""},
+		"tf-base が空":  {"-project", "p", "-region", "r", "-tf-base", ""},
 		"余分な位置引数":     {"-project", "p", "-region", "r", "x"},
 		"知らないフラグ":     {"-project", "p", "-region", "r", "-x"},
 	} {
@@ -458,7 +471,7 @@ func Test_query_object(t *testing.T) {
 		})
 	}
 
-	t.Run("terse なら、呼び出しの失敗の理由はエラーコードと、ARN を伏せた本文", func(t *testing.T) {
+	t.Run("terse なら、呼び出しの失敗の理由は許可の文法に当たる欄だけ", func(t *testing.T) {
 		t.Parallel()
 
 		q := newQuery(func(...string) awsResult {
@@ -469,7 +482,7 @@ func Test_query_object(t *testing.T) {
 		_, reason, err := q.object("iam", "get-x")
 
 		require.NoError(t, err)
-		assert.Equal(t, "呼び出しが失敗: AccessDenied: User: <arn>", reason)
+		assert.Equal(t, "呼び出しが失敗: kind=cli; operation=X; code=AccessDenied", reason)
 	})
 
 	t.Run("起動できなければ errAWSStart", func(t *testing.T) {
@@ -486,22 +499,30 @@ func Test_query_failure(t *testing.T) {
 	t.Parallel()
 
 	arnLine := "An error occurred (AccessDenied) when calling the X operation: User: arn:aws:sts::123456789012:assumed-role/r/s is not authorized"
+	validation := "An error occurred (ValidationError) when calling the SimulateCustomPolicy operation: Invalid value " +
+		"ContextKeyName=iam:PolicyARN,ContextKeyValues=arn:aws:iam::123456789012:policy/tabp-admin-ci-x,ContextKeyType=arn for key iam:PolicyARN (arn:aws:iam::aws:policy/AdministratorAccess) in 210987654321"
+	denied := "An error occurred (AccessDenied) when calling the SimulateCustomPolicy operation: User: arn:aws:sts::123456789012:assumed-role/r/s " +
+		"is not authorized to perform: iam:SimulateCustomPolicy because no identity-based policy allows the iam:SimulateCustomPolicy action"
 
 	for name, tc := range map[string]struct {
 		terse  bool
 		stderr string
 		want   string
 	}{
-		"terse でなければ stderr の1行目":          {false, "\n" + arnLine + "\nmore", arnLine},
-		"terse ならエラーコードと、ARN を伏せて1行に縮めた本文": {true, "\n" + arnLine + "\nmore", "AccessDenied: User: <arn> is not authorized more"},
-		"terse で、本文の context の entry・ARN・12桁の数字を伏せる": {true,
-			"An error occurred (ValidationError) when calling the SimulateCustomPolicy operation: Invalid value " +
-				"ContextKeyName=iam:PolicyARN,ContextKeyValues=arn:aws:iam::123456789012:policy/tabp-admin-ci-x,ContextKeyType=arn for key iam:PolicyARN (arn:aws:iam::aws:policy/AdministratorAccess) in 210987654321",
-			"ValidationError: Invalid value <context> for key iam:PolicyARN (<arn>) in <account>"},
-		"terse で本文が無ければコードだけ":                      {true, "An error occurred (Throttling)", "Throttling"},
-		"terse で operation の前置きが無ければ、コードの後ろを本文にする": {true, "An error occurred (X): bad arn:aws:iam::123456789012:role/r", "X: : bad <arn>"},
-		"terse でエラーコードが無ければ、文を出さないことを述べる":          {true, "arn:aws:iam::123456789012:role/x", "エラーの文は出さない"},
-		"terse で stderr が空": {true, "", "エラーの文は出さない"},
+		"terse でなければ stderr の1行目":                      {false, "\n" + arnLine + "\nmore", arnLine},
+		"terse なら code と operation の欄だけで、本文を出さない":      {true, "\n" + arnLine + "\nmore", "kind=cli; operation=X; code=AccessDenied"},
+		"terse で、context の entry・ARN・12桁の数字を含む本文を出さない": {true, validation, "kind=cli; operation=SimulateCustomPolicy; code=ValidationError"},
+		"terse の AccessDenied は、拒否された Action と理由の種類を足す": {true, denied,
+			"kind=cli; operation=SimulateCustomPolicy; code=AccessDenied; action=iam:SimulateCustomPolicy; reason=implicit:identity-based"},
+		"terse で operation の文が無ければ、本文を出さずに伏せた欄を1と数える": {true, "An error occurred (Throttling)", "kind=cli; masked=1"},
+		"terse でエラーコードが無ければ、本文を出さずに伏せた欄を1と数える":        {true, "arn:aws:iam::123456789012:role/x", "kind=cli; masked=1"},
+		"terse で code が文法の長さを超えれば、文の形に当たらないとして伏せた欄を1と数える": {true,
+			"An error occurred (" + strings.Repeat("A", 65) + ") when calling the X operation: y", "kind=cli; masked=1"},
+		"terse で code が12桁の数字を含めば、その欄を伏せて数を足す": {true,
+			"An error occurred (Error123456789012) when calling the X operation: y", "kind=cli; operation=X; masked=1"},
+		"terse で code と operation の両方が12桁の数字を含めば、伏せた欄を2と数える": {true,
+			"An error occurred (Error123456789012) when calling the Op210987654321 operation: y", "kind=cli; masked=2"},
+		"terse で stderr が空白だけなら、kind だけで伏せた欄を数えない": {true, " \n", "kind=cli"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -514,30 +535,77 @@ func Test_query_failure(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 
 			if tc.terse {
-				for _, v := range []string{"arn:", "123456789012", "210987654321", "ContextKey", "tabp-admin-ci-x"} {
+				for _, v := range []string{"arn:", "123456789012", "210987654321", "ContextKey", "tabp-admin-ci-x", "User:"} {
 					assert.NotContains(t, got, v)
 				}
+
+				assert.True(t, publicdiag.Valid(publicdiag.Prefix+got), got)
 			}
 		})
 	}
+
+	t.Run("terse なら、stderr の文そのものを detail へ書く", func(t *testing.T) {
+		t.Parallel()
+
+		q := newQuery(nil, testRegion)
+		q.terse = true
+		q.detail = &bytes.Buffer{}
+
+		q.failure("\n" + validation + "\n")
+
+		assert.Equal(t, validation+"\n", q.detail.String())
+	})
+
+	t.Run("terse でなければ detail へ書かない", func(t *testing.T) {
+		t.Parallel()
+
+		q := newQuery(nil, testRegion)
+		q.detail = &bytes.Buffer{}
+
+		q.failure(arnLine)
+
+		assert.Empty(t, q.detail.String())
+	})
 }
 
-func Test_terseBody(t *testing.T) {
+func Test_query_keep(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ in, want string }{
-		"ARN を伏せる":             {"for arn:aws:iam::aws:policy/A, and arn:aws:s3:::b/k.", "for <arn>, and <arn>"},
-		"context の entry を伏せる": {"bad ContextKeyName=k,ContextKeyValues=v,ContextKeyType=string here", "bad <context> here"},
-		"12桁の数字を伏せる":           {"account 123456789012.", "account <account>."},
-		"改行と連続する空白を1つに縮める":     {"  a\n\tb   c\n", "a b c"},
-		"空": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	t.Run("同じ文は1度だけ書き、違う文は順に足す", func(t *testing.T) {
+		t.Parallel()
 
-			assert.Equal(t, tc.want, terseBody(tc.in))
-		})
-	}
+		q := newQuery(nil, testRegion)
+		q.detail = &bytes.Buffer{}
+
+		q.keep("a1\na2\n")
+		q.keep("b1\nb2")
+		q.keep("a1\na3")
+		q.keep("a1\n  a2")
+		q.keep("  a1\na2 ")
+		q.keep("a1\n  a2\n")
+
+		assert.Equal(t, "a1\na2\nb1\nb2\na1\na3\na1\n  a2\n", q.detail.String())
+	})
+
+	t.Run("空白だけの文は書かない", func(t *testing.T) {
+		t.Parallel()
+
+		q := newQuery(nil, testRegion)
+		q.detail = &bytes.Buffer{}
+
+		q.keep(" \n\t")
+
+		assert.Empty(t, q.detail.String())
+	})
+
+	t.Run("detail が無ければ書かずに戻る", func(t *testing.T) {
+		t.Parallel()
+
+		q := newQuery(nil, testRegion)
+
+		assert.NotPanics(t, func() { q.keep("a") })
+		assert.Nil(t, q.kept)
+	})
 }
 
 func Test_firstLine(t *testing.T) {
@@ -868,7 +936,7 @@ func Test_hasTag(t *testing.T) {
 func Test_checkAccount(t *testing.T) {
 	t.Parallel()
 
-	t.Run("すべて ok なら、見出し・15行・結果の行を出し、エラーを返さない", func(t *testing.T) {
+	t.Run("すべて ok なら、見出し・aws の15行と木の1行・結果の行を出し、エラーを返さない", func(t *testing.T) {
 		t.Parallel()
 
 		lines, err := runAccount(t, newFake(t, nil))
@@ -880,8 +948,42 @@ func Test_checkAccount(t *testing.T) {
 			want = append(want, "ok  "+d)
 		}
 
-		want = append(want, "# 結果: 15 件のうち NG 0 件")
+		want = append(want, "ok  "+treeCheckDesc, "# 結果: 16 件のうち NG 0 件")
 		assert.Equal(t, want, lines)
+	})
+
+	t.Run("-tf-base の木を読む（既定の . の木が ok でも、渡した根の木の NG を出す）", func(t *testing.T) {
+		t.Parallel()
+
+		d := accountDeps(newFake(t, nil))
+		d.listDir, d.readFile = fakeTree(map[string]string{
+			identityDir + "/main.tf":                cleanMain,
+			"base/" + identityDir + "/main.tf":      cleanMain,
+			"base/" + identityDir + "/providers.tf": memberProvider,
+		})
+
+		var stdout bytes.Buffer
+
+		code := execute([]string{"account", "-project", testProject, "-region", testRegion, "-tf-base", "base"}, &stdout, d)
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stdout.String(), "NG  "+treeCheckDesc+"（base/env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する）\n")
+	})
+
+	t.Run("木が立ち上げの中のアカウントを持てば、aws の確認がすべて ok でも NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		d := accountDeps(newFake(t, nil))
+		d.listDir, d.readFile = fakeTree(tree(cleanMain, memberProvider))
+
+		var out bytes.Buffer
+
+		err := checkAccount(accountOpts, &out, d)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+
+		require.ErrorIs(t, err, errMismatch)
+		assert.Equal(t, "NG  "+treeCheckDesc+"（env/admin/identity/providers.tf: provider aws.security が module の出力（module.organization_baseline）を参照する）", lines[len(lines)-2])
+		assert.Equal(t, "# 結果: 16 件のうち NG 1 件", lines[len(lines)-1])
 	})
 
 	t.Run("NG があれば差分のエラーを返し、理由は括弧で添える", func(t *testing.T) {
@@ -895,7 +997,7 @@ func Test_checkAccount(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Equal(t, "NG  1-0 アカウントが Paid plan", lines[1])
 		assert.Equal(t, "NG  2-1 連絡先に氏名・住所・電話番号が在る（呼び出しが失敗: An error occurred (AccessDenied)）", lines[8])
-		assert.Equal(t, "# 結果: 15 件のうち NG 2 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: 16 件のうち NG 2 件", lines[len(lines)-1])
 	})
 
 	t.Run("path 付きの user は最後の要素を名前にする", func(t *testing.T) {

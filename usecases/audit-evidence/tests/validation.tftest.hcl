@@ -318,3 +318,13 @@ run "rejects_guardduty_empty_detector" {
   }
   expect_failures = [var.writers]
 }
+
+run "rejects_bad_audit_reader_account_id" {
+  command = plan
+
+  variables {
+    audit_reader_account_id = "2222"
+  }
+
+  expect_failures = [var.audit_reader_account_id]
+}

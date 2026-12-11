@@ -51,11 +51,15 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
-# この root の aws-cn の配線は保ち、書き出し先の partition の確かめだけを aws にする。aws の外の partition で止まることは
-# usecases/security-tooling/tests/export.tftest.hcl が見る。
-override_data {
-  target = module.security_tooling.data.aws_partition.current
-  values = { partition = "aws" }
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
+}
+
+# security-tooling は使うリージョンの集合を持たない partition で plan を止める（usecases/security-tooling の README の unsupported）。
+# この root の配線だけを見るため、aws-cn の使うリージョンを仮に置く。
+override_module {
+  target  = module.security_tooling.module.default_regions
+  outputs = { used_by_partition = { "aws-cn" = toset(["cn-north-1"]) } }
 }
 
 # account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
@@ -92,5 +96,10 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
   assert {
     condition     = local.organization_trail_arn == "arn:aws-cn:cloudtrail:cn-north-1:222222222222:trail/tabp-organization"
     error_message = "取り込む組織の trail の ARN を、provider の partition と region と、組織の管理アカウントで組んでいません。"
+  }
+
+  assert {
+    condition     = local.macie_account_import_ids == { "cn-north-1" = "210987654321@cn-north-1" }
+    error_message = "取り込む Macie の session の ID を、security-tooling が置くリージョンと、apply するアカウントで組んでいません。"
   }
 }

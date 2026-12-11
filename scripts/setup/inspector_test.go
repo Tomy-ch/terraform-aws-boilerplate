@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path"
 	"path/filepath"
@@ -357,91 +356,6 @@ func Test_failedWithCode(t *testing.T) {
 		t.Parallel()
 		assert.False(t, failedWithCode(xerrors.New("An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity", "GetRole"))
 	})
-}
-
-func Test_hasInspectorRole(t *testing.T) {
-	t.Parallel()
-
-	has := func(t *testing.T, r awsResult) (bool, error) {
-		t.Helper()
-
-		return hasInspectorRole(testClient(newFakeAWS(t, map[string]awsResult{inspectorGetRole: r})))
-	}
-
-	t.Run("role が在れば true", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := has(t, ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`))
-		require.NoError(t, err)
-		assert.True(t, got)
-	})
-
-	t.Run("error code が NoSuchEntity なら false", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := has(t, fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: not found"))
-		require.NoError(t, err)
-		assert.False(t, got)
-	})
-
-	t.Run("拒否の詳細に NoSuchEntity が現れても、無いと読まずに errAWSFailed", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := has(t, fail(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"))
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.False(t, got)
-	})
-
-	for name, stdout := range map[string]string{
-		"RoleName の無い応答は": `{"Role":{}}`,
-		"別の role の応答は":    `{"Role":{"RoleName":"AWSServiceRoleForConfig"}}`,
-	} {
-		t.Run(name+" errAWSResponse", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := has(t, ok(stdout))
-			require.ErrorIs(t, err, errAWSResponse)
-		})
-	}
-}
-
-func Test_inspectorPolicyTypeStatus(t *testing.T) {
-	t.Parallel()
-
-	root := func(t *testing.T, types string) orgRoot {
-		t.Helper()
-
-		var r orgRoot
-		require.NoError(t, json.Unmarshal([]byte(`{"Id":"r-1","PolicyTypes":[`+types+`]}`), &r))
-
-		return r
-	}
-
-	for name, tc := range map[string]struct{ types, want string }{
-		"型が一覧に無ければ「無い」":   {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"}`, "無い"},
-		"一覧が空なら「無い」":      {``, "無い"},
-		"型が在れば、その Status": {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"PENDING_ENABLE"}`, "PENDING_ENABLE"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := inspectorPolicyTypeStatus(root(t, tc.types))
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-
-	for name, types := range map[string]string{
-		"Status の無い型は": `{"Type":"INSPECTOR_POLICY"}`,
-		"同じ型が2つ在れば":    `{"Type":"INSPECTOR_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}`,
-	} {
-		t.Run(name+" errAWSResponse", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := inspectorPolicyTypeStatus(root(t, types))
-			require.ErrorIs(t, err, errAWSResponse)
-		})
-	}
 }
 
 func Test_inspectorAdmins(t *testing.T) {

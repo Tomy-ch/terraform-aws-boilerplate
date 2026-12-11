@@ -179,7 +179,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
 #### 2-5. メンバーアカウントのメールを置く
 
-段4 の apply は、メンバーアカウント（security・log-archive・dev・stg・prd・sandbox）も作る。`env/admin/identity` が立ち上げの中のメンバーアカウントの module を呼んでいる間（[メンバーアカウントの立ち上げ 手順書](member-bootstrap.md)）は、新しいアカウントの段2-4 を行えない。その provider がまだ無いアカウントの ID を読むためである。段2 の plan はそのメールを管理アカウントの parameter から読むので、parameter が無いと落ちる。[organization-baseline 手順書](organization-baseline.md#38-メンバーアカウントを作る) の手順1-3 を行う。
+段4 の apply は、メンバーアカウント（security・log-archive・dev・stg・prd・sandbox）も作る。`env/admin/identity` が立ち上げの中のメンバーアカウントの module を呼んでいる間（[メンバーアカウントの立ち上げ 手順書](member-bootstrap.md)）は、新しいアカウントの段2-4 を行えない。その provider がまだ無いアカウントの ID を読むためである（[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定8）。`make bootstrap-check-account` の最後の確認の行（`段2-4 の前提 …`）が、木がその間でないことを確かめる。段2 の plan はそのメールを管理アカウントの parameter から読むので、parameter が無いと落ちる。[organization-baseline 手順書](organization-baseline.md#38-メンバーアカウントを作る) の手順1-3 を行う。
 
 ### 段1. state Bucket を作る
 
@@ -327,7 +327,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
    make deploy-branch-exists DEPLOY_ENV=admin
    ```
 
-   `bootstrap-verify` が `NG 0 件` で終了コード 0、`deploy-branch-exists` が終了コード 0 なら次へ。`bootstrap-verify` に NG があれば**止まり**、誰がなぜ作ったかを確かめる。`import` で取り込まない。`deploy-branch-exists` が失敗すれば apply せず、[適用前の準備](#適用前の準備)の `admin` の作成に戻る。
+   `bootstrap-verify` が `NG 0 件` で終了コード 0、`deploy-branch-exists` が終了コード 0 なら次へ。`bootstrap-verify` に NG があれば**止まり**、誰がなぜ作ったかを確かめる。`import` で取り込まない。ただし、[トラブルシューティング](#トラブルシューティング)の Chatbot と GuardDuty の service-linked role の行のとおり、取得に成功して期待の ARN と path を確かめた role を取り込む commit を積んだ後は、その行の NG で、今回の理由が `エラーが返らなかった` のものだけが残ってよい。ほかの理由（`NoSuchEntity ではないエラー` など）なら止まる。GuardDuty の role は、加えて段2 の plan で取り込みだけで更新が 0 件であることを確かめてから進む。`deploy-branch-exists` が失敗すれば apply せず、[適用前の準備](#適用前の準備)の `admin` の作成に戻る。
 
 #### plan と承認
 
@@ -357,7 +357,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
    make bootstrap-verify PROFILE=tabp-bootstrap STAGE=before-apply
    ```
 
-   `NG 0 件` で終了コード 0 なら次へ。NG があれば止まる（やり直しの途中なら[トラブルシューティング](#段4-の-apply-が失敗した)へ）。
+   `NG 0 件` で終了コード 0 なら次へ。NG があれば止まる（やり直しの途中なら[トラブルシューティング](#段4-の-apply-が失敗した)へ）。取り込みの commit を積んだ Chatbot と GuardDuty の service-linked role の行の NG で、今回の理由が `エラーが返らなかった` のものだけは残ってよい。ほかの理由なら止まる。そのときは、その role ごとに、その address が state に在るかで分けて確かめてから次へ（段4 の apply が取り込みの前に落ちたか後に落ちたかは問わない）。state に在るかは、手順4 と同じ環境の設定（`env $unset_env AWS_PROFILE=tabp-bootstrap TF_CLI_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true CHECKPOINT_DISABLE=1`）で `terraform -chdir=env/admin/identity state show '<address>'` を打って確かめる。state に無ければ、この段の plan で、その role が `import` だけで、GuardDuty の role に更新が 0 件であること。state に在れば、`state show` の `arn` と `path` が期待の ARN と path で、この段の plan にその role の変更が無いこと。
 
 7. apply し、plan のファイルを消す。apply には `-lock=false` を付けない（lock を取る。ADR-0604 決定8）
 
@@ -572,13 +572,16 @@ IAM Identity Center を有効にした後（[organization-baseline.md](organizat
 | `ACCOUNT_ID が12桁ではありません`、`アカウント ID が12桁ではありません`、`一時 IAM user の資格情報ではありません`、`AWS_PROFILE が空です` | `make aws-login` をやり直し、`make` のターゲットから実行する。`make bootstrap-verify`・`make ci-trail`・`make sso-login` には `PROFILE=` を付ける（既定の profile を持たない） |
 | `環境に profile を迂回する資格情報の指定が在ります` | 名指された環境変数を外すか、`make bootstrap-check-account`・`make bootstrap-verify` から実行する（make が外す） |
 | `make bootstrap-verify` の NG に `（呼び出しが失敗: …）`・`（応答を読めない）`・`（state の鍵の ARN を読めない）` などの理由が添えられている | 確認の前提を読めていない。理由のエラーを見て資格情報と段の順序を確かめ、やり直す。理由の無い NG は、期待と実環境が違う |
-| `make bootstrap-check-account` に NG がある | `呼び出しが失敗` と添えられていれば、そのエラーを見て資格情報を確かめる。それ以外は行頭の番号の作業をやり直す。2-2 だけなら翌日に再実行する。2-4 だけなら 2-4 を行う |
+| `make bootstrap-check-account` に NG がある | `段2-4 の前提` の行で、理由が `bootstrapping に立ち上げの中のアカウントが` か `provider … が module の出力` なら、リポジトリを切った木が、メンバーアカウントの立ち上げの間の木である。立ち上げを閉じた後の木から切り直す（[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定8）。`bootstrapping が、リストの直書きではない` なら、その式の値を読む。空の集合なら `[]` と直書きにする。要素の在る集合なら立ち上げの間の木なので、上と同じく切り直す。集合でない値なら、式の誤りなので直す。`module が1つではない（0 個` なら、`organization-baseline` の呼び出しが無いか、その `source` が `../../../usecases/organization-baseline` を指していない。2個以上なら、理由が列挙する module のうち1つだけを残す。ほかの理由（読めない、HCL として読めない、読まない形のファイル、同じ名前の local、木の外を経る source）なら、理由が名指すファイルを直す。`呼び出しが失敗` と添えられていれば、そのエラーを見て資格情報を確かめる。それ以外は行頭の番号の作業をやり直す。2-2 だけなら翌日に再実行する。2-4 だけなら 2-4 を行う |
 | 2-4 で ARN が1つずつ表示されない、`make bootstrap-check-account` の 2-4 の行が `1つではない` を添える | AWS services monitor が無いか、ほかの SERVICE の monitor か、同じ monitor の subscription がほかに在る。どの monitor と subscription に tag を付けるかを決めずに止まり、コンソールの Cost Anomaly Detection の「Cost monitors」と「Alert subscriptions」の一覧を Pull Request に記録する |
 | 段1 の `make bootstrap-verify PROFILE=tabp-bootstrap STAGE=stage1` に NG がある、Bucket の名前や namespace を誤った | [段1 で NG が出た](#段1-で-ng-が出た) |
 | Terraform が `aws login` の認証情報を読めない | [aws login の認証情報を読めない](#aws-login-の認証情報を読めない) |
 | `make bootstrap-check-plan` に NG がある | [段2 の plan が一致しない](#段2-の-plan-が一致しない) |
 | `make bootstrap-check-plan` が `検証できません` で終わる | 示された理由を見る。init が済んでいなければ段2 の手順1 から、plan が失敗していれば原因を直して段2 の手順2 をやり直す |
 | `make bootstrap-verify PROFILE=tabp-bootstrap STAGE=before-apply` の `Chatbot の service-linked role がまだ無い` が NG | 段4 より前に Chatbot を使い、AWS が role を作っている。そのままでは段4 の apply が名前の重複で落ちる。role を消さず、`env/admin/identity/imports.tf` に `import` block（`to` は `module.deployment_identity.module.service_linked_roles.aws_iam_service_linked_role.chatbot[0]`、`id` は `arn:aws:iam::<アカウントID>:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot`）を足し、[`scripts/check-plan.expected`](scripts/check-plan.expected) の同じ address の行を `add` から `import` に替える commit を Pull Request に積んで、段2 からやり直す。この行の NG だけは残ってよい。段4 の apply の後、`import` block と期待値の行を戻す変更を別の Pull Request で merge する（[deployment-identity/ADR-0002](../../usecases/deployment-identity/docs/adr/0002-account-prerequisite-service-linked-roles.md) 決定4） |
+| `make bootstrap-verify PROFILE=tabp-bootstrap STAGE=before-apply` の `GuardDuty の service-linked role が無い` が NG で、理由が `NoSuchEntity ではないエラー` | role が在るかを読めていない。在ると読まず、取り込まない。理由のエラーコードが `AccessDenied` なら、段4 の実行者の profile の `iam:GetRole` の権限を確かめて直す。ほかのコード（`Throttling` など）なら、表示された原因に応じて直す。理由が `NoSuchEntity ではないエラー` だけでコードが出ないとき（標準エラーは表示されない）は、段4 と同じ profile で `aws iam get-role --role-name AWSServiceRoleForAmazonGuardDuty --profile tabp-bootstrap` を打ち直して標準エラーを確かめ、その原因を直す。そのうえで `STAGE=before-apply` を打ち直す |
+| `make bootstrap-verify PROFILE=tabp-bootstrap STAGE=before-apply` の `GuardDuty の service-linked role が無い` が NG で、理由が `エラーが返らなかった` | 段4 より前に管理アカウントで GuardDuty を有効にし、AWS が role を作っている。そのままでは段4 の apply が名前の重複で落ちる。role を消さない。先に `aws iam get-role --role-name AWSServiceRoleForAmazonGuardDuty --profile tabp-bootstrap` が成功し、`Role.Path` が `/aws-service-role/guardduty.amazonaws.com/` で、`Role.Arn` が管理アカウントの `role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty` であることを確かめる。違えば取り込まず、誰がなぜ作ったかを確かめる。確かめたら、`env/admin/identity` に `data "aws_partition" "current" {}` と `data "aws_caller_identity" "current" {}` を置き（`env/dev/identity/providers.tf` と同じ形）、`env/admin/identity/imports.tf` に `import` block（`to` は `module.organization_baseline.module.organization.aws_iam_service_linked_role.guardduty`、`id` は `"arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"`。アカウントの ID を書かない）を足し、`env/admin/identity/tests/imports.tftest.hcl` に取り込み先の override を足し、[`scripts/check-plan.expected`](scripts/check-plan.expected) の同じ address の行を `add` から `import` に替える commit を Pull Request に積んで、段2 からやり直す。段2 の plan で、その role が取り込みだけで、更新が 0 件であることを確かめる。更新が出たら、下の行へ進み、段4 へ進まない。段2・段4 の `STAGE=before-apply` は、この行の NG だけが残ってよい。段4 の apply の後、data source・`import` block・override・期待値の行を戻す変更を別の Pull Request で merge する（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定14） |
+| 上の行の取り込みの plan で、GuardDuty の service-linked role に更新（description か tag）が出る | Read は既に在る role の description と tag を state に読み、宣言はどちらも書かない。CI の role はその role の更新・tag を持たない。宣言に description や tag を足して合わせない（`internal/organization` の Unit Test が tag を持たないことを固定している）。apply せずに止まり、差分の属性と値を記録して、既に在る role の値を宣言の形へ戻すか、宣言を変える変更（ADR を伴う）にするかを所有者が決める。戻したら段2 の plan を取り直し、取り込みだけで更新が 0 件になってから段4 へ進む |
 | 段2・段4 で `unset_env` について「段1 の手順1 のブロックを先に実行する」と出る | 段1 の手順1 のブロックを実行し、同じシェルでやり直す |
 | 段4 の apply が失敗した、lock が残った | [段4 の apply が失敗した](#段4-の-apply-が失敗した) |
 | 段5 の CI の apply が失敗した | [段5 の CI の apply が失敗した](#段5-の-ci-の-apply-が失敗した) |
@@ -621,7 +624,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 | StackSet の作成が、組織への信頼アクセスが無いことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.5 を行い、commit を変えずに手順4 からやり直す |
 | 委任管理者の登録が `SERVICE_ACCESS_NOT_ENABLED` で失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.9 を行い、commit を変えずに手順4 からやり直す |
 | 共有の宛先（`aws_ram_principal_association`）の作成が、RAM の組織との共有が無効なことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.11 を行い、commit を変えずに手順4 からやり直す |
-| 組織の作成の中で、policy の種類（`INSPECTOR_POLICY`）の有効化が失敗した | やり直さずに止まり、エラーの全文と `terraform state list` の組織の行を Pull Request に記録して所有者に返す。組織の resource は、型を有効にする前に Inspector の信頼アクセスと委任管理者の指定が無いまま作られる。AWS がその順の有効化を拒むかは確かめていない（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) の保証範囲）。同じ commit でやり直しても同じ所で落ち、再開の手順はまだ無い |
+| 組織の作成の中で、policy の種類（`INSPECTOR_POLICY`・`GUARDDUTY_POLICY`）の有効化が失敗した | やり直さずに止まり、エラーの全文と `terraform state list` の組織の行を Pull Request に記録して所有者に返す。組織の resource は、型を有効にする前に Inspector と GuardDuty の信頼アクセスと委任管理者の指定が無いまま作られる。AWS がその順の有効化を拒むかは確かめていない（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) の保証範囲）。同じ commit でやり直しても同じ所で落ち、再開の手順はまだ無い |
 | その他のエラー | 原因を直した commit を同じ Pull Request に足し、手順4 からやり直す。記録も取り直す |
 | やり直しの手順6 で `before-apply` が NG を返す（Bucket Policy・lifecycle・state の鍵の alias・組織・break-glass の user・group・role など） | `terraform state list` で、前の apply が作ったものとして state に在るかを見る。在れば手順4 の plan の差分で確かめたことにする。無ければ、誰がなぜ置いたかを確かめるまで止まる |
 
@@ -656,7 +659,9 @@ aws s3api list-objects-v2 --bucket "$BUCKET" --expected-bucket-owner "$ACCOUNT_I
 
 | 失敗の類型 | 手段 |
 | --- | --- |
-| IAM の拒否（`AccessDenied`）、IAM の拒否を伴わない API の error | 診断の行。足りなければ `make ci-trail` |
+| IAM の拒否（`AccessDenied`） | 診断の行（拒否された Action と理由の種類）。足りなければ `make ci-trail` |
+| IAM の拒否を伴わない API の error（`BadRequestException`・`InvalidRequest` など） | 診断の行は error code までで、原因は AWS の message にある。全文を読む（[organization-baseline.md](organization-baseline.md) の「plan と apply の全文を読む」）。`make ci-trail` の `RAW=1` の errorMessage は空のことがある |
+| identity root の plan の、CI の role の文書の評価（`ci-permissions` の段）の aws の失敗 | 診断の欄（読めた error code・operation と、伏せた欄の数）。aws の error の文は、stderr が空でなく全文へ足せたとき全文の末尾にある |
 | 権限の反映の遅れ | `make ci-trail` の拒否の時刻を、同じ apply の権限の更新の成功の時刻と比べる |
 | 構成の条件の失敗、Terraform の error | 診断の行のファイルと行 |
 | 待ちの打ち切り、StackSets の中の失敗 | 診断の行の分類。StackSets はコンソールの「StackSets」のオペレーション |

@@ -115,6 +115,11 @@ run "outputs" {
   }
 
   assert {
+    condition     = module.organization.delegated_admin.service_regions == { for k in ["guardduty", "inspector2", "securityhub", "macie"] : k => module.default_regions.used_by_partition["aws"] }
+    error_message = "GuardDuty・Inspector・Security Hub・Macie の指定のリージョンが、それぞれ repository-wide/ADR-0209 の使うリージョンと違います。"
+  }
+
+  assert {
     condition     = output.bootstrapping_account_ids == {}
     error_message = "bootstrapping の既定（空）で、bootstrapping_account_ids が空になっていません。"
   }
@@ -298,6 +303,66 @@ run "inspector_regions_follow_used_regions" {
   assert {
     condition     = module.organization.inspector_regions.code == toset(["us-east-1"])
     error_message = "Inspector の policy の Lambda code のリージョンが、使うリージョンから提供の無いリージョンを引いた集合と違います。"
+  }
+}
+
+# provider のリージョンが us-east-1 なら、使うリージョンは us-east-1 の1つで、リージョンごとの指定もそこに1つずつ
+# （repository-wide/ADR-0209 決定8）。
+run "delegated_admin_in_us_east_1" {
+  command   = plan
+  state_key = "delegated_admin_in_us_east_1"
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-east-1" }
+  }
+
+  assert {
+    condition     = module.organization.delegated_admin.service_regions == { for k in ["guardduty", "inspector2", "securityhub", "macie"] : k => toset(["us-east-1"]) }
+    error_message = "provider のリージョンが us-east-1 のとき、GuardDuty・Inspector・Security Hub・Macie の指定が us-east-1 の1つずつになっていません。"
+  }
+}
+
+# GuardDuty の policy がブロックを持つリージョンは、usecase の root が default-regions から渡す使うリージョンで決まる
+# （repository-wide/ADR-0209、security-tooling/ADR-0402 決定3）。集合を差し替え、root が集合を literal で渡す形を見分ける。
+run "guardduty_regions_follow_used_regions" {
+  command   = plan
+  state_key = "inspector"
+
+  override_module {
+    target  = module.default_regions
+    outputs = { by_partition = { aws = toset(["ap-northeast-1", "us-east-1", "us-west-1"]) }, used_by_partition = { aws = toset(["us-east-1", "us-west-1"]) } }
+  }
+
+  assert {
+    condition     = module.organization.guardduty_policy.regions == toset(["us-east-1", "us-west-1"])
+    error_message = "GuardDuty の policy のリージョンのブロックが、default-regions の使うリージョンと違います。"
+  }
+}
+
+# PLAN-ORG-14 が引く写し（conftest/plan/decl.json）が、policies.tf の保護プランと agent の管理の一覧とずれないこと。
+run "guardduty_declaration_copy" {
+  command   = plan
+  state_key = "inspector"
+
+  assert {
+    condition     = jsondecode(file("${path.module}/../../conftest/plan/decl.json")).policy_plan.organization_baseline.guardduty == { features = module.organization.guardduty_policy.features, runtime_agents = module.organization.guardduty_policy.runtime_agents }
+    error_message = "conftest/plan/decl.json の organization_baseline.guardduty が、policies.tf の guardduty_features・guardduty_runtime_agents と違います。"
+  }
+}
+
+# 管理アカウントへの GuardDuty の policy の付けの順序（organization-baseline/ADR-0101 決定14）を、resource_order の宣言が持つこと。
+# 宣言から消すと、HCL の depends_on を外しても検査が赤にならない。
+run "management_attachment_order_declared" {
+  command   = plan
+  state_key = "inspector"
+
+  assert {
+    condition = toset([
+      for r in jsondecode(file("${path.module}/../../conftest/hcl/resource_order/decl.json")).resource_order_decl.rules : r.after
+      if r.module == "usecases/organization-baseline/internal/organization" && r.resource == "aws_organizations_policy_attachment.management"
+    ]) == toset(["aws_iam_service_linked_role.guardduty", "aws_guardduty_organization_admin_account.this"])
+    error_message = "conftest/hcl/resource_order/decl.json が、管理アカウントへの付けの、service-linked role と GuardDuty の委任管理者の指定の後の2つの順序を持ちません。"
   }
 }
 

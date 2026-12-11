@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,7 +37,8 @@ var (
 	errPlanPermNoDocs = xerrors.New("plan から文書を決められた CI の role が1つもありません。権限を評価できません")
 	errPlanPermDecl   = xerrors.New("Policy Test の宣言（conftest/plan/decl.json）を読めないか、出力の鍵の作成の宣言の形が違います。権限を評価できません")
 	// errCanary は、落ちるべき文書が NG にならないこと。評価器が文書を見ていないので、本走査をしない（ADR-0702 決定25）。
-	errCanary = xerrors.New("落ちるべき文書が simulate で NG になりません。権限を評価できません")
+	errCanary         = xerrors.New("落ちるべき文書が simulate で NG になりません。権限を評価できません")
+	errPlanPermDetail = xerrors.New("aws の error の文を -detail のファイルへ書けません")
 )
 
 type planPermOptions struct {
@@ -43,6 +46,7 @@ type planPermOptions struct {
 	decl    string
 	project string
 	region  string
+	detail  string
 }
 
 func parsePlanPermArgs(args []string) (planPermOptions, error) {
@@ -55,6 +59,7 @@ func parsePlanPermArgs(args []string) (planPermOptions, error) {
 	fs.StringVar(&o.decl, "decl", "", "")
 	fs.StringVar(&o.project, "project", "", "")
 	fs.StringVar(&o.region, "region", "", "")
+	fs.StringVar(&o.detail, "detail", "", "")
 
 	if err := fs.Parse(args); err != nil {
 		return planPermOptions{}, xerrors.Wrap(errUsage, err.Error())
@@ -668,8 +673,9 @@ func runCanary(q *query, n names, rows []simRow) error {
 	return nil
 }
 
-// checkPlanPermissions は、plan の文書を permissions の表で評価する。aws は sts・kms の describe-key と simulate だけを起動する。
-func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
+// checkPlanPermissions は、plan の文書を permissions の表で評価する。aws の失敗は許可の文法に当たる欄だけを出し、aws の
+// error の文そのものは、-detail が在ればそのファイルへ書く（CI では全文へ足され、公開のログには出ない。ADR-0602 決定13）。
+func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) (err error) {
 	profile, err := awsProfile(d.getenv)
 	if err != nil {
 		return err
@@ -697,6 +703,17 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 
 	q := newQuery(d.aws, o.region)
 	q.terse = true
+	q.detail = &bytes.Buffer{}
+
+	defer func() {
+		if o.detail == "" || q.detail.Len() == 0 {
+			return
+		}
+
+		if d.writeFile(o.detail, q.detail.Bytes(), 0o600) != nil {
+			err = errors.Join(err, errPlanPermDetail)
+		}
+	}()
 
 	r, err := q.call("text", "sts", "get-caller-identity", "--query", "Account")
 	if err != nil {
@@ -709,7 +726,7 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 
 	account := strings.TrimSpace(string(r.stdout))
 	if !accountID.MatchString(account) {
-		return xerrors.Wrapf(errNoAccount, "sts get-caller-identity の Account: %q", account)
+		return xerrors.Wrap(errNoAccount, "sts get-caller-identity の Account が12桁の数字ではない")
 	}
 
 	n := newNames(verifyOptions{project: o.project, region: o.region}, account)

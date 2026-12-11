@@ -51,7 +51,7 @@ plan-admin-identity: init-admin-identity
 
 .PHONY: bootstrap-check-account ## アカウントの準備（1-0 から 2-4）を一時 IAM user の資格情報で読んで確かめる（要 make aws-login）
 bootstrap-check-account:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_BOOTSTRAP_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) account -project $(TF_LOCAL_PROJECT) -region "$$region"
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_BOOTSTRAP_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) account -project $(TF_LOCAL_PROJECT) -region "$$region" -tf-base "$(TF_BASE)"
 
 # 人が渡す profile はレシピの本文に埋めず、字面のまま環境変数で渡す。空なら運用機構が aws を起動せずに失敗する。
 sso-login bootstrap-verify ci-trail leftovers-report-%: export LOCAL_PROFILE = $(call literal_value,PROFILE)

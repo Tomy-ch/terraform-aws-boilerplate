@@ -51,7 +51,7 @@ func Test_showInspectorStatus(t *testing.T) {
 		t.Parallel()
 
 		f := icWorld(t)
-		f.responses["organizations list-roots"+icOrg] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[]}]}`)
+		f.responses["organizations list-roots"+icOrg] = ok(`{"Roots":[{"Id":"r-r1ab","PolicyTypes":[]}]}`)
 		out, err := runShowInspectorStatus(t, f)
 		require.NoError(t, err)
 		assert.Contains(t, out, "Root での INSPECTOR_POLICY の状態: 無い")

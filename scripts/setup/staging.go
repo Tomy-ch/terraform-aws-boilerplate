@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -28,6 +30,10 @@ const (
 	// 集約の ID。
 	stagingDetectorID   = "00000000000000000000000000000000"
 	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
+	// stagingFindingsFilterID は、試しの要求が名指す Macie の findings filter の ID。要求の直前に、同じ ID の filter が
+	// 無いことを読む。公式の原文は ID の形を述べない。Macie が有効な sandbox で、UUID の形は ResourceNotFoundException、
+	// hyphen の無い 32 桁の hex は ValidationException（Invalid filter id provided.）を返した（2026-12-12、ap-northeast-1）。
+	stagingFindingsFilterID = "00000000-0000-0000-0000-000000000000"
 	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
 	configCLI = "configservice"
 	// securityHubNotEnabled は、Security Hub が有効でないアカウントで Security Hub の API が返す error code。
@@ -65,6 +71,7 @@ var stagingProbePlan = stagingPlan{
 		{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
+		{"DenyIdentityCenterRoleChange", "存在しない role は path を持たず、名前だけを取る要求では Resource に path が入らない。path を取る iam:CreateRole は打たない（所有者の決定、#821）。既存の Identity Center の role への要求は、Identity Center の保護より先に SCP の拒否が応答に出ることを確かめられない。文の形は PLAN-ORG-16 と Unit Test が見る"},
 		{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
 	},
 }
@@ -670,12 +677,49 @@ func findingAggregatorPre(c *client, n stagingNames) (string, error) {
 }
 
 // securityHubNotSubscribed は、describe-hub の失敗の行が、account が Security Hub に入っていないことを示す aws CLI の文と
-// ちょうど一致するか。末尾の句点の有無だけを許す。
+// ちょうど一致するか。aws CLI が付ける前置き（aws: [ERROR]: ）の有無と、末尾の句点の有無だけを許す。
 func securityHubNotSubscribed(line, account string) bool {
 	want := "An error occurred (" + securityHubNotEnabled + ") when calling the DescribeHub operation: Account " + account +
 		" is not subscribed to AWS Security Hub CSPM"
 
-	return strings.TrimSuffix(strings.TrimSpace(line), ".") == want
+	line = strings.TrimSuffix(strings.TrimSpace(line), ".")
+
+	return line == want || line == "aws: [ERROR]: "+want
+}
+
+// findingsFilterPre は、DenyMacieChange の要求の前提: sandbox に Macie の findings filter stagingFindingsFilterID が無いこと。
+// 読み取りが ResourceNotFoundException なら無い。失敗の行が、Macie が有効でないアカウントの文とちょうど一致するなら、filter は
+// 在りえないので無いと読む。それ以外の失敗（権限不足の AccessDeniedException を含む）は、その失敗を返す。
+func findingsFilterPre(c *client, _ stagingNames) (string, error) {
+	res, err := c.call("", "macie2", "get-findings-filter", "--id", stagingFindingsFilterID)
+
+	switch {
+	case err == nil:
+		// 成功の応答は read と同じく JSON の object であることを求める（読めない応答を、在るとして先へ進めない）。
+		var v map[string]json.RawMessage
+		if b := bytes.TrimSpace(res.stdout); len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &v) != nil {
+			return "", xerrors.Wrap(errAWSResponse, "aws macie2 get-findings-filter: JSON の object ではありません")
+		}
+
+		return "Macie の findings filter " + stagingFindingsFilterID + " が在る", nil
+	case failedWithCode(err, "ResourceNotFoundException", "GetFindingsFilter"):
+		return "", nil
+	case xerrors.Is(err, errAWSFailed) && macieNotEnabled(firstLine(res.stderr)):
+		return "", nil
+	default:
+		return "", err
+	}
+}
+
+// macieNotEnabled は、get-findings-filter の失敗の行が、Macie が有効でないアカウントで返る aws CLI の文とちょうど一致するか。
+// 文は、sandbox の 2 つのリージョンで実際に返ったもの（docs/setup/organization-baseline.md の 3.7 手順2）。aws CLI が付ける
+// 前置き（aws: [ERROR]: ）の有無だけを許す。
+func macieNotEnabled(line string) bool {
+	const want = "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."
+
+	line = strings.TrimSpace(line)
+
+	return line == want || line == "aws: [ERROR]: "+want
 }
 
 // stagingProbes は、stagingProbePlan の試す要求。
@@ -729,6 +773,16 @@ var stagingProbes = []stagingProbe{
 		},
 	},
 	{
+		policy: "deny-detection-stop", sid: "DenyMacieChange", action: "macie2:UpdateFindingsFilter", operation: "UpdateFindingsFilter",
+		resource: func(n stagingNames) string {
+			return n.arn("macie2", n.region, "findings-filter/"+stagingFindingsFilterID)
+		},
+		args: func(stagingNames) []string {
+			return []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}
+		},
+		pre: findingsFilterPre,
+	},
+	{
 		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
 		resource: findingAggregatorARN,
 		args: func(n stagingNames) []string {
@@ -780,6 +834,25 @@ var stagingProbes = []stagingProbe{
 	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
 	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
+	absentProbe(stagingProbe{
+		policy: "protect-identity-center-roles", sid: "DenyIdentityCenterSamlProviderChange", action: "iam:DeleteSAMLProvider", operation: "DeleteSAMLProvider",
+		resource: identityCenterProbeSamlARN,
+		args: func(n stagingNames) []string {
+			return []string{"iam", "delete-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
+		},
+	}, "NoSuchEntity", "GetSAMLProvider", func(n stagingNames) []string {
+		return []string{"iam", "get-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
+	}, func(n stagingNames) string { return "SAML provider " + identityCenterProbeSamlName(n) }),
+}
+
+// identityCenterProbeSamlName は、IAM Identity Center の SAML provider の名前の形をした、存在しないはずの名前。
+func identityCenterProbeSamlName(n stagingNames) string {
+	return "AWSSSO_" + n.probeName() + "_DO_NOT_DELETE"
+}
+
+// identityCenterProbeSamlARN は、identityCenterProbeSamlName の SAML provider の ARN。
+func identityCenterProbeSamlARN(n stagingNames) string {
+	return n.arn("iam", "", "saml-provider/"+identityCenterProbeSamlName(n))
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
@@ -995,8 +1068,13 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return nothing
 	}
 
-	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行を2つとも出すので読む。
-	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, nothing != nil)
+	home, err := envProviderRegion(o, orgRootEnv)
+	if err != nil {
+		return err
+	}
+
+	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行をすべて出すので読む。
+	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, home, nothing != nil)
 	if err != nil {
 		return err
 	}
@@ -1005,17 +1083,8 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return reportNothingStaged(w, profile, decl, plan, s)
 	}
 
-	if !s.role {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
-	}
-
-	// role が合っていてアカウントの情報を読めなかった失敗を、前提の不成立（終了コード 1）に化けさせない。
-	if s.accountErr != nil {
-		return s.accountErr
-	}
-
-	if !s.account {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	if err := s.require(profile, decl.breakGlassRole); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, s.want)
@@ -1023,21 +1092,44 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 	return nil
 }
 
-// sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）と、そのアカウントが ACTIVE の want か
-// （account）。accountErr は、account get-account-information を読めなかった失敗で、そのとき account は false。
+// sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）、そのアカウントが ACTIVE の want か
+// （account）、そのアカウントの ID が、管理アカウントが共有する parameter の sandbox の ID か（id）。accountErr と idErr は、
+// それぞれを読めなかった失敗で、そのとき account・id は false。
 type sandboxSession struct {
-	role, account bool
-	want          string
-	accountErr    error
+	role, account, id bool
+	want              string
+	accountErr, idErr error
 }
 
-// readSandboxSession は、sts get-caller-identity と account get-account-information を読む。sts の失敗は err で、account
-// の失敗は accountErr で返す。anyRole が false なら、role が違うと分かった時点で、アカウントを読まずに返す（account は false）。
-func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxSession, error) {
+// require は、break-glass の role の、ACTIVE の sandbox のアカウントの、parameter の sandbox の ID のセッションであること。
+// 読めなかった失敗は前提の不成立（errPrecondition）に化けさせず、そのまま返す。
+func (s sandboxSession) require(profile, role string) error {
+	switch {
+	case !s.role:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+role+" のセッションではありません")
+	case s.accountErr != nil:
+		return s.accountErr
+	case s.idErr != nil:
+		return s.idErr
+	case !s.account:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	case !s.id:
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは、共有の parameter の "+stagingEnv+" のアカウントではありません")
+	}
+
+	return nil
+}
+
+// readSandboxSession は、sts get-caller-identity、account get-account-information、組織の管理アカウントの ID と、それが共有する
+// メンバーアカウントの ID の parameter（管理アカウントの identity root のリージョン home に在る）を読む。アカウントの名前は組織をまたいで一意でないので、ID で照らす。sts の失敗は err
+// で、アカウントの情報と ID の失敗は accountErr と idErr で返す。anyRole が false なら、role が違うと分かった時点で、ほかを
+// 読まずに返す（account・id は false）。
+func readSandboxSession(c *client, project, role, home string, anyRole bool) (sandboxSession, error) {
 	s := sandboxSession{want: accountName(project, stagingEnv)}
 
 	var caller struct {
-		Arn string `json:"Arn"`
+		Account string `json:"Account"`
+		Arn     string `json:"Arn"`
 	}
 
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
@@ -1058,28 +1150,49 @@ func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxS
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
 		s.accountErr = quietAWS("account get-account-information", err)
-
-		return s, nil
+	} else {
+		s.account = account.Name == s.want && account.State == "ACTIVE"
 	}
 
-	s.account = account.Name == s.want && account.State == "ACTIVE"
+	s.id, s.idErr = sandboxIDMatches(c, home, project, caller.Account, caller.Arn)
 
 	return s, nil
 }
 
+// sandboxIDMatches は、資格情報のアカウント account が、組織の管理アカウントがリージョン home で共有する parameter の sandbox の
+// ID であるか。parameter の ARN の partition は資格情報の ARN から取る。parameter に sandbox が無ければ、読めない応答として扱う。
+func sandboxIDMatches(c *client, home, project, account, arn string) (bool, error) {
+	m := callerARN.FindStringSubmatch(arn)
+	if m == nil || !accountID.MatchString(account) || m[2] != account {
+		return false, xerrors.Wrap(errAWSResponse, "sts get-caller-identity: アカウント ID か ARN を読めません")
+	}
+
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return false, err
+	}
+
+	ids, err := readAccountIDsParameter(c, home, m[1], project, org.management)
+	if err != nil {
+		return false, err
+	}
+
+	id, ok := ids[stagingEnv]
+	if !ok {
+		return false, xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+stagingEnv+" がありません")
+	}
+
+	return id == account, nil
+}
+
 // reportNothingStaged は、試す要求が無いときの staging-probe の出力: 前提の行と試さないものを出し、errNothingStaged を返す。
 // 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。アカウントの
-// 情報を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
+// 情報か ID を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
 func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan stagingPlan, s sandboxSession) error {
 	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
 	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
-
-	account := "profile " + profile + " のアカウントが ACTIVE の " + s.want + " である"
-	if s.accountErr != nil {
-		account += "（読めない: " + s.accountErr.Error() + "）"
-	}
-
-	r.check(s.account, account)
+	r.check(s.account, unreadable("profile "+profile+" のアカウントが ACTIVE の "+s.want+" である", s.accountErr))
+	r.check(s.id, unreadable("profile "+profile+" のアカウントが、共有の parameter の "+stagingEnv+" のアカウントである", s.idErr))
 
 	printUntested(w, decl, plan)
 
@@ -1087,11 +1200,24 @@ func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan sta
 		return s.accountErr
 	}
 
+	if s.idErr != nil {
+		return s.idErr
+	}
+
 	if r.result() != nil {
 		return xerrors.Wrap(errNothingStaged, "sandbox の break-glass の role のセッションの前提が成り立ちません")
 	}
 
 	return errNothingStaged
+}
+
+// unreadable は、行の文に、読めなかった失敗を添える。err が nil ならそのまま。
+func unreadable(line string, err error) string {
+	if err == nil {
+		return line
+	}
+
+	return line + "（読めない: " + err.Error() + "）"
 }
 
 // printUntested は、試さない文と policy を、理由を添えて出す。

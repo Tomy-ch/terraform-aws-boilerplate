@@ -98,6 +98,13 @@ locals {
     )...),
   ]
 
+  # 証跡を読む security の調査用の role（audit-evidence/ADR-0102 決定2、security-tooling/ADR-0501）。別のアカウントの主体の読み取りは、
+  # Bucket Policy と主体の IAM policy の両方の許可を要る。決定1 の Deny はこの role にも掛かる。
+  reader_statements = var.reader_role_arn == null ? [] : [
+    { Sid = "AuditReaderListBucket", Effect = "Allow", Principal = { AWS = var.reader_role_arn }, Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
+    { Sid = "AuditReaderGetObjects", Effect = "Allow", Principal = { AWS = var.reader_role_arn }, Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/AWSLogs/*" },
+  ]
+
   cloudtrail_statements = [
     {
       Sid       = "AWSCloudTrailAclCheck"
@@ -137,9 +144,10 @@ resource "aws_s3_bucket_policy" "this" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.reader_statements)
   })
 
-  # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
-  depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
+  # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。既定の保持の後に置くのは
+  # audit-evidence/ADR-0101 決定2 による。
+  depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this, aws_s3_bucket_object_lock_configuration.this]
 }

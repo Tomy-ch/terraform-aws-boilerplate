@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -340,8 +341,8 @@ func writeLines(w io.Writer, lines []string) error {
 	return nil
 }
 
-// appendPolicyOut は、Policy の段の、ログへ出さない文を全文の末尾に足します。
-func appendPolicyOut(s ciState, text string) error {
+// appendHidden は、段の、ログへ出さない文を全文の末尾に足します。
+func appendHidden(s ciState, text string) error {
 	if text == "" {
 		return nil
 	}
@@ -354,4 +355,20 @@ func appendPolicyOut(s ciState, text string) error {
 	_, werr := io.WriteString(f, text)
 
 	return errors.Join(werr, f.Close())
+}
+
+// appendPermissionsDetail は、bootstrap-check が path に書いた aws の error の文を全文の末尾に足し、ログには在ることだけを
+// 出します。ファイルが無いか空なら何もしません。
+func appendPermissionsDetail(s ciState, path string, stdout io.Writer) error {
+	raw, err := readInRoot(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(raw) == 0) {
+		return nil
+	}
+	if err != nil || appendHidden(s, "bootstrap-check の aws の error の文:\n"+string(raw)) != nil {
+		return errPermissionsDetail
+	}
+
+	_, err = io.WriteString(stdout, "bootstrap-check の aws の error の文は全文にあります\n")
+
+	return err
 }

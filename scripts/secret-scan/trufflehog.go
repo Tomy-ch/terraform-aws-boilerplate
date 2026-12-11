@@ -32,16 +32,25 @@ const trufflehogDetectorAWS = "AWS"
 
 var trufflehogFormats = []string{"text", "json"}
 
-// trufflehogSteps は、出力の形ごとの、範囲・全履歴・作業ツリーの段です。
-var trufflehogSteps = map[string][3]string{
-	"text": {stepTrufflehogRange, stepTrufflehogHistory, stepTrufflehogFilesystem},
-	"json": {stepTrufflehogRangeJSON, stepTrufflehogHistoryJSON, stepTrufflehogFilesystemJSON},
+// trufflehogGitSteps は、出力の形と走査の範囲ごとの、git の段です。
+var trufflehogGitSteps = map[string]map[scanMode]string{
+	"text": {modeRange: stepTrufflehogRange, modeLine: stepTrufflehogLine, modeHistory: stepTrufflehogHistory},
+	"json": {modeRange: stepTrufflehogRangeJSON, modeLine: stepTrufflehogLineJSON, modeHistory: stepTrufflehogHistoryJSON},
 }
+
+// trufflehogFilesystemSteps は、出力の形ごとの、作業ツリーの段です。
+var trufflehogFilesystemSteps = map[string]string{"text": stepTrufflehogFilesystem, "json": stepTrufflehogFilesystemJSON}
+
+// trufflehogWork は、走査の範囲ごとの、サブコマンドの名前（作業ディレクトリの名前を兼ねる）です。
+var trufflehogWork = map[scanMode]string{modeRange: "trufflehog-range", modeLine: "trufflehog-line", modeHistory: "trufflehog-history"}
 
 // trufflehogExcludeFile は、git の段が --exclude-paths で読む、作業ディレクトリからの相対パスです。
 func trufflehogExcludeFile(step string) string {
-	if step == stepTrufflehogRange || step == stepTrufflehogRangeJSON {
+	switch step {
+	case stepTrufflehogRange, stepTrufflehogRangeJSON:
 		return trufflehogRangeExclude
+	case stepTrufflehogLine, stepTrufflehogLineJSON:
+		return trufflehogLineExclude
 	}
 
 	return trufflehogHistoryExclude
@@ -86,14 +95,13 @@ func parseTrufflehogFlags(name string, args []string, ranged bool, log io.Writer
 	return *fromFlag, *formatFlag, nil
 }
 
-// runTrufflehogGit は、trufflehog-range（ranged）と trufflehog-history を走らせます。canary が通れば、抑止の写しを
-// 固定名のファイルへ置いて、root で本走査を起動します。本走査の stdout は要求された形のまま stdout へ書きます。
-func runTrufflehogGit(args []string, ranged bool, stdout, log io.Writer, r runner) error {
-	name, work, idx := "secret-scan trufflehog-history", "trufflehog-history", 1
-	if ranged {
-		name, work, idx = "secret-scan trufflehog-range", "trufflehog-range", 0
-	}
-	from, format, err := parseTrufflehogFlags(name, args, ranged, log)
+// runTrufflehogGit は、trufflehog-range・trufflehog-line・trufflehog-history を走らせます。canary が通れば、抑止の
+// 写しを固定名のファイルへ置いて、root で本走査を起動します。本走査の stdout は要求された形のまま stdout へ書きます。
+// 範囲の走査は範囲と作業ツリーの抑止だけを、線と全履歴の走査は履歴にだけ残る検出の抑止も足した和集合を使います
+// （ADR-0302 決定9）。
+func runTrufflehogGit(args []string, mode scanMode, stdout, log io.Writer, r runner) error {
+	work := trufflehogWork[mode]
+	from, format, err := parseTrufflehogFlags("secret-scan "+work, args, mode == modeRange, log)
 	if err != nil {
 		return err
 	}
@@ -101,11 +109,9 @@ func runTrufflehogGit(args []string, ranged bool, stdout, log io.Writer, r runne
 	if err != nil {
 		return err
 	}
-	rev := ""
-	if ranged {
-		if rev, err = resolveFrom(r, env, r.root, from); err != nil {
-			return err
-		}
+	rev, err := resolveScanRev(r, env, mode, &from)
+	if err != nil {
+		return err
 	}
 	base, union, err := trufflehogExcludes(r.root)
 	if err != nil {
@@ -117,12 +123,12 @@ func runTrufflehogGit(args []string, ranged bool, stdout, log io.Writer, r runne
 	}
 	defer cleanup()
 
-	if err := trufflehogCanary(r, env, dir, trufflehogSteps["json"][idx], union, log); err != nil {
+	if err := trufflehogCanary(r, env, dir, trufflehogGitSteps["json"][mode], union, log); err != nil {
 		return err
 	}
-	step := trufflehogSteps[format][idx]
+	step := trufflehogGitSteps[format][mode]
 	exclude := base
-	if !ranged {
+	if mode != modeRange {
 		exclude = union
 	}
 	if err := writeFile(filepath.Join(r.root, filepath.FromSlash(trufflehogExcludeFile(step))), exclude); err != nil {
@@ -156,8 +162,13 @@ func trufflehogCanary(r runner, env []string, dir, gitStep, union string, log io
 		return err
 	}
 	rev := ""
-	if gitStep == stepTrufflehogRangeJSON {
+	switch gitStep {
+	case stepTrufflehogRangeJSON:
 		rev = from
+	case stepTrufflehogLineJSON:
+		if rev, err = resolveFrom(r, env, repo, "HEAD"); err != nil {
+			return err
+		}
 	}
 	if err := trufflehogCanaryRun(r.tool(repo, env, gitStep, rev), "git", log); err != nil {
 		return err

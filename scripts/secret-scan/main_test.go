@@ -22,7 +22,7 @@ func Test_run(t *testing.T) {
 		require.ErrorIs(t, run([]string{"gitleaks"}, &bytes.Buffer{}, &bytes.Buffer{}, runner{}), errUsage)
 	})
 
-	for _, sub := range []string{"gitleaks-range", "gitleaks-history", "trufflehog-range", "trufflehog-history", "trufflehog-worktree", "trivy"} {
+	for _, sub := range []string{"gitleaks-range", "gitleaks-line", "gitleaks-history", "trufflehog-range", "trufflehog-line", "trufflehog-history", "trufflehog-worktree", "trivy"} {
 		t.Run(sub+" の flag の解釈へ渡し、誤りを stdout へ書かない", func(t *testing.T) {
 			t.Parallel()
 			s := newScanner(t)
@@ -37,8 +37,10 @@ func Test_run(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"gitleaks-range", "-from", "HEAD"},
+		{"gitleaks-line"},
 		{"gitleaks-history"},
 		{"trufflehog-range", "-from", "HEAD"},
+		{"trufflehog-line"},
 		{"trufflehog-history"},
 		{"trufflehog-worktree"},
 	} {
@@ -66,6 +68,18 @@ func Test_run(t *testing.T) {
 		}
 		assert.Nil(t, s.calls())
 	})
+
+	for _, sub := range []string{"gitleaks-line", "trufflehog-line"} {
+		t.Run(sub+": commit の無いリポジトリでは終了コード 2 で、走査器を起動しない", func(t *testing.T) {
+			t.Parallel()
+			r := unbornRepo(t)
+			s := newScanner(t)
+			err := run([]string{sub}, &bytes.Buffer{}, &bytes.Buffer{}, r.runner(s))
+			require.ErrorIs(t, err, errFromUnresolved)
+			assert.Equal(t, 2, exitCode(err))
+			assert.Nil(t, s.calls())
+		})
+	}
 }
 
 func Test_report(t *testing.T) {

@@ -44,6 +44,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.security_tooling.module.audit_reader[0].aws_iam_role.this
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-audit-reader" }
+}
+
+override_resource {
   target          = module.security_tooling.module.log_group.aws_cloudwatch_log_group.this
   override_during = plan
   values          = { arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs" }
@@ -54,6 +60,11 @@ override_resource {
   target          = module.security_tooling.module.finding_notification.aws_sqs_queue.dlq
   override_during = plan
   values          = { url = "https://sqs.ap-northeast-1.amazonaws.com/123456789012/tabp-security-sec-guardduty-dlq" }
+}
+
+# mock の provider からは import できないので、main.tf の Macie の session の取り込み先を override する。
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
 }
 
 run "policy_input" {

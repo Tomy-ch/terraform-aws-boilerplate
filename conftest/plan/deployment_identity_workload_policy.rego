@@ -84,7 +84,7 @@ overlapping_prefixes if {
 
 well_formed if {
 	is_object(wl)
-	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "sandbox_account_iam_writes", "apply_only_denies", "env_only_apply_denies"}
+	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "sandbox_account_iam_writes", "apply_only_denies", "env_only_apply_denies", "regional_denies"}
 	every k, _ in policy_suffixes {
 		nonempty_string(wl[k])
 	}
@@ -111,6 +111,10 @@ well_formed if {
 		every sid in sids {
 			not sid in wl.apply_only_denies
 		}
+	}
+	nonempty_strings(wl.regional_denies)
+	every sid in wl.regional_denies {
+		sid in ({x | some x in wl.apply_only_denies} | {x | some _, sids in wl.env_only_apply_denies; some x in sids})
 	}
 	is_array(wl.account_iam_writes)
 	every x in wl.account_iam_writes {
@@ -188,7 +192,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）と、省ける passed_roles（passed_to_services のサービスを key にした、接頭辞の後ろの role の名前の空でない配列の、空でない object）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）・env_only_apply_denies（env を key にした、apply_only_denies と重ならない空でない文字列の空でない配列の object）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）と、省ける passed_roles（passed_to_services のサービスを key にした、接頭辞の後ろの role の名前の空でない配列の、空でない object）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）・env_only_apply_denies（env を key にした、apply_only_denies と重ならない空でない文字列の空でない配列の object）・regional_denies（apply_only_denies か env_only_apply_denies に在る Sid の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {
@@ -503,6 +507,29 @@ required_env_apply_denies := env_apply_denies(lib.instance_env) if {
 	lib.instance_env in object.keys(wl.env_only_apply_denies)
 } else := set()
 
+# リージョンの集合（repository-wide/ADR-0209。宣言 default_regions）を持たない partition では、Terraform はリージョンを限る
+# Deny（宣言 regional_denies）を、それが覆う Allow ごと置かない。partition は apply の role の policy の ARN から1つに決める。
+# 決まらなければ、置くものとして求める。
+apply_partitions := {split(r, ":")[1] |
+	some s in lib.statements(doc(apply_policy).body)
+	some k in ["Resource", "NotResource"]
+	some r in lib.as_array(object.get(s, k, []))
+	is_string(r)
+	startswith(r, "arn:")
+}
+
+without_region_set if {
+	count(apply_partitions) == 1
+	some partition in apply_partitions
+	region_sets := object.get(data.policy_plan, "default_regions", null)
+	is_object(region_sets)
+	not partition in object.keys(region_sets)
+}
+
+omitted_regional_denies := {sid | some sid in wl.regional_denies} if without_region_set
+
+else := set()
+
 # boundary と比べる集合からは、どの env の分も除く。
 apply_only_sids := {sid | some sid in wl.apply_only_denies} | all_env_apply_denies
 
@@ -527,7 +554,7 @@ deny contains msg if {
 deny contains msg if {
 	well_formed
 	doc(apply_policy)
-	some sid in ({x | some x in wl.apply_only_denies} | required_env_apply_denies)
+	some sid in (({x | some x in wl.apply_only_denies} | required_env_apply_denies) - omitted_regional_denies)
 	count({s | some s in denies(apply_policy); object.get(s, "Sid", "") == sid}) == 0
 	msg := sprintf("[PLAN-AWP-05] apply の role の %s に、宣言した apply の role だけの Deny %s がありません（deployment-identity/ADR-0201 決定5）", [apply_policy, sid])
 }

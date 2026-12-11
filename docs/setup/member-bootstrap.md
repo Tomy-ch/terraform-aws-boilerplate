@@ -11,7 +11,7 @@
 - v1.0.0 まで、発行元が管理アカウントの break-glass の role の ARN と完全に一致する session（[`organization-baseline.md`](organization-baseline.md) の 3.14 の手元の apply）でも `OrganizationAccountAccessRole` を引き受ける。立ち上げの作成と閉じる変更を、昇格を待たずに手元から当てるためである <!-- v1.0.0 で削除: #141 -->
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
 - メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。env のデプロイブランチ（`<branch>`）への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する
-- 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[`bootstrap.md`](bootstrap.md) の 2-5）
+- 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定8、[`bootstrap.md`](bootstrap.md) の 2-5）。`make bootstrap-check-account` が、その間の木を NG にする
 
 | 実施者 | 担当 |
 | --- | --- |

@@ -80,6 +80,7 @@ deny contains msg if {
 	some c in lib.crypto_actions
 	glob.match(a, null, c)
 	not boundary_via_service(r, s)
+	not cross_account_key_reader(r, s)
 	msg := sprintf("[PLAN-IAM-04] %s: %s の %s が KMS の暗号操作 %s を IAM で許可しています。鍵の Key Policy で principal を名指してください", [r.document.path, r.document.address, r.document.attr, c])
 }
 
@@ -117,6 +118,66 @@ boundary_via_service(r, s) if {
 	every x in resources {
 		regex.match(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/`, x)
 	}
+}
+
+# 別のアカウントの鍵の Key Policy に名指された role の、名指しの写しの文は外す（ADR-0301 決定12 の但し書き）。KMS は別のアカウントの
+# 主体に、Key Policy と IAM policy の両方の許可を求める。宣言（cross_account_key_readers）の address と Sid に一致し、Action は
+# kms:Decrypt だけ、Resource は wildcard の無い鍵の ARN 1つ、Condition は StringEquals の kms:ViaService（s3 の1つ）と、StringLike の
+# kms:EncryptionContext:aws:s3:arn（末尾の * のほかに wildcard の無い S3 の object の ARN 1つ）だけ、Not* 無し。
+cross_account_key_readers := {[d.address, d.sid] |
+	v := object.get(data.policy_plan, "cross_account_key_readers", [])
+	is_array(v)
+	some d in v
+	well_formed_key_reader(d)
+	is_string(d.address)
+	is_string(d.sid)
+}
+
+cross_account_key_reader(r, s) if {
+	r.document.type == "aws_iam_role_policy"
+	[r.document.address, object.get(s, "Sid", "")] in cross_account_key_readers
+	object.keys(s) == {"Sid", "Effect", "Action", "Resource", "Condition"}
+	{a | some a in lib.lower_all(s.Action)} == {"kms:decrypt"}
+	is_string(s.Resource)
+	regex.match(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$`, s.Resource)
+	object.keys(s.Condition) == {"StringEquals", "StringLike"}
+	object.keys(s.Condition.StringEquals) == {"kms:ViaService"}
+	is_string(s.Condition.StringEquals["kms:ViaService"])
+	regex.match(`^s3\.[a-z0-9-]+\.amazonaws\.com$`, s.Condition.StringEquals["kms:ViaService"])
+	object.keys(s.Condition.StringLike) == {"kms:EncryptionContext:aws:s3:arn"}
+	is_string(s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"])
+	regex.match(`^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*[a-z0-9]/[^*?$\{\}]+/\*$`, s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"])
+}
+
+# 形の崩れた宣言は、どの文も外さずに黙るので落とす。宣言した文が入力に在ることは、宣言を持つ usecase の規則（PLAN-SECTOOL-16）が見る。
+deny contains msg if {
+	v := object.get(data.policy_plan, "cross_account_key_readers", [])
+	not is_array(v)
+	msg := "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers が配列ではありません"
+}
+
+deny contains msg if {
+	v := object.get(data.policy_plan, "cross_account_key_readers", [])
+	is_array(v)
+	count({x | some x in v}) != count(v)
+	msg := "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers に同じ組が重なっています"
+}
+
+deny contains msg if {
+	v := object.get(data.policy_plan, "cross_account_key_readers", [])
+	is_array(v)
+	some i, d in v
+	not well_formed_key_reader(d)
+	msg := sprintf("[PLAN-IAM-04] data.policy_plan.cross_account_key_readers[%d] が、空でない文字列の address と sid だけを持つ object ではありません", [i])
+}
+
+well_formed_key_reader(d) if {
+	is_object(d)
+	object.keys(d) == {"address", "sid"}
+	is_string(d.address)
+	d.address != ""
+	is_string(d.sid)
+	d.sid != ""
 }
 
 # IAM の照合では * は任意の列、? は任意の1文字である。名前の部分が * と ? だけで * を含めば、

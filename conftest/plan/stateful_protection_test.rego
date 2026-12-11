@@ -72,6 +72,32 @@ test_violation_delete_of_account_baseline_settings_under_declaration if {
 	count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == count(account_baseline_types)
 }
 
+# 宣言（decl.json）を差し替えずに読む。security の Macie の session（security-tooling/ADR-0403 決定3）が保護の対象から外れると、
+# ここが落ちる。
+macie_sessions := [sprintf("module.security_tooling.module.macie.aws_macie2_account.this[%q]", [r]) | some r in ["ap-northeast-1", "us-east-1"]]
+
+test_violation_delete_and_replace_of_macie_session_under_declaration if {
+	every actions in [["delete"], ["delete", "create"], ["create", "delete"]] {
+		msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/security.json", [change(a, "aws_macie2_account", actions) | some a in macie_sessions])
+		count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == count(macie_sessions)
+	}
+}
+
+# 層の宣言（conftest/hcl/layer/decl.json）の Macie の2つの型が、security-tooling だけを持ち主にし、attachment 型でないこと。
+# conftest/hcl/layer/singleton_test.rego の写しはこれと同じ値を持つ。
+test_pass_macie_types_are_security_tooling_singletons if {
+	every t in ["aws_macie2_account", "aws_macie2_organization_configuration"] {
+		data.layer_decl.singletons[t] == ["security-tooling"]
+		data.layer_decl.not_attachments[t] != ""
+		not data.layer_decl.attachments[t]
+	}
+}
+
+test_pass_update_of_macie_session_under_declaration if {
+	msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/security.json", [change(a, "aws_macie2_account", ["update"]) | some a in macie_sessions])
+	count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == 0
+}
+
 test_pass_allowed_removal_in_its_root if {
 	d := {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy"], "allow": {"admin-identity": [{"address": bucket, "reason": "作り直す"}]}}
 	msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/admin-identity.json", [change(bucket, "aws_s3_bucket", ["delete"])]) with data.policy_plan.stateful_protection as d

@@ -104,23 +104,9 @@ func readInspectorDecl(o options) (inspectorDecl, error) {
 		return inspectorDecl{}, xerrors.Wrap(errDeclShape, "locals の inspector_code_unavailable_regions が文字列の並びではありません")
 	}
 
-	targetsAttr, err := singleLocal(body, "final_targets")
+	targets, err := readFinalTargets(body, inspectorPolicyKey)
 	if err != nil {
 		return inspectorDecl{}, err
-	}
-
-	all, err := literal(targetsAttr)
-	if err != nil {
-		return inspectorDecl{}, err
-	}
-
-	if !all.Type().IsObjectType() || !all.Type().HasAttribute(inspectorPolicyKey) {
-		return inspectorDecl{}, xerrors.Wrap(errDeclShape, "locals の final_targets に "+inspectorPolicyKey+" がありません")
-	}
-
-	targets, err := stringList(all.GetAttr(inspectorPolicyKey))
-	if err != nil || len(targets) == 0 {
-		return inspectorDecl{}, xerrors.Wrap(errDeclShape, "locals の final_targets の "+inspectorPolicyKey+" が、空でない OU の名前の並びではありません")
 	}
 
 	return inspectorDecl{scans: scans, unavailable: unavailable, targets: targets, shape: shape}, nil
@@ -150,35 +136,12 @@ type inspectorEffective struct {
 // （policy の当たらないアカウントで返る形）のときだけ。文書は演算子を除いた形（一覧は文字列の配列）で読み、空の文字列・
 // object でない JSON・inspector.enablement を持たない object を含め、それ以外の形は errAWSResponse。
 func readInspectorEffective(c *client, target, name string) (inspectorEffective, bool, error) {
-	var resp struct {
-		EffectivePolicy struct {
-			PolicyContent string `json:"PolicyContent"`
-		} `json:"EffectivePolicy"`
-	}
-
-	err := c.read(&resp, "organizations", "describe-effective-policy", "--policy-type", inspectorPolicyType, "--target-id", target)
-	if err != nil {
-		if failedWithCode(err, effectivePolicyNotFound, "DescribeEffectivePolicy") {
-			return inspectorEffective{}, false, nil
-		}
-
-		if !xerrors.Is(err, errAWSFailed) {
-			return inspectorEffective{}, false, xerrors.Wrap(err, "organizations describe-effective-policy（"+name+"）")
-		}
-
-		return inspectorEffective{}, false, quietAWS("organizations describe-effective-policy（"+name+"）", err)
+	content, found, err := readEffectivePolicy(c, inspectorPolicyType, target, name)
+	if err != nil || !found {
+		return inspectorEffective{}, false, err
 	}
 
 	what := "organizations describe-effective-policy（" + name + "）: "
-
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(resp.EffectivePolicy.PolicyContent), &top); err != nil || top == nil {
-		return inspectorEffective{}, false, xerrors.Wrap(errAWSResponse, what+"PolicyContent が JSON の object ではありません")
-	}
-
-	if len(top) == 0 {
-		return inspectorEffective{}, false, nil
-	}
 
 	var doc struct {
 		Inspector *struct {
@@ -186,7 +149,7 @@ func readInspectorEffective(c *client, target, name string) (inspectorEffective,
 		} `json:"inspector"`
 	}
 
-	if err := json.Unmarshal([]byte(resp.EffectivePolicy.PolicyContent), &doc); err != nil || doc.Inspector == nil || doc.Inspector.Enablement == nil {
+	if err := json.Unmarshal([]byte(content), &doc); err != nil || doc.Inspector == nil || doc.Inspector.Enablement == nil {
 		return inspectorEffective{}, false, xerrors.Wrap(errAWSResponse, what+"PolicyContent が inspector.enablement を持つ JSON ではありません")
 	}
 
@@ -376,50 +339,23 @@ func readInspectorMembers(c *client, region string) (map[string]string, error) {
 	return out, nil
 }
 
-// inspectorOrg は、組織から読んだアカウント（管理アカウントを除く）と、その名前（env か、アカウントの名前）。
+// inspectorOrg は、組織から読んだアカウントと、委任管理者の資格情報の partition と、その partition の宣言のリージョン。
 type inspectorOrg struct {
-	accounts   []orgAccount
-	names      map[string]string
-	management string
-	partition  string
-	regions    []string
+	orgMembers
+	partition string
+	regions   []string
 }
 
 // readInspectorWorld は、管理アカウントの資格情報（o.orgAWS）で、組織の ACTIVE のアカウントと管理アカウントを読み、
 // 委任管理者の資格情報（c）が ACTIVE の <project>-<env> のアカウントのものであることを確かめる。リージョンは、
 // 資格情報の partition の宣言の集合。アカウントが 0 か、リージョンが空なら errAWSResponse か errDeclShape。
 func readInspectorWorld(o options, c *client, d inspectorDecl, org organization) (inspectorOrg, error) {
-	all, err := listAccounts(o.orgAWS)
+	members, err := readOrgMembers(o.orgAWS, o.project, org)
 	if err != nil {
-		return inspectorOrg{}, quietAWS("organizations list-accounts", err)
+		return inspectorOrg{}, err
 	}
 
-	management, err := managementAccountID(o.orgAWS)
-	if err != nil {
-		return inspectorOrg{}, quietAWS("organizations describe-organization", err)
-	}
-
-	w := inspectorOrg{names: map[string]string{}, management: management}
-
-	for _, a := range all {
-		if a.State != "ACTIVE" || a.ID == management {
-			continue
-		}
-
-		// 宣言のメンバーに当たらないアカウントは、名前を env と取り違えないよう、印を付けて出す。
-		w.accounts = append(w.accounts, a)
-		w.names[a.ID] = "宣言に無いアカウント " + a.Name
-
-		for _, m := range org.members {
-			if a.Name == accountName(o.project, m.env) {
-				w.names[a.ID] = m.env
-			}
-		}
-	}
-
-	if len(w.accounts) == 0 {
-		return inspectorOrg{}, xerrors.Wrap(errAWSResponse, "organizations list-accounts: 管理アカウントのほかに ACTIVE のアカウントがありません")
-	}
+	w := inspectorOrg{orgMembers: members}
 
 	var caller struct {
 		Account string `json:"Account"`
@@ -450,142 +386,6 @@ func readInspectorWorld(o options, c *client, d inspectorDecl, org organization)
 	return w, nil
 }
 
-func (w inspectorOrg) ids() []string {
-	ids := make([]string, 0, len(w.accounts))
-	for _, a := range w.accounts {
-		ids = append(ids, a.ID)
-	}
-
-	return ids
-}
-
-// inspectorScopeWant は、宣言の OU の path に付け先を含むメンバーの env（期待の範囲）。
-func inspectorScopeWant(d inspectorDecl, org organization) []string {
-	var want []string
-
-	for _, m := range org.members {
-		for _, t := range d.targets {
-			if slices.Contains(m.ouPath, t) && !slices.Contains(want, m.env) {
-				want = append(want, m.env)
-			}
-		}
-	}
-
-	slices.Sort(want)
-
-	return want
-}
-
-// targetOUPath は、付け先の OU の名前の Root からの path。メンバーの置き場の path から取り、無ければ Root の直下と読む。
-func targetOUPath(t string, org organization) []string {
-	for _, m := range org.members {
-		if i := slices.Index(m.ouPath, t); i >= 0 {
-			return m.ouPath[:i+1]
-		}
-	}
-
-	return []string{t}
-}
-
-// inspectorScopeGot は、祖先に付け先の OU を持つアカウントの名前（実際の範囲）。親は organizations list-parents で
-// 付け先か Root に着くまでたどり、親が1つに決まらない・同じ親が2回現れる・たどる上限を超えるなら errAWSResponse。
-func inspectorScopeGot(org *client, w inspectorOrg, targetIDs []string) ([]string, error) {
-	var got []string
-
-	for _, a := range w.accounts {
-		child, seen := a.ID, []string{}
-
-		for {
-			var resp struct {
-				Parents []struct {
-					ID   string `json:"Id"`
-					Type string `json:"Type"`
-				} `json:"Parents"`
-			}
-
-			if err := org.read(&resp, "organizations", "list-parents", "--child-id", child); err != nil {
-				return nil, quietAWS("organizations list-parents", err)
-			}
-
-			if len(resp.Parents) != 1 || resp.Parents[0].ID == "" || slices.Contains(seen, resp.Parents[0].ID) || len(seen) > 8 {
-				return nil, xerrors.Wrap(errAWSResponse, "organizations list-parents: "+w.names[a.ID]+" の祖先を Root までたどれません")
-			}
-
-			parent := resp.Parents[0]
-			if slices.Contains(targetIDs, parent.ID) {
-				got = append(got, w.names[a.ID])
-
-				break
-			}
-
-			if parent.Type == "ROOT" {
-				break
-			}
-
-			seen = append(seen, parent.ID)
-			child = parent.ID
-		}
-	}
-
-	slices.Sort(got)
-
-	return got, nil
-}
-
-// inspectorPolicyTargets は、名前が <project>-inspector-scans の Inspector の policy が付く先の名前。policy がちょうど1つで
-// なければ errAWSResponse。
-func inspectorPolicyTargets(org *client, project string) ([]string, error) {
-	var policies struct {
-		Policies *[]struct {
-			ID   string `json:"Id"`
-			Name string `json:"Name"`
-		} `json:"Policies"`
-	}
-
-	if err := org.read(&policies, "organizations", "list-policies", "--filter", inspectorPolicyType); err != nil {
-		return nil, quietAWS("organizations list-policies", err)
-	}
-
-	if policies.Policies == nil {
-		return nil, xerrors.Wrap(errAWSResponse, "organizations list-policies: Policies がありません")
-	}
-
-	name := project + "-" + inspectorPolicyKey
-
-	var ids []string
-
-	for _, p := range *policies.Policies {
-		if p.Name == name {
-			ids = append(ids, p.ID)
-		}
-	}
-
-	if len(ids) != 1 || ids[0] == "" {
-		return nil, xerrors.Wrapf(errAWSResponse, "organizations list-policies: %s の %s が %d 件", inspectorPolicyType, name, len(ids))
-	}
-
-	var targets struct {
-		Targets *[]struct {
-			Name string `json:"Name"`
-		} `json:"Targets"`
-	}
-
-	if err := org.read(&targets, "organizations", "list-targets-for-policy", "--policy-id", ids[0]); err != nil {
-		return nil, quietAWS("organizations list-targets-for-policy", err)
-	}
-
-	if targets.Targets == nil {
-		return nil, xerrors.Wrap(errAWSResponse, "organizations list-targets-for-policy: Targets がありません")
-	}
-
-	var names []string
-	for _, t := range *targets.Targets {
-		names = append(names, t.Name)
-	}
-
-	return names, nil
-}
-
 // checkInspector は、Inspector の有効化の policy を付けた後の受け入れの確認: Root で INSPECTOR_POLICY が有効で、policy の
 // 付け先と、それが覆うアカウント（実際の範囲）が宣言と一致し、範囲のアカウントの実効の policy が宣言と一致し、
 // 一般のメンバーが委任管理者に関連づき、scan type ごとの状態が実効の policy どおり有効であること。範囲に無いアカウントと
@@ -596,7 +396,7 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return err
 	}
 
-	want := inspectorScopeWant(d, org)
+	want := scopeWant(d.targets, org)
 	if len(want) == 0 {
 		return xerrors.Wrap(errDeclShape, "宣言の付け先 "+strings.Join(d.targets, "・")+" の下に置くメンバーが無く、確かめる対象が 0 件です")
 	}
@@ -613,7 +413,7 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return quietAWS("organizations list-roots", err)
 	}
 
-	status, err := inspectorPolicyTypeStatus(root)
+	status, err := policyTypeStatus(root, inspectorPolicyType)
 	if err != nil {
 		return err
 	}
@@ -624,36 +424,28 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		return r.result()
 	}
 
-	targets, err := inspectorPolicyTargets(o.orgAWS, o.project)
+	targetIDs, targetsOK, err := checkPolicyTargets(o.orgAWS, r, org, inspectorPolicyType, o.project+"-"+inspectorPolicyKey, d.targets, nil)
 	if err != nil {
 		return err
 	}
 
-	wantTargets := slices.Clone(d.targets)
-	if slices.Contains(d.targets, "Sandbox") {
-		wantTargets = append(wantTargets, stagingOU)
+	// 付け先が宣言と違えば、範囲と実効の policy の行は、宣言の付け先から組んだ範囲では実際の付け先の欠けを ✅ にしうるので、
+	// 判定しない。
+	if !targetsOK {
+		return r.result()
 	}
 
-	r.check(sameSet(targets, wantTargets), fmt.Sprintf("%s-%s の付け先が、宣言の %s（今: %s）", o.project, inspectorPolicyKey, joinOrNone(wantTargets), joinOrNone(targets)))
-
-	var targetIDs []string
-
-	for _, t := range d.targets {
-		id, err := resolveOU(o.orgAWS, targetOUPath(t, org))
-		if err != nil {
-			return err
-		}
-
-		targetIDs = append(targetIDs, id)
-	}
-
-	got, err := inspectorScopeGot(o.orgAWS, world, targetIDs)
+	got, err := scopeGot(o.orgAWS, world.orgMembers, targetIDs)
 	if err != nil {
 		return err
 	}
 
 	missing, extra := setDiff(want, got)
 	r.check(len(missing) == 0 && len(extra) == 0, fmt.Sprintf("policy が覆うアカウントが、宣言の %s（不足 %s、余分 %s）", strings.Join(want, "・"), joinOrNone(missing), joinOrNone(extra)))
+
+	if err := checkMembersPlaced(o.orgAWS, r, world.orgMembers, org, want); err != nil {
+		return err
+	}
 
 	// 範囲が宣言と違えば、範囲のアカウントの行は、見るべきアカウントを欠いたまま ✅ になりうるので、判定しない。
 	// 範囲の外と管理アカウントに実効の policy が無いことは、範囲に依らずに見る。

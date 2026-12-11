@@ -115,8 +115,14 @@ func fixtureFiles(usecaseMain, ouMain, accounts string) map[string]string {
 		path.Join(testUsecase, delegatedFile):  delegatedTF,
 		path.Join(testUsecase, outputsFile):    outputsTF,
 		environmentsFile:                       environmentsJSON,
+		orgProvidersFile:                       orgProvidersTF,
 	}
 }
+
+// orgProvidersFile は、管理アカウントの identity root の providers.tf。共有のアカウントの ID の parameter のリージョンを読む。
+var orgProvidersFile = path.Join(testUsecase, envRootsFromSectool, orgRootEnv, "providers.tf")
+
+const orgProvidersTF = "provider \"aws\" {\n  region = \"" + testRegion + "\"\n}\n"
 
 const environmentsJSON = `[{"name":"admin-plan"},{"name":"admin-apply"},{"name":"admin-unlock"},{"name":"security-plan"},{"name":"copilot"}]`
 

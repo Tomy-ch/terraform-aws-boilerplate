@@ -679,7 +679,7 @@ func Test_isWritersLocal(t *testing.T) {
 	})
 }
 
-func Test_accountIDsEnv(t *testing.T) {
+func Test_accountIDsLocalEnv(t *testing.T) {
 	t.Parallel()
 
 	parse := func(t *testing.T, src string) hclsyntax.Expression {
@@ -694,7 +694,7 @@ func Test_accountIDsEnv(t *testing.T) {
 	t.Run("local.account_ids の字面の添字を env として読む", func(t *testing.T) {
 		t.Parallel()
 
-		env, ok := accountIDsEnv(parse(t, `local.account_ids["security"]`))
+		env, ok := accountIDsLocalEnv(parse(t, `local.account_ids["security"]`))
 		assert.True(t, ok)
 		assert.Equal(t, "security", env)
 	})
@@ -703,7 +703,7 @@ func Test_accountIDsEnv(t *testing.T) {
 		t.Run(src+" は読まない", func(t *testing.T) {
 			t.Parallel()
 
-			_, ok := accountIDsEnv(parse(t, src))
+			_, ok := accountIDsLocalEnv(parse(t, src))
 			assert.False(t, ok)
 		})
 	}

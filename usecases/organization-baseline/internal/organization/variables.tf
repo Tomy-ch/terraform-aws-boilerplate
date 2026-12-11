@@ -29,7 +29,7 @@ variable "bootstrap_read_role_path" {
 }
 
 variable "delegated_admin_regions" {
-  description = "GuardDuty・Inspector・Security Hub の委任管理者を指定し、Inspector の policy が scan を有効にするリージョンの集合（repository-wide/ADR-0209）。"
+  description = "GuardDuty・Inspector・Security Hub・Macie の委任管理者を指定し、Inspector の policy が scan を有効にするリージョンの集合（repository-wide/ADR-0209）。"
   type        = set(string)
   nullable    = false
 

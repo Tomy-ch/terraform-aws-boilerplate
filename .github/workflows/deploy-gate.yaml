@@ -371,6 +371,8 @@ jobs:
             guardduty.us-east-1.amazonaws.com
             inspector2.ap-northeast-1.amazonaws.com
             inspector2.us-east-1.amazonaws.com
+            macie2.ap-northeast-1.amazonaws.com
+            macie2.us-east-1.amazonaws.com
             securityhub.ap-northeast-1.amazonaws.com
             securityhub.us-east-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
@@ -456,6 +458,8 @@ jobs:
             guardduty.us-east-1.amazonaws.com
             inspector2.ap-northeast-1.amazonaws.com
             inspector2.us-east-1.amazonaws.com
+            macie2.ap-northeast-1.amazonaws.com
+            macie2.us-east-1.amazonaws.com
             securityhub.ap-northeast-1.amazonaws.com
             securityhub.us-east-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
@@ -1102,6 +1106,8 @@ jobs:
             sqs.ap-northeast-1.amazonaws.com
             guardduty.ap-northeast-1.amazonaws.com
             guardduty.us-east-1.amazonaws.com
+            macie2.ap-northeast-1.amazonaws.com
+            macie2.us-east-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
@@ -1266,6 +1272,8 @@ jobs:
             sqs.ap-northeast-1.amazonaws.com
             guardduty.ap-northeast-1.amazonaws.com
             guardduty.us-east-1.amazonaws.com
+            macie2.ap-northeast-1.amazonaws.com
+            macie2.us-east-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com

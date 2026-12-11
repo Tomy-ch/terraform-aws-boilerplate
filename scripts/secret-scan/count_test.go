@@ -36,6 +36,9 @@ func Test_runCount(t *testing.T) {
 		"数を読めない出力":                 {"ERR stderr is not empty\n", ns, 0, errNoCount},
 		"全履歴: 数を読めない出力":            {"", nil, 1, errNoCount},
 		"numstat を解釈できない":          {"INF 1 commits scanned.\n", []byte("x\x00"), 0, errNumstat},
+		"線: 範囲に入り下限ちょうど":           {"INF 1 commits scanned.\n", ns, 1, nil},
+		"線: 範囲より多い走査":              {"INF 2 commits scanned.\n", ns, 1, errMismatch},
+		"線: 空の履歴の0件の走査は範囲に入っても落とす": {"INF 0 commits scanned.\n", []byte{}, 1, errMismatch},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

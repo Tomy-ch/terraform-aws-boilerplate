@@ -23,6 +23,7 @@ const (
 	stepResolve      = "git-resolve"
 	stepNumstatRange = "git-numstat-range"
 	stepNumstatHead  = "git-numstat-head"
+	stepNumstatLine  = "git-numstat-line"
 	stepLsFiles      = "git-ls-files"
 	stepInit         = "git-init"
 	stepCommitBase   = "git-commit-base"
@@ -31,11 +32,14 @@ const (
 
 	stepGitleaksRange   = "gitleaks-range"
 	stepGitleaksHistory = "gitleaks-history"
+	stepGitleaksLine    = "gitleaks-line"
 
 	stepTrufflehogRange          = "trufflehog-range-text"
 	stepTrufflehogRangeJSON      = "trufflehog-range-json"
 	stepTrufflehogHistory        = "trufflehog-history-text"
 	stepTrufflehogHistoryJSON    = "trufflehog-history-json"
+	stepTrufflehogLine           = "trufflehog-line-text"
+	stepTrufflehogLineJSON       = "trufflehog-line-json"
 	stepTrufflehogFilesystem     = "trufflehog-filesystem-text"
 	stepTrufflehogFilesystemJSON = "trufflehog-filesystem-json"
 
@@ -43,6 +47,19 @@ const (
 	stepTrivyTable  = "trivy-table"
 	stepTrivyJSON   = "trivy-json"
 	stepTrivySARIF  = "trivy-sarif"
+)
+
+// scanMode は、git の履歴を読む走査の範囲です（ADR-0302 決定6）。
+//
+//   - modeRange: 範囲の起点 rev から HEAD まで（Pull Request・ローカル）
+//   - modeLine: HEAD を解決した commit から届く履歴（線への push）
+//   - modeHistory: 取得したすべての ref の履歴（定期実行）
+type scanMode int
+
+const (
+	modeRange scanMode = iota
+	modeLine
+	modeHistory
 )
 
 // 走査器が作業ディレクトリから読む、固定名のファイルです。canary は同じ名前の写しを canary のディレクトリへ置きます。
@@ -53,10 +70,11 @@ const (
 
 	trufflehogRangeExclude   = "tmp/secret-scan/trufflehog-range/exclude-paths.txt"
 	trufflehogHistoryExclude = "tmp/secret-scan/trufflehog-history/exclude-paths.txt"
+	trufflehogLineExclude    = "tmp/secret-scan/trufflehog-line/exclude-paths.txt"
 )
 
-// command は toolFunc の実物です。引数は段ごとに固定で、範囲の段だけが rev を置きます。rev が完全な sha の形で
-// なければ、範囲の段は道具を起動せずに落ちます。知らない段も同じです。
+// command は toolFunc の実物です。引数は段ごとに固定で、範囲と線の段だけが rev を置きます。rev が完全な sha の形で
+// なければ、範囲と線の段は道具を起動せずに落ちます。知らない段も同じです。
 //
 // gitleaks の設定と抑止は明示で渡します。省くと gitleaks は環境変数 GITLEAKS_CONFIG と走査先の .gitleaks.toml を
 // 探し、本走査の設定が環境で黙って差し替わります。`--ignore-gitleaks-allow` と trufflehog の `--no-ignore-tag` は、
@@ -66,7 +84,8 @@ const (
 func command(dir string, env []string, step, rev string) *exec.Cmd {
 	ctx := context.Background()
 	var cmd *exec.Cmd
-	ranged := step == stepNumstatRange || step == stepGitleaksRange || step == stepTrufflehogRange || step == stepTrufflehogRangeJSON
+	ranged := step == stepNumstatRange || step == stepGitleaksRange || step == stepTrufflehogRange || step == stepTrufflehogRangeJSON ||
+		step == stepNumstatLine || step == stepGitleaksLine || step == stepTrufflehogLine || step == stepTrufflehogLineJSON
 	if ranged && !gitrev.IsHash(rev) {
 		step = ""
 	}
@@ -78,6 +97,9 @@ func command(dir string, env []string, step, rev string) *exec.Cmd {
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", rev+"..HEAD")
 	case stepNumstatHead:
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", "HEAD")
+	case stepNumstatLine:
+		//nolint:gosec // G204: rev は resolveFrom が git で commit へ解決し、gitrev.IsHash で確かめた完全な sha だけ（上の分岐）
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "log", "--no-merges", "-M", "--diff-filter=d", "--format=commit %H", "--numstat", "-z", rev)
 	case stepLsFiles:
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "ls-files", "-z", "-co", "--exclude-standard")
 	case stepInit:
@@ -93,6 +115,9 @@ func command(dir string, env []string, step, rev string) *exec.Cmd {
 		cmd = exec.CommandContext(ctx, "gitleaks", "git", "--redact", "--no-banner", "--ignore-gitleaks-allow", "--config", gitleaksConfig, "--gitleaks-ignore-path", ".", "--report-format", "json", "--report-path", "-", "--log-opts="+rev+"..HEAD", ".")
 	case stepGitleaksHistory:
 		cmd = exec.CommandContext(ctx, "gitleaks", "git", "--redact", "--no-banner", "--ignore-gitleaks-allow", "--config", gitleaksConfig, "--gitleaks-ignore-path", ".", "--report-format", "json", "--report-path", "-", ".")
+	case stepGitleaksLine:
+		//nolint:gosec // G204: rev は resolveFrom が git で commit へ解決し、gitrev.IsHash で確かめた完全な sha だけ（上の分岐）
+		cmd = exec.CommandContext(ctx, "gitleaks", "git", "--redact", "--no-banner", "--ignore-gitleaks-allow", "--config", gitleaksConfig, "--gitleaks-ignore-path", ".", "--report-format", "json", "--report-path", "-", "--log-opts="+rev, ".")
 	case stepTrufflehogRange:
 		//nolint:gosec // G204: rev は resolveFrom が git で commit へ解決し、gitrev.IsHash で確かめた完全な sha だけ（上の分岐）
 		cmd = exec.CommandContext(ctx, "trufflehog", "git", "file://.", "--since-commit", rev, "--branch", "HEAD", "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown", "--exclude-paths="+trufflehogRangeExclude)
@@ -103,6 +128,12 @@ func command(dir string, env []string, step, rev string) *exec.Cmd {
 		cmd = exec.CommandContext(ctx, "trufflehog", "git", "file://.", "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown", "--exclude-paths="+trufflehogHistoryExclude)
 	case stepTrufflehogHistoryJSON:
 		cmd = exec.CommandContext(ctx, "trufflehog", "git", "file://.", "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown", "--exclude-paths="+trufflehogHistoryExclude, "--json")
+	case stepTrufflehogLine:
+		//nolint:gosec // G204: rev は resolveFrom が git で commit へ解決し、gitrev.IsHash で確かめた完全な sha だけ（上の分岐）
+		cmd = exec.CommandContext(ctx, "trufflehog", "git", "file://.", "--branch", rev, "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown", "--exclude-paths="+trufflehogLineExclude)
+	case stepTrufflehogLineJSON:
+		//nolint:gosec // G204: rev は resolveFrom が git で commit へ解決し、gitrev.IsHash で確かめた完全な sha だけ（上の分岐）
+		cmd = exec.CommandContext(ctx, "trufflehog", "git", "file://.", "--branch", rev, "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown", "--exclude-paths="+trufflehogLineExclude, "--json")
 	case stepTrufflehogFilesystem:
 		cmd = exec.CommandContext(ctx, "trufflehog", "filesystem", ".", "--no-verification", "--no-update", "--fail", "--fail-on-scan-errors", "--no-ignore-tag", "--results=verified,unverified,unknown")
 	case stepTrufflehogFilesystemJSON:

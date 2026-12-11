@@ -57,6 +57,11 @@ override_resource {
   values = { arn = "arn:aws:sso:::permissionSet/ssoins-0000000000000000/ps-000000000000000e" }
 }
 
+override_resource {
+  target = aws_ssoadmin_permission_set.this["audit_reader"]
+  values = { arn = "arn:aws:sso:::permissionSet/ssoins-0000000000000000/ps-000000000000000f" }
+}
+
 run "permission_sets" {
   command = apply
 
@@ -67,8 +72,9 @@ run "permission_sets" {
       billing            = ["tabp-billing", "PT1H", "arn:aws:sso:::instance/ssoins-0000000000000000"]
       support            = ["tabp-support", "PT1H", "arn:aws:sso:::instance/ssoins-0000000000000000"]
       organization_admin = ["tabp-organization-admin", "PT1H", "arn:aws:sso:::instance/ssoins-0000000000000000"]
+      audit_reader       = ["tabp-audit-reader", "PT1H", "arn:aws:sso:::instance/ssoins-0000000000000000"]
     }
-    error_message = "permission set は閉じた一覧の5つで、名前・セッションの長さ・インスタンスが organization-baseline/ADR-0204 決定1・2 と違います。"
+    error_message = "permission set は閉じた一覧の6つで、名前・セッションの長さ・インスタンスが organization-baseline/ADR-0204 決定1・2 と違います。"
   }
 
   assert {
@@ -97,8 +103,77 @@ run "managed_policies" {
       billing            = [aws_ssoadmin_permission_set.this["billing"].arn, toset(["arn:aws:iam::aws:policy/job-function/Billing"])]
       support            = [aws_ssoadmin_permission_set.this["support"].arn, toset(["arn:aws:iam::aws:policy/AWSSupportAccess"])]
       organization_admin = [aws_ssoadmin_permission_set.this["organization_admin"].arn, toset(["arn:aws:iam::aws:policy/AdministratorAccess"])]
+      audit_reader       = [aws_ssoadmin_permission_set.this["audit_reader"].arn, toset(["arn:aws:iam::aws:policy/ReadOnlyAccess"])]
     }
     error_message = "各 permission set に、閉じた一覧の AWS managed policy を1つだけ排他で付けてください。"
+  }
+}
+
+run "audit_reader_assume_role" {
+  command = apply
+
+  assert {
+    condition     = aws_ssoadmin_permission_set_inline_policy.audit_reader.permission_set_arn == aws_ssoadmin_permission_set.this["audit_reader"].arn
+    error_message = "audit_reader の inline policy が audit_reader の permission set に付いていません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_ssoadmin_permission_set_inline_policy.audit_reader.inline_policy) == {
+      Version = "2012-10-17"
+      Statement = [{
+        Sid      = "AssumeAuditReaderRole"
+        Effect   = "Allow"
+        Action   = "sts:AssumeRole"
+        Resource = "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"
+      }]
+    }
+    error_message = "audit_reader の inline policy が、security の調査用の role への sts:AssumeRole の Allow 1文ではありません（organization-baseline/ADR-0204 決定12）。"
+  }
+}
+
+run "rejects_audit_reader_without_security_account" {
+  command = plan
+
+  variables {
+    member_account_ids = {}
+    member_assignments = []
+  }
+
+  expect_failures = [aws_ssoadmin_permission_set_inline_policy.audit_reader]
+}
+
+run "rejects_audit_reader_with_11_digit_security_account" {
+  command = plan
+
+  variables {
+    member_account_ids = { security = substr("222222222222", 0, 11) }
+    member_assignments = []
+  }
+
+  expect_failures = [aws_ssoadmin_permission_set_inline_policy.audit_reader]
+}
+
+run "rejects_audit_reader_assigned_outside_security" {
+  command = plan
+
+  variables {
+    member_account_ids = { security = "222222222222", "log-archive" = "111111111111" }
+    member_assignments = [{ account = "log-archive", permission_set = "audit_reader", group = "operators" }]
+  }
+
+  expect_failures = [aws_ssoadmin_account_assignment.member["log-archive/audit_reader/operators"]]
+}
+
+run "accepts_audit_reader_assigned_to_security" {
+  command = plan
+
+  variables {
+    member_assignments = [{ account = "security", permission_set = "audit_reader", group = "operators" }]
+  }
+
+  assert {
+    condition     = aws_ssoadmin_account_assignment.member["security/audit_reader/operators"].target_id == "222222222222"
+    error_message = "security への audit_reader の割当が、security のアカウントへ向いていません。"
   }
 }
 

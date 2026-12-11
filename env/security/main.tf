@@ -54,6 +54,9 @@ locals {
   # GuardDuty の finding の通知の dead-letter queue を読める permission set。env/admin/identity の organization-baseline の
   # permission_sets.terraform_plan の名前と同じにする（organization-baseline/ADR-0204 決定7）。
   dlq_reader_permission_set_name = "tabp-terraform-plan"
+  # 証跡の保管庫を読む調査用の role を引き受けてよい permission set。env/admin/identity の organization-baseline の
+  # permission_sets.audit_reader の名前と同じにする（organization-baseline/ADR-0204 決定12）。
+  audit_reader_permission_set_name = "tabp-audit-reader"
 }
 
 module "security_tooling" {
@@ -66,7 +69,8 @@ module "security_tooling" {
   log_retention_days         = 365
   notify_topic_arn           = module.ops_notification.topic_arn
 
-  dlq_reader_permission_set_name = local.dlq_reader_permission_set_name
+  dlq_reader_permission_set_name   = local.dlq_reader_permission_set_name
+  audit_reader_permission_set_name = local.audit_reader_permission_set_name
 }
 
 module "finops" {

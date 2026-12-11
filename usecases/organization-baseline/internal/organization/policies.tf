@@ -98,6 +98,22 @@ locals {
         Condition = { ArnNotLike = { "aws:PrincipalArn" = local.stacksets_exec_role_arn_pattern } }
       }]
     }
+    # 広げる変更で、文を protect-governance-roles へ移してこの policy を消す（organization-baseline/ADR-0101 決定5）。
+    protect-identity-center-roles = {
+      description = "メンバーの IAM Identity Center の role と SAML provider への書き込みを拒む。"
+      # Identity Center がメンバーでこれらを置くのは、SCP を受けない service-linked role である。
+      statements = [{
+        Sid      = "DenyIdentityCenterRoleChange"
+        Effect   = "Deny"
+        Action   = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
+        Resource = "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*"
+        }, {
+        Sid      = "DenyIdentityCenterSamlProviderChange"
+        Effect   = "Deny"
+        Action   = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
+        Resource = "arn:aws:iam::*:saml-provider/AWSSSO_*"
+      }]
+    }
     deny-guardduty-stop = {
       description = "sandbox で GuardDuty を止めることと消すことを拒む。"
       statements = [{
@@ -154,6 +170,35 @@ locals {
             "inspector2:UpdateFilter",
             "inspector2:UpdateOrgEc2DeepInspectionConfiguration",
             "inspector2:UpdateOrganizationConfiguration",
+          ]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyMacieChange"
+          Effect = "Deny"
+          Action = [
+            "macie2:BatchUpdateAutomatedDiscoveryAccounts",
+            "macie2:CreateAllowList",
+            "macie2:CreateFindingsFilter",
+            "macie2:DeleteMember",
+            "macie2:DisableMacie",
+            "macie2:DisassociateFromAdministratorAccount",
+            "macie2:DisassociateFromMasterAccount",
+            "macie2:DisassociateMember",
+            "macie2:EnableMacie",
+            "macie2:PutClassificationExportConfiguration",
+            "macie2:PutFindingsPublicationConfiguration",
+            "macie2:UpdateAllowList",
+            "macie2:UpdateAutomatedDiscoveryConfiguration",
+            "macie2:UpdateClassificationScope",
+            "macie2:UpdateFindingsFilter",
+            "macie2:UpdateMacieSession",
+            "macie2:UpdateMemberSession",
+            "macie2:UpdateOrganizationConfiguration",
+            "macie2:UpdateResourceProfile",
+            "macie2:UpdateResourceProfileDetections",
+            "macie2:UpdateSensitivityInspectionTemplate",
           ]
           Resource  = "*"
           Condition = local.detection_exception
@@ -655,6 +700,23 @@ locals {
     }
   }
 
+  # 保護プランとリージョンの正本は security-tooling/ADR-0402 決定2・3。リージョンのブロックは default を継がないので、
+  # どのブロックも全部の保護プランを書く。
+  guardduty_features       = ["foundational", "s3_data_events", "eks_audit_logs", "ebs_malware_protection", "rds_login_events", "lambda_network_logs", "ai_protection"]
+  guardduty_runtime_agents = ["eks_addon_management", "ec2_agent_management", "ecs_fargate_agent_management"]
+  guardduty_block = merge(
+    { for k in local.guardduty_features : k => { status = { "@@assign" = "enabled" } } },
+    { runtime_monitoring = {
+      status                   = { "@@assign" = "enabled" }
+      additional_configuration = { for k in local.guardduty_runtime_agents : k => { status = { "@@assign" = "enabled" } } }
+    } },
+  )
+  guardduty_policy = {
+    guardduty = {
+      enablement = { for r in sort(var.delegated_admin_regions) : r => local.guardduty_block }
+    }
+  }
+
   policies = merge(
     { for k, v in local.service_control_policies : k => {
       type        = "SERVICE_CONTROL_POLICY"
@@ -677,10 +739,15 @@ locals {
         description = "Inspector の EC2・ECR・Lambda の scan を、組織の policy で有効にする。"
         content     = jsonencode(local.inspector_policy)
       }
+      guardduty-enablement = {
+        type        = "GUARDDUTY_POLICY"
+        description = "GuardDuty と保護プランを、組織の policy で有効にする。"
+        content     = jsonencode(local.guardduty_policy)
+      }
     },
   )
 
-  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7・13）。広げた policy は、最終の付け先に
+  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7・13・14）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
     deny-state-write               = ["Security", "Workloads", "Sandbox"]
@@ -696,6 +763,7 @@ locals {
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
     ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
     inspector-scans                = ["Security", "Workloads", "Sandbox"]
+    guardduty-enablement           = ["Security", "Workloads", "Sandbox"]
   }
 
   ou_ids = merge(
@@ -708,6 +776,7 @@ locals {
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
       "deny-detection-stop",
+      "protect-identity-center-roles",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
@@ -726,7 +795,7 @@ resource "aws_organizations_policy" "this" {
   type        = each.value.type
   content     = each.value.content
 
-  # RCP・declarative policy・Inspector の policy の種類が組織で有効になってから作る。
+  # RCP・declarative policy・GuardDuty と Inspector の policy の種類が組織で有効になってから作る。
   depends_on = [aws_organizations_organization.this]
 }
 
@@ -736,7 +805,25 @@ resource "aws_organizations_policy_attachment" "this" {
   policy_id = aws_organizations_policy.this[each.value.policy].id
   target_id = each.value.target_id
 
-  depends_on = [aws_inspector2_delegated_admin_account.this]
+  depends_on = [aws_guardduty_organization_admin_account.this, aws_inspector2_delegated_admin_account.this]
+}
+
+# GuardDuty の policy が管理アカウントで GuardDuty を有効にする前提の role（organization-baseline/ADR-0101 決定14）。
+# description と tag を書かない。CI の role は、この role の更新・tag・削除を持たない（deployment-identity/ADR-0201 決定3）。
+resource "aws_iam_service_linked_role" "guardduty" {
+  aws_service_name = "guardduty.amazonaws.com"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# 管理アカウントは OU に入らないので、GuardDuty の policy を直に付ける。付けは role と委任管理者の指定の後に行う（同 決定14）。
+resource "aws_organizations_policy_attachment" "management" {
+  policy_id = aws_organizations_policy.this["guardduty-enablement"].id
+  target_id = aws_organizations_organization.this.master_account_id
+
+  depends_on = [aws_iam_service_linked_role.guardduty, aws_guardduty_organization_admin_account.this]
 }
 
 # 広げても PolicyStaging に残る付けの、広げる前の address。

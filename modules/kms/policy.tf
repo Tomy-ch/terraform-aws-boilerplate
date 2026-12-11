@@ -38,11 +38,15 @@ locals {
   replication_readers = { for r in var.users.roles : r.arn => sort(concat(r.objects, [for p in r.object_prefixes : "${p}*"])) if r.via == "s3-replication" && r.access == "read" }
   replication_writers = { for r in var.users.roles : r.arn => sort(concat(r.objects, [for p in r.object_prefixes : "${p}*"])) if r.via == "s3-replication" && r.access == "read-write" }
   ecr_roles           = sort([for r in var.users.roles : r.arn if r.via == "ecr"])
-  log_groups          = sort(distinct(var.users.services.logs))
-  trails              = sort(distinct(var.users.services.cloudtrail))
-  config              = sort(distinct(var.users.services.config))
-  detectors           = sort(distinct(var.users.services.guardduty))
-  describers          = sort(tolist(var.describe_key_accounts))
+  cross_account_s3_readers = [for r in sort([for x in var.users.cross_account_s3_readers : x.arn]) : {
+    arn     = r
+    objects = sort([for p in one([for x in var.users.cross_account_s3_readers : x.object_prefixes if x.arn == r]) : "${p}*"])
+  }]
+  log_groups = sort(distinct(var.users.services.logs))
+  trails     = sort(distinct(var.users.services.cloudtrail))
+  config     = sort(distinct(var.users.services.config))
+  detectors  = sort(distinct(var.users.services.guardduty))
+  describers = sort(tolist(var.describe_key_accounts))
   # permission set の role の ARN の接尾辞は割当の作り直しで変わるので、名前の pattern で名指す。identity source が us-east-1 のとき
   # path に region の段は無い（IAM Identity Center User Guide「Referencing permission sets in resource policies」）。
   permission_set_principals = { for p in var.users.permission_sets : p.name =>
@@ -111,6 +115,19 @@ locals {
         }
         ArnLike    = { "aws:PrincipalArn" = local.permission_set_readers[name].principal }
         StringLike = { "kms:EncryptionContext:aws:s3:arn" = local.permission_set_readers[name].objects }
+      }
+    }],
+    # 別のアカウントの role は ARN の完全一致で名指し、接頭辞の下の object の S3 を経た復号だけを許す。KMS は別のアカウントの主体に、
+    # Key Policy と主体の IAM policy の両方を求める（repository-wide/ADR-0301 決定12 の但し書き）。
+    [for i, r in local.cross_account_s3_readers : {
+      Sid       = "CrossAccountRolesViaS3Read${i}"
+      Effect    = "Allow"
+      Principal = { AWS = [r.arn] }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.${local.region}.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = r.objects }
       }
     }],
     # SQS は暗号化コンテキストを文書にしていないので、queue では限らない（README「Key Policy の文書」）。
@@ -217,7 +234,7 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
     } if length(local.sns_publishers[p]) > 0],
-    # EventBridge から暗号化した Topic へ送る経路は aws:Source* の条件を受けない（Amazon SNS Developer Guide「Managing Amazon SNS encryption keys and costs」）。
+    # EventBridge から暗号化した Topic へ送る経路では、Key Policy に aws:Source* の条件を置けない（Amazon SNS Developer Guide「Managing Amazon SNS encryption keys and costs」）。
     length(local.sns_publishers.events) == 0 ? [] : [{
       Sid       = "SnsPublisherEvents"
       Effect    = "Allow"
@@ -318,14 +335,19 @@ resource "aws_kms_key_policy" "this" {
     }
 
     precondition {
-      condition     = alltrue(flatten([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes)) : startswith(o, "arn:${local.partition}:s3:::")]))
-      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
+      condition     = alltrue([for r in var.users.cross_account_s3_readers : startswith(r.arn, "arn:${local.partition}:iam::") && !startswith(r.arn, "arn:${local.partition}:iam::${local.account}:")])
+      error_message = "users.cross_account_s3_readers[*].arn は、この鍵と同じ partition の、別のアカウントの role にしてください。同じアカウントの role は users.roles で渡してください。"
+    }
+
+    precondition {
+      condition     = alltrue(flatten([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes), flatten(var.users.cross_account_s3_readers[*].object_prefixes)) : startswith(o, "arn:${local.partition}:s3:::")]))
+      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes と users.cross_account_s3_readers[*].object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
     }
 
     # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「保証しないもの」）。
     precondition {
-      condition     = alltrue([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes)) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")])
-      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"
+      condition     = alltrue([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes), flatten(var.users.cross_account_s3_readers[*].object_prefixes)) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")])
+      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes と users.cross_account_s3_readers[*].object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"
     }
 
     precondition {

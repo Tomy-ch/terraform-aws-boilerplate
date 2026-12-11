@@ -152,16 +152,31 @@ var (
 	permDelegatedDescs = []string{
 		"apply-identity $policy/apply-identity-governance-2: 7 件が allowed",
 		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-2]: 1 件が allowed",
+		"apply-identity $policy/governance-read-3: 7 件が allowed",
+		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/governance-read-3]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/governance-read-3]: 1 件が allowed",
 		"plan *: 1 件が allowed",
 		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111: 1 件が allowed",
 		"apply-identity arn:aws:organizations::123456789012:ou/o-exampleorg1/ou-ab12-exampl01: 1 件が allowed",
-		"plan * [aws:RequestedRegion=ap-northeast-1]: 2 件が allowed",
-		"plan * [aws:RequestedRegion=af-south-1]: 2 件が explicitDeny",
+		"plan * [aws:RequestedRegion=ap-northeast-1]: 3 件が allowed",
+		"plan * [aws:RequestedRegion=af-south-1]: 3 件が explicitDeny",
 		"plan arn:aws:securityhub:ap-northeast-1:123456789012:hub/default [aws:RequestedRegion=ap-northeast-1]: 1 件が allowed",
 		"plan arn:aws:securityhub:af-south-1:123456789012:hub/default [aws:RequestedRegion=af-south-1]: 1 件が explicitDeny",
-		"plan * [aws:RequestedRegion=ap-northeast-1]: 2 件が implicitDeny",
+		"apply-identity * [aws:RequestedRegion=ap-northeast-1]: 1 件が allowed",
+		"apply-identity * [aws:RequestedRegion=af-south-1]: 1 件が explicitDeny",
+		"plan * [aws:RequestedRegion=ap-northeast-1]: 3 件が implicitDeny",
 		"apply arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111: 2 件が explicitDeny",
 		"apply $policy/apply-identity-governance-2: 1 件が explicitDeny",
+		"apply $policy/governance-read-3: 1 件が explicitDeny",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
+		"plan $iam:role/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply-identity $iam:role/AWSServiceRoleForAmazonGuardDuty: 1 件が allowed",
+		"apply $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
+		"plan $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
+		"apply $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 6 件が implicitDeny",
 	}
 	permDelegatedGatedDescs = []string{
 		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=guardduty.amazonaws.com]: 2 件が allowed",
@@ -169,11 +184,14 @@ var (
 		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=sso.amazonaws.com]: 1 件が implicitDeny",
 		"apply-identity * [organizations:ServicePrincipal=inspector2.amazonaws.com]: 1 件が allowed",
 		"apply-identity * [organizations:ServicePrincipal=config.amazonaws.com]: 2 件が implicitDeny",
-		"apply-identity * [aws:RequestedRegion=ap-northeast-1]: 4 件が allowed",
-		"apply-identity * [aws:RequestedRegion=af-south-1]: 4 件が explicitDeny",
+		"apply-identity * [aws:RequestedRegion=ap-northeast-1]: 6 件が allowed",
+		"apply-identity * [aws:RequestedRegion=af-south-1]: 6 件が explicitDeny",
 		"apply-identity arn:aws:securityhub:ap-northeast-1:123456789012:hub/default [aws:RequestedRegion=ap-northeast-1]: 2 件が allowed",
 		"apply-identity arn:aws:securityhub:af-south-1:123456789012:hub/default [aws:RequestedRegion=af-south-1]: 1 件が explicitDeny",
 		"apply-identity * [organizations:ServicePrincipal=securityhub.amazonaws.com]: 1 件が allowed",
+		"apply-identity * [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が allowed",
+		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が allowed",
+		"apply-identity arn:aws:organizations::123456789012:account/o-exampleorg1/111111111111 [organizations:ServicePrincipal=macie.amazonaws.com]: 1 件が implicitDeny",
 		"apply-identity *: 2 件が allowed",
 		"apply-identity $iam:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail [iam:AWSServiceName=cloudtrail.amazonaws.com]: 1 件が allowed",
 		"apply-identity $iam:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
@@ -182,6 +200,9 @@ var (
 		"apply-identity $iam:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2 [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が implicitDeny",
 		"apply-identity $iam:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless [iam:AWSServiceName=agentless.inspector2.amazonaws.com]: 1 件が allowed",
 		"apply-identity $iam:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami [iam:AWSServiceName=ami.inspector2.amazonaws.com]: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=guardduty.amazonaws.com]: 1 件が allowed",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty [iam:AWSServiceName=inspector2.amazonaws.com]: 1 件が implicitDeny",
+		"apply-identity $iam:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty: 1 件が implicitDeny",
 	}
 	permIdentityCenterDescs = []string{
 		"apply-identity $policy/apply-identity-governance-3: 7 件が allowed",
@@ -347,7 +368,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase     = 163
+	permissionsBase     = 178
 	identityCenterGated = 21
 	// governance-4 が付いていないときだけ評価する行の数と、付き方を決められないときの注記。
 	keyPropertyRows      = 2
@@ -356,7 +377,7 @@ const (
 	keyPropertyUnknown   = "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない"
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 39
-	delegatedGated       = 18
+	delegatedGated       = 24
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
 	workloadGatedCount   = 30
@@ -552,26 +573,44 @@ var permRowActions = []string{
 	// 委任管理者の指定
 	"$manage",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-2 (string)",
+	"$manage",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/governance-read-3 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/governance-read-3 (string)",
 	"organizations:ListDelegatedAdministrators",
 	"organizations:DescribeAccount",
 	"organizations:DescribeOrganizationalUnit",
-	"guardduty:ListOrganizationAdminAccounts inspector2:ListDelegatedAdminAccounts ; aws:RequestedRegion = ap-northeast-1 (string)",
-	"guardduty:ListOrganizationAdminAccounts inspector2:ListDelegatedAdminAccounts ; aws:RequestedRegion = af-south-1 (string)",
+	"guardduty:ListOrganizationAdminAccounts inspector2:ListDelegatedAdminAccounts macie2:ListOrganizationAdminAccounts ; aws:RequestedRegion = ap-northeast-1 (string)",
+	"guardduty:ListOrganizationAdminAccounts inspector2:ListDelegatedAdminAccounts macie2:ListOrganizationAdminAccounts ; aws:RequestedRegion = af-south-1 (string)",
 	"securityhub:ListOrganizationAdminAccounts ; aws:RequestedRegion = ap-northeast-1 (string)",
 	"securityhub:ListOrganizationAdminAccounts ; aws:RequestedRegion = af-south-1 (string)",
-	"guardduty:EnableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount ; aws:RequestedRegion = ap-northeast-1 (string)",
+	"macie2:ListOrganizationAdminAccounts ; aws:RequestedRegion = ap-northeast-1 (string)",
+	"macie2:ListOrganizationAdminAccounts ; aws:RequestedRegion = af-south-1 (string)",
+	"guardduty:EnableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount macie2:EnableOrganizationAdminAccount ; aws:RequestedRegion = ap-northeast-1 (string)",
 	"organizations:RegisterDelegatedAdministrator organizations:DeregisterDelegatedAdministrator",
 	"iam:CreatePolicyVersion",
+	"iam:CreatePolicyVersion",
+	"iam:GetRole",
+	"iam:GetRole",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:GetRole",
+	"iam:GetRole",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
+	"iam:UpdateRole iam:UpdateRoleDescription iam:TagRole iam:UntagRole iam:DeleteServiceLinkedRole iam:GetServiceLinkedRoleDeletionStatus",
 	"organizations:RegisterDelegatedAdministrator organizations:DeregisterDelegatedAdministrator ; organizations:ServicePrincipal = guardduty.amazonaws.com (string)",
 	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = config.amazonaws.com (string)",
 	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = sso.amazonaws.com (string)",
 	"organizations:EnableAWSServiceAccess ; organizations:ServicePrincipal = inspector2.amazonaws.com (string)",
 	"organizations:EnableAWSServiceAccess organizations:DisableAWSServiceAccess ; organizations:ServicePrincipal = config.amazonaws.com (string)",
-	"guardduty:EnableOrganizationAdminAccount guardduty:DisableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount inspector2:DisableDelegatedAdminAccount ; aws:RequestedRegion = ap-northeast-1 (string)",
-	"guardduty:EnableOrganizationAdminAccount guardduty:DisableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount inspector2:DisableDelegatedAdminAccount ; aws:RequestedRegion = af-south-1 (string)",
+	"guardduty:EnableOrganizationAdminAccount guardduty:DisableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount inspector2:DisableDelegatedAdminAccount macie2:EnableOrganizationAdminAccount macie2:DisableOrganizationAdminAccount ; aws:RequestedRegion = ap-northeast-1 (string)",
+	"guardduty:EnableOrganizationAdminAccount guardduty:DisableOrganizationAdminAccount inspector2:EnableDelegatedAdminAccount inspector2:DisableDelegatedAdminAccount macie2:EnableOrganizationAdminAccount macie2:DisableOrganizationAdminAccount ; aws:RequestedRegion = af-south-1 (string)",
 	"securityhub:EnableOrganizationAdminAccount securityhub:DisableOrganizationAdminAccount ; aws:RequestedRegion = ap-northeast-1 (string)",
 	"securityhub:EnableOrganizationAdminAccount ; aws:RequestedRegion = af-south-1 (string)",
 	"organizations:EnableAWSServiceAccess ; organizations:ServicePrincipal = securityhub.amazonaws.com (string)",
+	"organizations:EnableAWSServiceAccess ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
+	"organizations:RegisterDelegatedAdministrator ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
+	"organizations:DeregisterDelegatedAdministrator ; organizations:ServicePrincipal = macie.amazonaws.com (string)",
 	"cloudtrail:RegisterOrganizationDelegatedAdmin cloudtrail:DeregisterOrganizationDelegatedAdmin",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = cloudtrail.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
@@ -580,6 +619,9 @@ var permRowActions = []string{
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = agentless.inspector2.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = ami.inspector2.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = inspector2.amazonaws.com (string)",
+	"iam:CreateServiceLinkedRole",
 	// IAM Identity Center
 	"$manage",
 	"$manage",

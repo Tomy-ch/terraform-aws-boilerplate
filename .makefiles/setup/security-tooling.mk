@@ -5,9 +5,10 @@ SETUP_SECTOOL_USECASE = usecases/security-tooling
 
 # region は security の workload root（env/security）の provider の region。
 setup-security-tooling-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
+setup-security-tooling-%: export SETUP_ORG_PROFILE = $(call literal_value,ORG_PROFILE)
 
 define SETUP_SECTOOL_RUN
-@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/security")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" -usecase "$(SETUP_SECTOOL_USECASE)"
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/security")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" -usecase "$(SETUP_SECTOOL_USECASE)"$(2)
 endef
 
 .PHONY: setup-security-tooling-notification-check ## 3.1: GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm の構成を、読み取りで確かめる（PROFILE=<security の profile>）
@@ -29,6 +30,14 @@ setup-security-tooling-dlq-read:
 .PHONY: setup-security-tooling-export-check ## 3.6: 使うリージョンの GuardDuty の finding の書き出し先が、宛先の GuardDuty の受けの Bucket へ PUBLISHING であることを、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-export-check:
 	$(call SETUP_SECTOOL_RUN,sectool-export-check)
+
+.PHONY: setup-security-tooling-macie-check ## 3.8: 使うリージョンのそれぞれで、Macie の session・組織の設定・メンバーの状態と、自動の機微データ検出が ENABLED かつ ALL であることを、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-macie-check:
+	$(call SETUP_SECTOOL_RUN,sectool-macie-check)
+
+.PHONY: setup-security-tooling-macie-members ## 3.7: 使うリージョンで Macie のメンバーでない、共有の ID の一覧の security のほかのアカウントを、メンバーに足す（PROFILE=<security の break-glass の role の profile>、ORG_PROFILE=<管理アカウントの profile>）
+setup-security-tooling-macie-members:
+	$(call SETUP_SECTOOL_RUN,sectool-macie-members, -org-profile "$$SETUP_ORG_PROFILE")
 
 .PHONY: setup-security-tooling-retired-regions-check ## 3.5: 使うリージョンの外に GuardDuty の detector と Security Hub が無いことを、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-retired-regions-check:

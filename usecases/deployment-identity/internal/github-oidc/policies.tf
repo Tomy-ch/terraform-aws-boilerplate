@@ -221,7 +221,10 @@ locals {
   # 受けたときだけ作る。文を持たない policy は IAM が拒む。
   governance_read_2_policy_name = "${var.name_prefix}-ci-governance-read-2"
   governance_read_2_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_2_policy_name}"] : a if local.management]
-  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns)
+  # 委任管理者の指定の読み取りは、plan と apply-identity の role が共有する3つ目の読み取りの policy に置く（決定7・21）。
+  governance_read_3_policy_name = "${var.name_prefix}-ci-governance-read-3"
+  governance_read_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_3_policy_name}"] : a if local.management]
+  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns, local.governance_read_3_policy_arns)
   # IAM Identity Center の permission set と割当の作成と設定と読み取り（決定7・21）。
   governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
   governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
@@ -231,9 +234,9 @@ locals {
   governance_4_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_4_policy_name}"] : a if local.management]
 
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.governance_read_3_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
     apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns, local.image_registry_policy_arns, local.image_registry_read_policy_arns)
-    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
+    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.governance_read_policy_arns, local.governance_read_3_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
     integration    = local.replica_policy_arns.integration
     cleanup        = local.replica_policy_arns.cleanup
   }
@@ -563,6 +566,7 @@ locals {
     ],
     local.security_tooling_finding_export_manage_statements,
     local.security_tooling_finding_export_destination_statements,
+    local.security_tooling_macie_manage_statements,
     [
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
@@ -587,6 +591,8 @@ locals {
     { Sid = "GuarddutyCreatePublishingDestination", Effect = "Allow", Action = "guardduty:CreatePublishingDestination", Resource = "*" },
     { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = local.finding_destination_arn },
   ] : s if local.baseline_supported]
+  # audit-evidence の保管庫の名前（audit-evidence の README の公開契約）。
+  audit_archive_bucket_arn = one([for id in compact([var.log_archive_account_id]) : "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-${id}-${data.aws_region.current.region}-an"])
   security_tooling_finding_export_destination_statements = flatten([for id in compact([var.log_archive_account_id]) : [for s in [
     { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an" },
     { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:${data.aws_partition.current.partition}:s3:::${trimsuffix(var.name_prefix, "-${var.env}")}-log-archive-audit-gd-${id}-${data.aws_region.current.region}-an/AWSLogs/${data.aws_caller_identity.current.account_id}/GuardDuty/*" },
@@ -611,6 +617,22 @@ locals {
       Resource  = "*"
       Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
   }] : s if local.security && length(statements) > 0] }
+  # Macie の委任管理者の組織の設定と自分の session（決定13、repository-wide/ADR-0209 決定4）。書き込みは組織の設定の更新だけで、
+  # 既存のアカウントのメンバーへの登録は所有者の書き込みの入口が行うので、メンバーの権限は与えない。どの Action も resource 型を
+  # 持たない（Service Authorization Reference）ので、Action ごとの文にし、DenyMacieOutsideUsedRegions で使うリージョンに限る。
+  security_tooling_macie_manage_statements = [for a in ["macie2:UpdateOrganizationConfiguration"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  security_tooling_macie_read_statements   = [for a in ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  # Macie の Action は、使うリージョンの外を拒む。plan と apply の role の inline policy に置き、boundary へ写さない。
+  macie_region_deny = { for role, statements in {
+    plan  = local.security_tooling_macie_read_statements
+    apply = concat(local.security_tooling_macie_read_statements, local.security_tooling_macie_manage_statements)
+    } : role => [for s in [{
+      Sid       = "DenyMacieOutsideUsedRegions"
+      Effect    = "Deny"
+      Action    = sort(flatten([for st in statements : st.Action]))
+      Resource  = "*"
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
+  }] : s if local.security && length(statements) > 0] }
   security_tooling_read_statements = concat(
     [
       { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
@@ -619,6 +641,7 @@ locals {
       { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
     ],
     local.security_tooling_finding_export_read_statements,
+    local.security_tooling_macie_read_statements,
     [
       # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
       # provider の region の endpoint への要求に限る。
@@ -786,6 +809,18 @@ locals {
       # Config が引き受ける role の、組織の読み取りの上限（決定15）。AWS の managed policy AWSConfigRoleForOrganizations の
       # 4つで、どれも resource-level 権限を持たないので、Action ごとの文にする。
       [for a in ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
+      # 調査用の role の、log-archive の保管庫の読み取りと、S3 を経た証跡の鍵の復号の上限（security-tooling/ADR-0501 決定1、決定15・16）。
+      flatten([for id in compact([var.log_archive_account_id]) : [
+        { Sid = "ReadArchiveBucket", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.audit_archive_bucket_arn },
+        { Sid = "ReadArchiveObjects", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.audit_archive_bucket_arn}/AWSLogs/*" },
+        {
+          Sid       = "DecryptArchiveViaS3"
+          Effect    = "Allow"
+          Action    = "kms:Decrypt"
+          Resource  = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${id}:key/*"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.${data.aws_region.current.region}.amazonaws.com" } }
+        },
+      ]]),
     )
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
     # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
@@ -1156,6 +1191,9 @@ locals {
   # 委任管理者の指定（organization-baseline の internal/delegated-admin。deployment-identity/ADR-0201 決定7）。
   # 指定するサービスの主体。Config と Access Analyzer は Organizations の API で、ほかはサービスの API で指定する。
   delegated_admin_service_principals = ["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"]
+  # Macie は指定だけを Organizations に登録させ、解除の登録は許さない（Macie の文書が指定に挙げるのは EnableAWSServiceAccess と
+  # RegisterDelegatedAdministrator だけ）。使うリージョンの集合を持たない partition では Macie を指定しないので許さない。
+  macie_service_principals = [for p in ["macie.amazonaws.com"] : p if local.baseline_supported]
   cloudtrail_slr_arns = {
     "cloudtrail.amazonaws.com"         = "${local.iam_arn_prefix}:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail"
     "context.cloudtrail.amazonaws.com" = "${local.iam_arn_prefix}:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"
@@ -1163,10 +1201,13 @@ locals {
   inspector_slr_arn           = "${local.iam_arn_prefix}:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"
   inspector_agentless_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless"
   inspector_ami_slr_arn       = "${local.iam_arn_prefix}:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami"
-  # GuardDuty・Inspector・Security Hub の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
+  # GuardDuty の policy が管理アカウントで GuardDuty を有効にする前提の SLR（organization-baseline/ADR-0101 決定14）。
+  guardduty_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty"
+  # GuardDuty・Inspector・Security Hub・Macie の指定はリージョンごとで、ADR-0209 決定8 の使うリージョンに置く。Security Hub の Action は
   # 管理アカウントの hub を resource に取る（Service Authorization Reference）。
   delegated_admin_regional_read_actions   = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts"]
-  delegated_admin_regional_manage_actions = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount"]
+  delegated_admin_regional_manage_actions = ["guardduty:DisableOrganizationAdminAccount", "guardduty:EnableOrganizationAdminAccount", "inspector2:DisableDelegatedAdminAccount", "inspector2:EnableDelegatedAdminAccount", "macie2:DisableOrganizationAdminAccount", "macie2:EnableOrganizationAdminAccount"]
+  macie_read_actions                      = ["macie2:ListOrganizationAdminAccounts"]
   securityhub_hub_arn                     = "arn:${data.aws_partition.current.partition}:securityhub:${local.baseline_arn_suffix}:hub/default"
   securityhub_read_actions                = ["securityhub:ListOrganizationAdminAccounts"]
   securityhub_manage_actions              = ["securityhub:DisableOrganizationAdminAccount", "securityhub:EnableOrganizationAdminAccount"]
@@ -1177,7 +1218,16 @@ locals {
     ],
     [for a in local.delegated_admin_regional_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_read_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
+    # Provider は名前で GetRole を呼び、NoSuchEntity だけを不在と読む。無い role と消えた role への GetRole は path を持たない ARN で
+    # 評価されるので、作成の直後の Read と、消えた role の refresh のために両方の ARN を与える。
+    [for s in [{ Sid = "ReadGuardDutyServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = [local.guardduty_slr_arn, "${local.iam_arn_prefix}:role/AWSServiceRoleForAmazonGuardDuty"] }] : s if local.baseline_supported],
   ) : s if local.management]
+  # 使うリージョンの外の拒否を policy の中にも置き、付けた時点から、inline policy と -governance-2 の Deny を待たずに効かせる。
+  delegated_admin_read_3_statements = concat(
+    local.delegated_admin_read_statements,
+    [for a in local.macie_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported && local.management],
+    local.delegated_admin_region_deny.plan,
+  )
   delegated_admin_manage_statements = concat(
     [
       {
@@ -1187,13 +1237,22 @@ locals {
         Resource  = local.org_account_arns
         Condition = { StringEquals = { "organizations:ServicePrincipal" = local.delegated_admin_service_principals } }
       },
-      # GuardDuty・Inspector・Security Hub の指定は、呼び手の権限で信頼アクセスを有効にする（各サービスの文書）。指定先のアカウントの読み取りは ReadMemberAccounts。
+    ],
+    [for p in local.macie_service_principals : {
+      Sid       = "RegisterMacieDelegatedAdministrator"
+      Effect    = "Allow"
+      Action    = "organizations:RegisterDelegatedAdministrator"
+      Resource  = local.org_account_arns
+      Condition = { StringEquals = { "organizations:ServicePrincipal" = p } }
+    }],
+    [
+      # GuardDuty・Inspector・Security Hub・Macie の指定は、呼び手の権限で信頼アクセスを有効にする（各サービスの文書）。指定先のアカウントの読み取りは ReadMemberAccounts。
       {
         Sid       = "EnableSecurityServiceAccess"
         Effect    = "Allow"
         Action    = "organizations:EnableAWSServiceAccess"
         Resource  = "*"
-        Condition = { StringEquals = { "organizations:ServicePrincipal" = ["guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"] } }
+        Condition = { StringEquals = { "organizations:ServicePrincipal" = concat(["guardduty.amazonaws.com", "inspector2.amazonaws.com"], local.macie_service_principals, ["securityhub.amazonaws.com"]) } }
       },
       { Sid = "CloudtrailRegisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:RegisterOrganizationDelegatedAdmin", Resource = "*" },
       { Sid = "CloudtrailDeregisterOrganizationDelegatedAdmin", Effect = "Allow", Action = "cloudtrail:DeregisterOrganizationDelegatedAdmin", Resource = "*" },
@@ -1233,13 +1292,21 @@ locals {
       Resource  = local.inspector_ami_slr_arn
       Condition = { StringEquals = { "iam:AWSServiceName" = "ami.inspector2.amazonaws.com" } }
     }] : s if local.baseline_supported],
+    # organization-baseline が持つ GuardDuty の SLR の作成。読み取りは plan の role と共有する -governance-read-3 が持つ。
+    [for s in [{
+      Sid       = "CreateGuardDutyServiceLinkedRole"
+      Effect    = "Allow"
+      Action    = "iam:CreateServiceLinkedRole"
+      Resource  = local.guardduty_slr_arn
+      Condition = { StringEquals = { "iam:AWSServiceName" = "guardduty.amazonaws.com" } }
+    }] : s if local.baseline_supported],
     [for a in local.delegated_admin_regional_manage_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported],
     [for s in [{ Sid = "ManageSecurityHubAdminAccounts", Effect = "Allow", Action = local.securityhub_manage_actions, Resource = local.securityhub_hub_arn }] : s if local.baseline_supported],
   )
   # リージョンごとの Action は使うリージョンの外を拒む（ADR-0209 決定4・8）。
   delegated_admin_region_deny = { for role, actions in {
-    plan  = concat(local.delegated_admin_regional_read_actions, local.securityhub_read_actions)
-    apply = concat(local.delegated_admin_regional_read_actions, local.delegated_admin_regional_manage_actions, local.securityhub_read_actions, local.securityhub_manage_actions)
+    plan  = concat(local.delegated_admin_regional_read_actions, local.macie_read_actions, local.securityhub_read_actions)
+    apply = concat(local.delegated_admin_regional_read_actions, local.macie_read_actions, local.delegated_admin_regional_manage_actions, local.securityhub_read_actions, local.securityhub_manage_actions)
     } : role => [for s in [{
       Sid       = "DenyDelegatedAdminOutsideRegions"
       Effect    = "Deny"
@@ -1761,8 +1828,8 @@ locals {
     ),
   ]
 
-  # 2つの usecase が同じ service の常駐を守る。文は1つで、両方の塊が参照する。
   resident_alarm_deny_statement = { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:cloudwatch:*:${data.aws_caller_identity.current.account_id}:alarm:${local.project}-*" }
+  resident_topic_deny_statement = { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" }
 
   image_registry_integration_pages = [[
     {
@@ -1806,6 +1873,68 @@ locals {
       Resource  = local.replica_key_arn
       Condition = { StringEquals = { "kms:ViaService" = "ecr.${data.aws_region.current.region}.amazonaws.com" } }
     },
+  ]]
+
+  # replica_name_prefix は実行先の env を埋め込むため、ここでは使わない。複製名は deployment-identity/ADR-0201 決定23を参照。
+  security_tooling_replica_prefix    = var.replica_prefixes["security-tooling"]
+  security_tooling_replica_name      = "${local.security_tooling_replica_prefix}*-security-sec-guardduty"
+  security_tooling_replica_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${local.security_tooling_replica_name}"
+  security_tooling_replica_queue_arn = "arn:${data.aws_partition.current.partition}:sqs:${local.regional_arn_suffix}:${local.security_tooling_replica_name}-dlq"
+  security_tooling_replica_topic_arn = "arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${local.security_tooling_replica_prefix}*-security-ops-notification"
+  security_tooling_replica_alias_arns = [for n in ["${local.security_tooling_replica_prefix}*-security-ops-notification", "${local.security_tooling_replica_name}-dlq"] :
+  "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${n}"]
+  security_tooling_replica_alarm_arns = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] :
+  "arn:${data.aws_partition.current.partition}:cloudwatch:${local.regional_arn_suffix}:alarm:${local.security_tooling_replica_name}-${n}"]
+  security_tooling_replica_request_condition = {
+    StringLike                  = { "aws:RequestTag/tabp:run" = "${local.security_tooling_replica_prefix}*" }
+    StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
+    "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+  }
+  security_tooling_replica_region_condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } }
+
+  # 一覧権限は、alarm が `audit_evidence_integration_pages`、Topic が `private_access_integration_pages` に依存する。この頁には重ねて足さない。
+  security_tooling_integration_pages = [[
+    { Sid = "CreateFindingReplicaRule", Effect = "Allow", Action = ["events:PutRule", "events:TagResource"], Resource = local.security_tooling_replica_rule_arn, Condition = local.security_tooling_replica_request_condition },
+    {
+      Sid      = "ManageFindingReplicaRule"
+      Effect   = "Allow"
+      Action   = ["events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:RemoveTargets"]
+      Resource = local.security_tooling_replica_rule_arn
+    },
+    # events:TargetArn は target の ARN の配列で、dead-letter queue の ARN を含まない（Service Authorization Reference）。
+    # IAM は dead-letter queue の宛先を限らない。ForAllValues は空の一覧にも成り立つので、Null を外さない。
+    {
+      Sid      = "PutFindingReplicaTarget"
+      Effect   = "Allow"
+      Action   = "events:PutTargets"
+      Resource = local.security_tooling_replica_rule_arn
+      Condition = {
+        "ForAllValues:ArnLike" = { "events:TargetArn" = [local.security_tooling_replica_topic_arn] }
+        Null                   = { "events:TargetArn" = "false" }
+      }
+    },
+    { Sid = "CreateFindingReplicaQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:TagQueue"], Resource = local.security_tooling_replica_queue_arn, Condition = local.security_tooling_replica_request_condition },
+    {
+      Sid      = "ManageFindingReplicaQueue"
+      Effect   = "Allow"
+      Action   = ["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"]
+      Resource = local.security_tooling_replica_queue_arn
+    },
+    # この2つの一覧権限が必要な理由は deployment-identity/ADR-0201 決定23の Events・SQS の項を参照。
+    { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = local.security_tooling_replica_region_condition },
+    { Sid = "SqsListQueues", Effect = "Allow", Action = "sqs:ListQueues", Resource = "*", Condition = local.security_tooling_replica_region_condition },
+    { Sid = "CreateFindingReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.security_tooling_replica_topic_arn, Condition = local.security_tooling_replica_request_condition },
+    { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn },
+    { Sid = "ManageFindingReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = concat(local.security_tooling_replica_alias_arns, [local.replica_key_arn]) },
+    # PutMetricAlarm は既存 alarm を上書きでき、その場合は Tags が無視される。
+    {
+      Sid       = "CreateFindingReplicaAlarms"
+      Effect    = "Allow"
+      Action    = ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
+      Resource  = local.security_tooling_replica_alarm_arns
+      Condition = merge(local.security_tooling_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.security_tooling_replica_topic_arn } })
+    },
+    { Sid = "ManageFindingReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], Resource = local.security_tooling_replica_alarm_arns },
   ]]
 
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
@@ -1893,7 +2022,7 @@ locals {
       cleanup     = []
       deny = [
         local.resident_alarm_deny_statement,
-        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
+        local.resident_topic_deny_statement,
         {
           Sid       = "DenyForeignEc2Change"
           Effect    = "Deny"
@@ -1916,9 +2045,20 @@ locals {
       integration = flatten(local.ops_notification_integration_pages)
       cleanup     = []
       deny = [
-        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
+        local.resident_topic_deny_statement,
         { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = [for t in ["schedule-group/", "schedule/", "schedule/*/"] : "arn:${data.aws_partition.current.partition}:scheduler:*:${data.aws_caller_identity.current.account_id}:${t}${local.project}-*"] },
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:chatbot:*:${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.project}-*" },
+      ]
+    }
+    # target の付け外しも rule の ARN で評価される。常駐 rule の Deny は target 操作も覆うこと。
+    security-tooling = {
+      integration = flatten(local.security_tooling_integration_pages)
+      cleanup     = []
+      deny = [
+        local.resident_alarm_deny_statement,
+        local.resident_topic_deny_statement,
+        { Sid = "DenyResidentEventRules", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:events:*:${data.aws_caller_identity.current.account_id}:rule/${local.project}-*" },
+        { Sid = "DenyResidentQueues", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sqs:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
       ]
     }
   }
@@ -1936,6 +2076,11 @@ locals {
     },
     { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
     { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
+  ]
+  # 検証の role にだけ置く Deny。複製の rule の Resource（rule/<接頭辞>*-…）の * は / にも当たり、custom event bus の rule
+  # （rule/<bus>/<rule>）に届く。掃除の role は events の Allow を持たないので、置かない。
+  integration_only_deny_statements = [
+    { Sid = "DenyCustomBusRules", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:events:*:${data.aws_caller_identity.current.account_id}:rule/*/*" },
   ]
   integration_common_statements = concat(local.resident_deny_statements, [
     { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
@@ -1985,14 +2130,14 @@ locals {
     "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
     "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-    "DenyResidentSchedules", "DenyResidentChatConfigurations",
+    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues", "DenyCustomBusRules",
   ]
   cleanup_sid_order = [
     "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
     "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
     "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentTopics", "DenyForeignEc2Change", "DenyResidentRepositories",
-    "DenyResidentSchedules", "DenyResidentChatConfigurations",
+    "DenyResidentSchedules", "DenyResidentChatConfigurations", "DenyResidentEventRules", "DenyResidentQueues",
     "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
   ]
   # inline policy に文を置く usecase。
@@ -2005,6 +2150,7 @@ locals {
     private-aws-access = { integration = local.private_access_integration_pages, cleanup = [] }
     image-registry     = { integration = local.image_registry_integration_pages, cleanup = [] }
     ops-notification   = { integration = local.ops_notification_integration_pages, cleanup = [] }
+    security-tooling   = { integration = local.security_tooling_integration_pages, cleanup = [] }
   }
   replica_policies = merge([for u, roles in local.replica_managed_pages : merge([for role, pages in roles : {
     for i, statements in pages : "${role}-${u}${i == 0 ? "" : "-${i + 1}"}" => { role = role, statements = statements }
@@ -2013,7 +2159,7 @@ locals {
     for k in sort(keys(local.replica_policies)) : "${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-${k}" if local.replica_policies[k].role == role && local.integration
   ] }
   # 同じ Sid の文は1つに畳む（複数の usecase が同じ service の常駐を守る Deny を持つ）。字面が違えば precondition が落とす。
-  integration_statement_json_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => jsonencode(s)... }
+  integration_statement_json_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny]), local.integration_only_deny_statements) : s.Sid => jsonencode(s)... }
   cleanup_statement_json_by_sid     = { for s in concat(local.cleanup_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].cleanup]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => jsonencode(s)... }
   integration_statement_by_sid      = { for sid, js in local.integration_statement_json_by_sid : sid => jsondecode(js[0]) }
   cleanup_statement_by_sid          = { for sid, js in local.cleanup_statement_json_by_sid : sid => jsondecode(js[0]) }
@@ -2171,6 +2317,7 @@ locals {
       local.baseline_region_deny.plan,
       local.delegated_admin_region_deny.plan,
       local.finding_export_region_deny.plan,
+      local.macie_region_deny.plan,
     )
 
     apply = concat([
@@ -2191,7 +2338,7 @@ locals {
         Resource  = local.anomaly_detection_arns
         Condition = { Null = { "aws:ResourceTag/${local.bootstrap_tag_key}" = "false" } }
       },
-    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply)
+    ], local.baseline_region_deny.apply, local.finding_export_region_deny.apply, local.macie_region_deny.apply)
 
     apply_identity = concat(
       local.bucket_read_statements,

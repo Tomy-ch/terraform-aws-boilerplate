@@ -160,9 +160,9 @@ hosts = [
   "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
-# security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue
-# と、finding の書き出し先（security-tooling）の型の宛先。identity root の job には持たせない。書き出し先は
-# repository-wide/ADR-0209 の使うリージョンの各リージョンに置く。
+# security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue と、
+# 使うリージョンの Macie の組織の設定と session と、finding の書き出し先（security-tooling）の型の宛先。identity root の job には
+# 持たせない。書き出し先は repository-wide/ADR-0209 の使うリージョンの各リージョンに置く。
 [class.aws-trail]
 includes = ["aws"]
 hosts = [
@@ -172,16 +172,18 @@ hosts = [
   "events.ap-northeast-1.amazonaws.com",
   "sqs.ap-northeast-1.amazonaws.com",
   "guardduty.{used-regions}.amazonaws.com",
+  "macie2.{used-regions}.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
-# job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の使うリージョンの各リージョンに置き、
+# job には持たせない。GuardDuty・Inspector・Security Hub・Macie は repository-wide/ADR-0209 の使うリージョンの各リージョンに置き、
 # CloudTrail と Identity Center は provider の region の endpoint を呼ぶ。
 [class.aws-governance]
 includes = ["aws"]
 hosts = [
   "guardduty.{used-regions}.amazonaws.com",
   "inspector2.{used-regions}.amazonaws.com",
+  "macie2.{used-regions}.amazonaws.com",
   "securityhub.{used-regions}.amazonaws.com",
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "sso.ap-northeast-1.amazonaws.com",
@@ -327,6 +329,9 @@ hosts = ["inspector2.{used-regions}.amazonaws.com"]
 
 [type.aws_kms_]
 hosts = ["kms.ap-northeast-1.amazonaws.com", "kms.us-east-1.amazonaws.com"]
+
+[type.aws_macie2_]
+hosts = ["macie2.{used-regions}.amazonaws.com"]
 
 # Organizations は global の endpoint だけを持ち、商用の partition では us-east-1 に在る。
 [type.aws_organizations_]

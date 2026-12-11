@@ -1,6 +1,7 @@
 package plan.image_registry_publisher_test
 
 import data.plan.fixture
+import data.plan.image_registry_fixture as real
 import data.plan.image_registry_publisher as p
 
 prefix := "module.image_registry.module.repository[\"api\"]"
@@ -197,4 +198,19 @@ test_pass_forgotten_publisher if {
 	forgotten := json.patch(publisher(null), [{"op": "replace", "path": "/change/actions", "value": ["forget"]}])
 	count(pub05_of(fixture.plan([base[0], forgotten]))) == 0
 	count(pub05_of(fixture.plan([base[0], publisher(null)]))) == 1
+}
+
+test_pass_real_plan_shapes if {
+	every shape in real.shapes {
+		count(p.deny) == 0 with input as real.plan(shape)
+	}
+}
+
+test_violation_real_plan_declared_address_absent if {
+	every shape in real.shapes {
+		every k in p.declared_keys {
+			address := data.policy_plan.image_registry.publisher[k]
+			fixture.has(sprintf("[PLAN-PUB-00] push の role の %s が入力にありません", [address]), p.deny) with input as real.without(shape, address)
+		}
+	}
 }

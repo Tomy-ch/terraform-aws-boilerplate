@@ -37,3 +37,11 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0401](0401-inspector-scan-types-by-organizations-policy.md) | Inspector の scan type の有効・無効を Organizations の policy で配り、scan の設定と finding を委任管理者に残す | Accepted |
+| [0402](0402-guardduty-enablement-by-organization-policy.md) | GuardDuty と保護プランを、Organizations の GuardDuty policy で組織のすべてのアカウントの使うリージョンに有効にする | Accepted |
+| [0403](0403-macie-organization-configuration.md) | Macie を、使うリージョンの委任管理者の組織の設定で新しいアカウントに有効にし、security の session を取り込んで持ち、既に在るメンバーは所有者の入口で1回足す | Accepted |
+
+### 05 証跡の読み取り
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0501](0501-audit-evidence-reader-role.md) | 証跡の保管庫を、security のアカウントの調査用の role 1つから、読み取りだけで読む | Accepted |

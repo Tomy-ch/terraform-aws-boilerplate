@@ -374,7 +374,7 @@ func Test_readDelegatedShape(t *testing.T) {
 		assert.Equal(t, delegatedShape{env: "security", principals: []string{"cloudtrail.amazonaws.com", "config.amazonaws.com"}}, s)
 	})
 
-	t.Run("実物の宣言を読め、委任先が security で、主体が6つ", func(t *testing.T) {
+	t.Run("実物の宣言を読め、委任先が security で、主体が7つ", func(t *testing.T) {
 		t.Parallel()
 
 		s, err := readDelegatedShape(os.ReadFile, "../../usecases/organization-baseline")
@@ -385,6 +385,7 @@ func Test_readDelegatedShape(t *testing.T) {
 			"config.amazonaws.com",
 			"guardduty.amazonaws.com",
 			"inspector2.amazonaws.com",
+			"macie.amazonaws.com",
 			"securityhub.amazonaws.com",
 		}}, s)
 	})

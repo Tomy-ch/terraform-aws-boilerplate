@@ -508,14 +508,14 @@ func Test_writeLines(t *testing.T) {
 	})
 }
 
-func Test_appendPolicyOut(t *testing.T) {
+func Test_appendHidden(t *testing.T) {
 	t.Parallel()
 
 	t.Run("全文の末尾に足す", func(t *testing.T) {
 		t.Parallel()
 
 		s := ciState{Out: fileWith(t, "head\n")}
-		require.NoError(t, appendPolicyOut(s, "tail\n"))
+		require.NoError(t, appendHidden(s, "tail\n"))
 
 		raw, err := os.ReadFile(s.Out)
 		require.NoError(t, err)
@@ -525,12 +525,87 @@ func Test_appendPolicyOut(t *testing.T) {
 	t.Run("空なら全文を開かない", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, appendPolicyOut(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, ""))
+		require.NoError(t, appendHidden(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, ""))
 	})
 
 	t.Run("全文を開けなければ失敗する", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, appendPolicyOut(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, "x"), os.ErrNotExist)
+		require.ErrorIs(t, appendHidden(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, "x"), os.ErrNotExist)
+	})
+}
+
+func Test_appendPermissionsDetail(t *testing.T) {
+	t.Parallel()
+
+	detail := "An error occurred (ValidationError) when calling the SimulateCustomPolicy operation: bad arn:aws:iam::123456789012:role/r\n"
+
+	t.Run("detail を見出しつきで全文の末尾に足し、ログには在ることだけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		s := ciState{Out: fileWith(t, "head\n")}
+		var out bytes.Buffer
+
+		require.NoError(t, appendPermissionsDetail(s, fileWith(t, detail), &out))
+
+		raw, err := os.ReadFile(s.Out)
+		require.NoError(t, err)
+		assert.Equal(t, "head\nbootstrap-check の aws の error の文:\n"+detail, string(raw))
+		assert.Equal(t, "bootstrap-check の aws の error の文は全文にあります\n", out.String())
+		assert.NotContains(t, out.String(), "arn:")
+	})
+
+	for name, path := range map[string]func(t *testing.T) string{
+		"detail が無い": func(t *testing.T) string { return filepath.Join(t.TempDir(), "detail.txt") },
+		"detail が空":  func(t *testing.T) string { return fileWith(t, "") },
+	} {
+		t.Run(name+"なら、全文を開かずログにも出さない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			require.NoError(t, appendPermissionsDetail(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, path(t), &out))
+			assert.Empty(t, out.String())
+		})
+
+		t.Run(name+"なら、在る全文を変えない", func(t *testing.T) {
+			t.Parallel()
+
+			s := ciState{Out: fileWith(t, "head\n")}
+			var out bytes.Buffer
+
+			require.NoError(t, appendPermissionsDetail(s, path(t), &out))
+
+			raw, err := os.ReadFile(s.Out)
+			require.NoError(t, err)
+			assert.Equal(t, "head\n", string(raw))
+			assert.Empty(t, out.String())
+		})
+	}
+
+	t.Run("detail を読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := filepath.Join(t.TempDir(), "detail.txt")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+
+		require.ErrorIs(t, appendPermissionsDetail(ciState{Out: fileWith(t, "")}, dir, &bytes.Buffer{}), errPermissionsDetail)
+	})
+
+	t.Run("全文を開けなければ失敗し、ログに出さない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		err := appendPermissionsDetail(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, fileWith(t, detail), &out)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotContains(t, err.Error(), "none")
+		assert.Empty(t, out.String())
+	})
+
+	t.Run("ログへ書けなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, appendPermissionsDetail(ciState{Out: fileWith(t, "")}, fileWith(t, detail), failingWriter{}), errWrite)
 	})
 }

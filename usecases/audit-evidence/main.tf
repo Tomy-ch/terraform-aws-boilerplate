@@ -22,6 +22,9 @@ locals {
   folder_arns            = local.guardduty == null ? [] : sort([for r, _ in local.guardduty.detectors : "${local.guardduty_landing_arn}/AWSLogs/${local.guardduty.account_id}/GuardDuty/${r}/"])
   trail                  = var.writers.cloudtrail_organization_trail
 
+  # 証跡を読む security の調査用の role（security-tooling/ADR-0501 決定3 の公開契約の名前）。
+  audit_reader_role_arn = var.audit_reader_account_id == null ? null : "arn:${data.aws_partition.current.partition}:iam::${var.audit_reader_account_id}:role/${var.project}-security-sec-audit-reader"
+
   # 保持の使い分けの根拠は audit-evidence/ADR-0101。
   retention = var.env == "sandbox" ? { mode = "GOVERNANCE", days = 1 } : { mode = "COMPLIANCE", days = var.retention_days }
 }
@@ -47,6 +50,8 @@ module "archive_key" {
       config     = sort(var.writers.config_source_accounts)
       guardduty  = var.writers.guardduty == null ? [] : [for r, id in var.writers.guardduty.detectors : "arn:${data.aws_partition.current.partition}:guardduty:${r}:${var.writers.guardduty.account_id}:detector/${id}"]
     }
+    # 保管庫の AWSLogs/ の下の S3 を経た復号だけ（audit-evidence/ADR-0201 決定6）。
+    cross_account_s3_readers = local.audit_reader_role_arn == null ? [] : [{ arn = local.audit_reader_role_arn, object_prefixes = ["${module.archive.bucket_arn}/AWSLogs/"] }]
   }
   # Config の配信元のアカウントと trail を作るアカウントが、alias の ARN から鍵の ARN を引く。鍵のアカウント自身は root への委任が
   # 持つ（audit-evidence/ADR-0201 決定5）。
@@ -82,6 +87,7 @@ module "archive" {
   access_log_source_name     = local.access_log_name
   access_log_destination_arn = module.access_log.delivery_destination_arn
   notify_topic_arn           = var.notify_topic_arn
+  reader_role_arn            = local.audit_reader_role_arn
 }
 
 module "config_landing" {

@@ -6,6 +6,7 @@ resource "aws_organizations_organization" "this" {
   feature_set = "ALL"
   enabled_policy_types = [
     "DECLARATIVE_POLICY_EC2",
+    "GUARDDUTY_POLICY",
     "INSPECTOR_POLICY",
     "RESOURCE_CONTROL_POLICY",
     "SERVICE_CONTROL_POLICY",

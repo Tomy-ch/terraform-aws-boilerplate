@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Scope: organization-baseline
-- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201, security-tooling/ADR-0401
+- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0402, repository-wide/ADR-0602, repository-wide/ADR-0702, organization-baseline/ADR-0001, organization-baseline/ADR-0201, organization-baseline/ADR-0202, organization-baseline/ADR-0204, account-baseline/ADR-0201, security-tooling/ADR-0401, security-tooling/ADR-0402
 
 ## Context
 
@@ -16,7 +16,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 1. OU の木を内部で固定する。Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd を置く。管理アカウントは OU に入れない。
 2. policy の中身と付け先は内部で生成し、入力にしない（repository-wide/ADR-0204 (no-generic-escape-hatch) 決定1、repository-wide/ADR-0301 決定6）。`FullAWSAccess` と `RCPFullAWSAccess` に触らない（deny-list の方式）。
 3. Root に付ける policy は、組織からの離脱とアカウントの閉鎖の拒否（`deny-leave-and-close`）だけとする。AWS が API で作った組織には付かない既定の統制と同じ文である。
-4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。有効化の policy（決定13）はサービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox のアカウントの実効の policy が宣言と一致することと、サービスの側の状態が宣言どおりであることを、読み取りで確かめてから残りの付け先へ広げる（repository-wide/ADR-0401 決定14）。確かめるのはその時点の状態で、policy が状態を変えたことではない。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
+4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。有効化の policy（決定13・14）はサービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox のアカウントの実効の policy が宣言と一致することと、サービスの側の状態が宣言どおりであることを、読み取りで確かめてから残りの付け先へ広げる（repository-wide/ADR-0401 決定14）。確かめるのはその時点の状態で、policy が状態を変えたことではない。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
 5. SCP の一覧と最終の付け先を次とする。
 
    | policy | 拒むもの | 最終の付け先 |
@@ -24,15 +24,17 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `deny-leave-and-close` | 組織からの離脱、アカウントの閉鎖 | Root |
    | `deny-bootstrap-role` | `OrganizationAccountAccessRole` のすべての要求 | 立ち上げの中でない各メンバーアカウント |
    | `deny-state-write` | メンバーの state Bucket の object の書き込み。CI の apply 系と lock の解除の role と break-glass の role を除く（repository-wide/ADR-0602 決定11） | Security・Workloads・Sandbox |
-   | `protect-governance-roles` | break-glass の role の変更。StackSets の実行の role（`stacksets-exec-*`）を除く（organization-baseline/ADR-0202） | Security・Workloads・Sandbox |
+   | `protect-governance-roles` | break-glass の role の変更。StackSets の実行の role（`stacksets-exec-*`）を除く（organization-baseline/ADR-0202）。IAM Identity Center の role（path `/aws-reserved/sso.amazonaws.com/`）と SAML provider（`saml-provider/AWSSSO_*`）の書き込み。例外を置かない | Security・Workloads・Sandbox |
    | `deny-root-user` | `aws:AssumedRoot` の無い root の要求 | Security・Workloads・Sandbox |
    | `deny-iam-user` | IAM user と長期の資格情報の作成 | Security・Workloads |
    | `deny-guardduty-stop` | GuardDuty の停止と削除 | Sandbox |
-   | `deny-detection-stop` | 組織の検知を止める操作と隠す操作（組織の trail の停止・削除・変更、その CloudWatch Logs への配送の Log Group・鍵・alarm・role の変更、GuardDuty・Inspector・Security Hub・Config の集約の有効化・無効化・メンバーの外し・組織の設定・抑止の規則の変更、GuardDuty の通知の rule・通知の経路を見る alarm・dead-letter queue とその鍵の変更）。security の CI の apply の role を除く（trail の停止と削除は除かない。dead-letter queue の文は `sts:AssumeRoot` の root のセッションも除く） | Security・Workloads・Sandbox |
+   | `deny-detection-stop` | 組織の検知を止める操作と隠す操作（組織の trail の停止・削除・変更、その CloudWatch Logs への配送の Log Group・鍵・alarm・role の変更、GuardDuty・Inspector・Macie・Security Hub・Config の集約の有効化・無効化・メンバーの外し・組織の設定・抑止の規則の変更、GuardDuty の通知の rule・通知の経路を見る alarm・dead-letter queue とその鍵の変更）。security の CI の apply の role を除く（trail の停止と削除は除かない。dead-letter queue の文は `sts:AssumeRoot` の root のセッションも除く） | Security・Workloads・Sandbox |
    | `deny-baseline-stop` | account-baseline のアカウント単位の安全側の設定の停止と変更（Config の recorder と delivery channel の停止と削除、Access Analyzer の analyzer の削除、EBS の既定の暗号化の無効化、アカウントの Public Access Block・VPC Block Public Access・EMR の block public access・SSM の設定・account alias の変更）。各アカウントの CI の apply の role を除く。Config の Action だけは、sandbox のアカウントの Config の検証の role も除く（account-baseline/ADR-0201 決定2） | Security・Workloads・Sandbox |
    | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm・複製の role の変更。log-archive の CI の apply の role を除く（Bucket の inventory の設定は Batch Replication の role も除く） | Security |
    | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion）と、使うリージョン（repository-wide/ADR-0209）の外への要求。後者は、AWS の例の SCP の `NotAction` の Action と、メンバーの env の CI の plan・apply の role（その env のアカウントの ID で限る）と、`sts:AssumeRoot` の特権のセッションを除く | Security・Workloads・Sandbox |
    | `data-perimeter-prod-resources` | Prod の OU に在る resource への操作（role の引き受けを含む） | NonProd・Sandbox |
+
+   IAM Identity Center の role と SAML provider の文は、出力の鍵の Key Policy が読み手を permission set の role の名前の pattern で名指すので（state-backend/ADR-0201 決定10）、その pattern に当たる role と、その role の信頼が指す SAML provider を、メンバーの主体に作らせず書き換えさせないためのものである。メンバーで Identity Center がそれらを置くのは service-linked role で、SCP を受けない。Action は、ほかの文と同じ書き込みの動詞（`iam:Attach*`・`Create*`・`Delete*`・`Detach*`・`PassRole`・`Put*`・`Tag*`・`Untag*`・`Update*`）に限り、`*` にしない。`*` は role の ARN を Resource に持つ引き受けの Action まで含むからである。PolicyStaging で試す間は、この文を別の SCP `protect-identity-center-roles` に置き、最終の付け先へ広げる変更で `protect-governance-roles` へ移して `protect-identity-center-roles` を消す。理由は決定12 の `deny-unused-regions` と同じである。
 
    アカウント単位の安全側の設定の停止の拒否と、opt-in のリージョンの有効化の拒否（Security・Workloads・Sandbox）の中身は `account-baseline` が決める。使うリージョンの集合と、その外への要求を拒むことは repository-wide/ADR-0209 が決め、この usecase が文の形を決める。組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty とその通知、Inspector、Security Hub、Config の集約）を止める操作と有効にする操作の拒否（Security・Workloads・Sandbox）の中身は `security-tooling` が決める。監査ログの保管庫と鍵を守る拒否（Security）の中身は `audit-evidence` が決める。この usecase はそれらを付ける。
 
@@ -53,6 +55,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 12. 使うリージョンの外への要求の拒否は、AWS の例の SCP（aws-samples/service-control-policy-examples の「Deny access to AWS based on the requested AWS Region」）の形で書く。`Effect` は Deny、`NotAction` は例の一覧のまま、`Resource` は `"*"`、条件は `StringNotEquals aws:RequestedRegion`（使うリージョン）と `ArnNotLike aws:PrincipalArn`（例外）に、決定8 のための `Null aws:AssumedRoot = "true"` を足す。例外は、既定で有効な全リージョンの統制を読み書きするメンバーの env の CI の plan・apply の role で、名前とその env のアカウントの ID の両方で限る。break-glass の role は例外にしない（決定9・11）。PolicyStaging で試す間は、この文を別の SCP `deny-unused-regions` に置き、最終の付け先へ広げる変更で `deny-enable-region` へ移して `deny-unused-regions` を消す。別の SCP のまま広げると、最終の付け先に Sandbox を含むので PolicyStaging に写しが残り、PolicyStaging の SCP が上限に達して次の policy を試せない（決定4）。
     v1.0.0 までは、メンバーの env の break-glass の role を例外に足す（決定9 の但し書き）。 <!-- v1.0.0 で削除: #141 -->
 13. Amazon Inspector の有効化の policy（`inspector-scans`）で、Inspector の scan を有効にする。有効にする scan type と、scan type ごとのリージョンは security-tooling/ADR-0401 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 決定8 の使うリージョンの内に限る。`disable_in_regions` は空とし、`ALL_SUPPORTED` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。付けは Inspector の委任管理者の指定の後に行う。管理アカウントには付けない。
+14. Amazon GuardDuty の有効化の policy（`guardduty-enablement`）で、GuardDuty と保護プランを有効にする。有効にする保護プランとリージョンは security-tooling/ADR-0402 が決め、この ADR は再掲しない。リージョンは repository-wide/ADR-0209 決定8 の使うリージョンの内に限り、リージョンごとのブロックで書き、`default` のブロックを置かない。`disabled` と、子の policy の演算子の制限（`@@operators_allowed_for_child_policies`）は使わない。最終の付け先は Security・Workloads・Sandbox とし、決定4 により PolicyStaging にも付けたままにする。管理アカウントには直に付け、付ける前に、管理アカウントに GuardDuty の service-linked role を同じ root で置く（role が無ければ、policy は管理アカウントで GuardDuty を有効にしない）。付けは GuardDuty の委任管理者の指定の後に行う。
 
 ## 公式推奨からの逸脱
 
@@ -123,7 +126,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ## 保証範囲
 
-- 保証すること: policy の文書の形、Root と各 OU への付け先が宣言と一致すること（`plan.organization_baseline_scp`）
+- 保証すること: policy の文書の形、reference の plan で、Root と各 OU と管理アカウントへの付け先が宣言と一致すること（`plan.organization_baseline_scp`）
 - 保証すること: どの SCP も、`sts:AssumeRoot` の回復の Action を root のセッションに拒まないこと（同）
 - 保証しないこと: SCP・RCP が実際に要求を拒むこと（AWS の仕様。ライブで逆流を試さない）。付けた直後の確認は人が行う
 - 保証しないこと: 管理アカウントの主体の操作。SCP と RCP は管理アカウントに効かない
@@ -131,11 +134,13 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 保証しないこと: 使うリージョンの外で、CI の plan・apply の role、service-linked role、管理アカウントの主体が動くこと。例の `NotAction` の Action（global のサービスと、`config:*`・`kms:*` など）が使うリージョンの外で打たれること
 - 保証しないこと: メンバーの中で CI の role を変えられる主体（メンバーの apply-identity の role、break-glass の role）が、CI の role を書き換えて state へ書くこと
 - 保証すること: `inspector-scans` の文書の scan type とリージョンが宣言と一致すること、policy の型が組織で有効な型に在ること、宣言に無い Inspector の型の policy が plan に無いこと（`plan.organization_baseline_scp`）。usecase の root が使うリージョンを `default-regions` の `used_by_partition` から渡すこと（Contract Test）
+- 保証すること: `guardduty-enablement` の文書が、宣言の保護プランと agent の管理を、使うリージョンのブロックごとにすべて `@@assign` の `enabled` で持ち、`default` のブロックを持たないこと、宣言に無い GuardDuty の型の policy が plan に無いこと（`plan.organization_baseline_scp`）。usecase の root が使うリージョンを `default-regions` の `used_by_partition` から渡すこと（Contract Test）
 - 保証しないこと: 有効化の policy が状態を変えたという因果。付ける前から有効だったアカウントでは、確認が見るのは状態の一致だけである。新しく組織に加わったアカウントと、OU へ移ったアカウントへの効き目は、付けた後の確認が観測しない
 - 保証しないこと: メンバーの service-linked role（有効化の policy が当たる前提）
 - 保証しないこと: `deny-detection-stop` の下で、有効化の policy がサービスを有効にできること。付けた時点の sandbox には、この SCP が効いていなかった。policy による有効化を行う主体を、AWS の文書は述べない
 - 保証しないこと: 新しい組織を一から立てるとき、信頼アクセスと委任管理者の指定の前に、型の有効化を AWS が受け入れること
 - 保証しないこと: 管理アカウントの Inspector。この policy は OU に付き、管理アカウントは OU に入れない
+- 保証しないこと: 管理アカウントに role を置いた直後の付けで、GuardDuty が role を見つけること（IAM の反映の遅れ）
 - 保証しないこと: メンバーと委任管理者が、policy の持つ scan type を止める操作を拒まれること（AWS の仕様。拒まれなければ止まる要求なので、実環境で試さない）。型を無効にしたときと、policy を外したときの動き
 
 ## 検証方法
@@ -149,7 +154,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
   - v1.0.0 までは、例外にメンバーの env の break-glass の role の6つ（名前とアカウントの ID）を足し、18 とする。 <!-- v1.0.0 で削除: #141 -->
 - 実環境: 使うリージョンの外への要求の拒否を、最終の付け先で実環境に確かめる入口は無い（`staging-probe` は PolicyStaging に直接付く文だけを試す）。止めてはならない経路が止まらないことは、3.7 の到達の確かめ（portal・break-glass・`sandbox-apply`）で見る
 - 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。決定11 で試さない文（保管庫の仮の resource が要る文と、resource を持つアカウントの組織の path で拒む文と、`deny-state-write` の文と、`deny-detection-stop` の鍵・alias・dead-letter queue の文）の拒否は、実環境では確かめず、文書の形を `plan.organization_baseline_scp` が見る（組織の path で拒む文は、`PLAN-ORG-07` が、Effect が Deny、Action と Resource が `*` で NotResource が無く、条件が `ForAnyValue:StringLike` の `aws:ResourceOrgPaths` による Prod の OU の path だけであることを見る。`deny-state-write` の文は、`PLAN-ORG-05` が例外の主体をメンバーの env の CI の apply 系と lock の解除の role と break-glass の role に限ることを見る）。組織の path で拒む文については、存在しない resource で `aws:ResourceOrgPaths` が要求の文脈に入るかを AWS の文書が述べないことが、検査の限界である。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の sandbox-apply が緑になることで確かめる
-- 有効化の policy: Unit Test（文書の完全一致と付け先）、Contract Test（リージョンの集合を差し替える run）、`plan.organization_baseline_scp`（`PLAN-ORG-13`）、`conftest/hcl/resource_order`（付けが委任管理者の指定の後）。実環境は `make setup-organization-baseline-inspector-check` で、範囲のアカウントの実効の policy と、Inspector の API で読んだ scan type ごとの状態を、scan type ごとに分けて見る。範囲が空のときは成功で終えない。付けた後に確認が通るまで待つ上限は、手順書が持つ
+- 有効化の policy: Unit Test（文書の完全一致と付け先）、Contract Test（リージョンの集合を差し替える run）、`plan.organization_baseline_scp`（`PLAN-ORG-13`・`PLAN-ORG-14`）、`conftest/hcl/resource_order`（付けが委任管理者の指定に明示の依存を持つこと。管理アカウントへの GuardDuty の policy の付けは、GuardDuty の service-linked role にも明示の依存を持つこと）。実環境は、Inspector は `make setup-organization-baseline-inspector-check` で、範囲のアカウントの実効の policy と、Inspector の API で読んだ scan type ごとの状態を、scan type ごとに分けて見る。GuardDuty は `make setup-organization-baseline-guardduty-check` で付け先（管理アカウントへの直の付けを含む）・覆うアカウント・実効の policy（管理アカウントを含む）を、`make setup-organization-baseline-guardduty-member-check` で対象のアカウント（管理アカウントを含む）自身の detector と保護プランを見る。範囲が空のときは成功で終えない。付けた後に確認が通るまで待つ上限は、手順書が持つ
 
 ## 影響
 

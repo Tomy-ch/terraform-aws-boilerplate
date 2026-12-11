@@ -39,8 +39,11 @@ decl := {
 		"data-perimeter-prod-principals": ["Prod"],
 		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
+		"protect-identity-center-roles": ["PolicyStaging"],
 		"inspector-scans": ["Sandbox", "PolicyStaging"],
+		"guardduty-enablement": ["Security", "Workloads", "Sandbox", "PolicyStaging", "Management"],
 	},
+	"guardduty": {"features": guardduty_features, "runtime_agents": guardduty_agents},
 	"inspector": {"scan_types": ["ec2_scanning", "ecr_scanning", "lambda_standard_scanning"], "lambda_code_unavailable_regions": ["us-west-1"]},
 	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": unused_not_actions},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
@@ -51,7 +54,7 @@ policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
-	"deny-detection-stop", "inspector-scans",
+	"deny-detection-stop", "inspector-scans", "guardduty-enablement", "protect-identity-center-roles",
 ]
 
 # Lambda code の除外を見るため、テストのリージョンの集合に提供の無い us-west-1 を混ぜる。
@@ -76,6 +79,29 @@ inspector_policy(address, doc) := change(address, "aws_organizations_policy", {
 	"id": "p-inspector-scans",
 	"name": "tabp-inspector-scans",
 	"type": "INSPECTOR_POLICY",
+	"content": json.marshal(doc),
+})
+
+guardduty_address := "module.o.aws_organizations_policy.this[\"guardduty-enablement\"]"
+
+guardduty_features := ["foundational", "s3_data_events", "eks_audit_logs", "ebs_malware_protection", "rds_login_events", "lambda_network_logs", "ai_protection"]
+
+guardduty_agents := ["eks_addon_management", "ec2_agent_management", "ecs_fargate_agent_management"]
+
+on := {"status": {"@@assign": "enabled"}}
+
+guardduty_block := object.union(
+	{f: on | some f in guardduty_features},
+	{"runtime_monitoring": object.union(on, {"additional_configuration": {a: on | some a in guardduty_agents}})},
+)
+
+# GuardDuty の policy は使うリージョン（宣言の unused_regions.used_regions）のブロックだけを持つ。
+valid_guardduty_doc := {"guardduty": {"enablement": {r: guardduty_block | some r in used_regions}}}
+
+guardduty_policy(address, doc) := change(address, "aws_organizations_policy", {
+	"id": "p-guardduty-enablement",
+	"name": "tabp-guardduty-enablement",
+	"type": "GUARDDUTY_POLICY",
 	"content": json.marshal(doc),
 })
 
@@ -210,13 +236,14 @@ valid_docs := {
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
 	"data-perimeter-org-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*", "sts:AssumeRole"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 	"deny-detection-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": detection_statements},
+	"protect-identity-center-roles": {"Type": "SERVICE_CONTROL_POLICY", "Statement": identity_center_statements},
 	"data-perimeter-prod-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"ForAllValues:StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 }
 
 ou(name, key, id) := change(sprintf("module.o.aws_organizations_organizational_unit.%s[%q]", [key, name]), "aws_organizations_organizational_unit", {"id": id, "name": name})
 
 base := [
-	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": enabled_types}),
+	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}], "enabled_policy_types": enabled_types}),
 	ou("Security", "top", "ou-exam-security"),
 	ou("Workloads", "top", "ou-exam-workload"),
 	ou("Sandbox", "top", "ou-exam-sandboxx"),
@@ -230,8 +257,9 @@ base := [
 	change("module.o.aws_organizations_account.this[\"dev\"]", "aws_organizations_account", {"id": "818181818181", "parent_id": "ou-exam-nonprodx"}),
 	change("module.o.aws_organizations_account.this[\"stg\"]", "aws_organizations_account", {"id": "828282828282", "parent_id": "ou-exam-nonprodx"}),
 	change("module.o.aws_organizations_account.this[\"prd\"]", "aws_organizations_account", {"id": "838383838383", "parent_id": "ou-exam-prodprod"}),
-	# declarative policy と Inspector の policy の文書は Statement を持たないので、valid_docs に置かない。
+	# declarative policy と Inspector・GuardDuty の policy の文書は Statement を持たないので、valid_docs に置かない。
 	inspector_policy(inspector_address, valid_inspector_doc),
+	guardduty_policy(guardduty_address, valid_guardduty_doc),
 	change("module.o.aws_organizations_policy.this[\"ec2-defaults\"]", "aws_organizations_policy", {
 		"id": "p-ec2-defaults",
 		"type": "DECLARATIVE_POLICY_EC2",
@@ -239,7 +267,7 @@ base := [
 	}),
 ]
 
-enabled_types := ["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]
+enabled_types := ["DECLARATIVE_POLICY_EC2", "GUARDDUTY_POLICY", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]
 
 # security のアカウントを自分で置く plan の土台。
 base_without_security := [c | some c in base; c.address != security_account]
@@ -254,8 +282,11 @@ policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]",
 # address は policies.tf と同じく「<policy>/<付け先>」にし、付け先が複数の policy で address が重ならないようにする。
 attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/%s\"]", [key, target]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
 
+# 管理アカウントの ID。メンバーのアカウントの ID と重ならない値にする。
+management_id := "management-account"
+
 target_ids := {
-	"Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
+	"Management": management_id, "Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
 	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod", "NonProd": "ou-exam-nonprodx",
 }
 
@@ -438,6 +469,101 @@ test_violation_governance_roles_wider_exception if {
 test_violation_governance_roles_extra_condition if {
 	extra := object.union(bg_with_exception, {"Condition": {"ArnNotLike": {"aws:PrincipalArn": exec_pattern}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}})
 	fixture.has("[PLAN-ORG-06]", governance_roles_messages([extra, exec_protection]))
+}
+
+identity_center_role_statement := {
+	"Sid": "DenyIdentityCenterRoleChange", "Effect": "Deny",
+	"Action": ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"],
+	"Resource": "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*",
+}
+
+identity_center_saml_statement := object.union(identity_center_role_statement, {"Sid": "DenyIdentityCenterSamlProviderChange", "Resource": "arn:aws:iam::*:saml-provider/AWSSSO_*"})
+
+identity_center_statements := [identity_center_role_statement, identity_center_saml_statement]
+
+identity_center_messages(docs) := msgs if {
+	msgs := p.deny with input as plan_with(docs, valid_attachments) with data.policy_plan as pp(decl)
+}
+
+test_pass_identity_center_in_trial_policy if {
+	not fixture.has("[PLAN-ORG-16]", identity_center_messages(valid_docs))
+}
+
+# 広げた後は、文が protect-governance-roles へ移り、試しの policy は文書・宣言・付け先のどれからも無くなる。
+folded_decl := json.remove(decl, ["policies/protect-identity-center-roles", "attachments/protect-identity-center-roles"])
+
+folded_attachments := [attachment(k, target_ids[n]) |
+	some k, names in folded_decl.attachments
+	some n in names
+]
+
+folded_messages(statements) := msgs if {
+	docs := object.union(json.remove(valid_docs, ["protect-identity-center-roles"]), {"protect-governance-roles": {
+		"Type": "SERVICE_CONTROL_POLICY",
+		"Statement": array.concat(valid_docs["protect-governance-roles"].Statement, statements),
+	}})
+	msgs := p.deny with input as plan_with(docs, folded_attachments) with data.policy_plan as pp(folded_decl)
+}
+
+test_pass_identity_center_in_governance_roles if {
+	count(folded_messages(identity_center_statements)) == 0
+}
+
+test_violation_identity_center_folded_role_missing if {
+	msgs := folded_messages([identity_center_saml_statement])
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+	not fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+}
+
+test_violation_identity_center_folded_saml_missing if {
+	msgs := folded_messages([identity_center_role_statement])
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+	not fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+}
+
+test_violation_identity_center_extra_action if {
+	extra := object.union(identity_center_role_statement, {"Action": array.concat(identity_center_role_statement.Action, ["sts:AssumeRole"])})
+	msgs := identity_center_messages(with_statements("protect-identity-center-roles", [extra, identity_center_saml_statement]))
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+	not fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+}
+
+test_violation_identity_center_narrower_role_resource if {
+	narrow := object.union(identity_center_role_statement, {"Resource": "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-*"})
+	msgs := identity_center_messages(with_statements("protect-identity-center-roles", [narrow, identity_center_saml_statement]))
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+	not fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+}
+
+test_violation_identity_center_statements_missing if {
+	msgs := identity_center_messages(with_statements("protect-identity-center-roles", [{"Effect": "Deny", "Action": ["iam:Put*"], "Resource": "arn:aws:iam::*:role/other"}]))
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", msgs)
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", msgs)
+}
+
+test_violation_identity_center_narrower_actions if {
+	narrow := object.union(identity_center_role_statement, {"Action": ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*"]})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [narrow, identity_center_saml_statement])))
+}
+
+test_violation_identity_center_wildcard_action if {
+	wild := object.union(identity_center_saml_statement, {"Action": "*"})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", identity_center_messages(with_statements("protect-identity-center-roles", [identity_center_role_statement, wild])))
+}
+
+test_violation_identity_center_condition if {
+	conditioned := object.union(identity_center_role_statement, {"Condition": {"ArnNotLike": {"aws:PrincipalArn": bg_pattern}}})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [conditioned, identity_center_saml_statement])))
+}
+
+test_violation_identity_center_allow if {
+	allowed := object.union(identity_center_saml_statement, {"Effect": "Allow"})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:saml-provider/AWSSSO_*", identity_center_messages(with_statements("protect-identity-center-roles", [identity_center_role_statement, allowed])))
+}
+
+test_violation_identity_center_not_action if {
+	not_action := object.union(json.remove(identity_center_role_statement, ["Action"]), {"NotAction": ["sts:AssumeRoleWithSAML"]})
+	fixture.has("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", identity_center_messages(with_statements("protect-identity-center-roles", [not_action, identity_center_saml_statement])))
 }
 
 test_violation_prod_resources_wrong_path if {
@@ -1651,6 +1777,19 @@ detection_statements := [
 		"Sid": "NotificationAlias", "Effect": "Deny", "Action": ["kms:DeleteAlias", "kms:UpdateAlias"],
 		"Resource": notification_alias, "Condition": detection_exception,
 	},
+	{
+		"Sid": "Macie", "Effect": "Deny", "Action": [
+			"macie2:BatchUpdateAutomatedDiscoveryAccounts", "macie2:CreateAllowList", "macie2:CreateFindingsFilter",
+			"macie2:DeleteMember", "macie2:DisableMacie", "macie2:DisassociateFromAdministratorAccount",
+			"macie2:DisassociateFromMasterAccount", "macie2:DisassociateMember", "macie2:EnableMacie",
+			"macie2:PutClassificationExportConfiguration", "macie2:PutFindingsPublicationConfiguration",
+			"macie2:UpdateAllowList", "macie2:UpdateAutomatedDiscoveryConfiguration", "macie2:UpdateClassificationScope",
+			"macie2:UpdateFindingsFilter", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession",
+			"macie2:UpdateOrganizationConfiguration", "macie2:UpdateResourceProfile",
+			"macie2:UpdateResourceProfileDetections", "macie2:UpdateSensitivityInspectionTemplate",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
 ]
 
 notification_key_alias := "alias/tabp-security-sec-guardduty-*"
@@ -1765,6 +1904,23 @@ test_violation_detection_extra_operator_narrows if {
 		c := object.union(s.Condition, {"Null": {"aws:AssumedRoot": "true"}})
 		detection_has(detection_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-12] deny-detection-stop が")
 	}
+}
+
+macie_index := count(detection_statements) - 1
+
+# Macie の Action を1つずつ外し、外した Action だけが名指されることを見る（1つでも残れば黙る回帰を落とす）。
+test_violation_detection_each_macie_action_missing if {
+	s := detection_statements[macie_index]
+	s.Sid == "Macie"
+	every a in s.Action {
+		stmts := detection_with(macie_index, with_key(s, "Action", [x | some x in s.Action; x != a]))
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を any について拒んでいません", [lower(a)]))
+	}
+}
+
+test_violation_detection_wildcard_outside_detection_services_in_macie if {
+	s := detection_statements[macie_index]
+	detection_has(detection_with(macie_index, with_key(s, "Action", array.concat(s.Action, ["s3:DeleteBucket"]))), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
 }
 
 test_violation_detection_wildcard_outside_detection_services if {
@@ -2182,7 +2338,7 @@ without_enablement(k) := {"inspector": {"enablement": object.remove(valid_inspec
 
 with_code(v) := with_enablement("lambda_standard_scanning", with_key(valid_inspector_doc.inspector.enablement.lambda_standard_scanning, "lambda_code_scanning", v))
 
-org_with(types) := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}], "enabled_policy_types": types})
+org_with(types) := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}], "enabled_policy_types": types})
 
 replace_org(rcs, org) := [x | some c in rcs; x := {true: org, false: c}[c.address == "module.o.aws_organizations_organization.this"]]
 
@@ -2246,12 +2402,12 @@ test_violation_inspector_in_two_inputs if {
 }
 
 test_violation_inspector_type_not_enabled if {
-	rcs := replace_org(inspector_rcs(valid_inspector_doc), org_with(["DECLARATIVE_POLICY_EC2", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]))
+	rcs := replace_org(inspector_rcs(valid_inspector_doc), org_with(["DECLARATIVE_POLICY_EC2", "GUARDDUTY_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]))
 	only(inspector_msgs(fixture.plan(rcs), decl), sprintf("[PLAN-ORG-13] policy %s の種類 INSPECTOR_POLICY が", [inspector_address]))
 }
 
 test_violation_enabled_policy_types_unknown if {
-	org := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]})
+	org := change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "master_account_id": management_id, "roots": [{"id": "r-exam"}]})
 	only(inspector_msgs(fixture.plan(replace_org(inspector_rcs(valid_inspector_doc), org)), decl), "[PLAN-ORG-13] 組織の enabled_policy_types が plan で決まらないか")
 }
 
@@ -2269,6 +2425,11 @@ test_violation_inspector_document_shape if {
 	] {
 		only(inspector_msgs(inspector_input(doc), decl), "[PLAN-ORG-13]")
 	}
+}
+
+# 空の文書でも、enablement の形の誤りを名指す（enablement が未定義のまま not で黙らない）。
+test_violation_inspector_empty_document if {
+	fixture.has("[PLAN-ORG-13] inspector-scans の文書の enablement が object ではありません", inspector_msgs(inspector_input({}), decl))
 }
 
 test_violation_inspector_scan_types if {
@@ -2392,4 +2553,235 @@ test_violation_inspector_attached_to_root if {
 	d := with_key(decl, "attachments", object.union(decl.attachments, {"inspector-scans": ["Sandbox", "PolicyStaging", "Root"]}))
 	inp := fixture.plan(array.concat(inspector_rcs(valid_inspector_doc), [attachment("inspector-scans", target_ids.Root)]))
 	only(inspector_msgs(inp, d), "[PLAN-ORG-02] Root に inspector-scans が付いています")
+}
+
+# GuardDuty の有効化の policy（PLAN-ORG-14 と、GuardDuty の policy に掛かる PLAN-ORG-00・-01）。
+base_without_guardduty := [c | some c in base; c.address != guardduty_address]
+
+guardduty_rcs(doc) := array.concat(
+	array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, doc)]),
+	array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments),
+)
+
+guardduty_input(doc) := fixture.plan(guardduty_rcs(doc))
+
+with_region(r, block) := {"guardduty": {"enablement": with_key(valid_guardduty_doc.guardduty.enablement, r, block)}}
+
+org14(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-14]")}
+
+test_pass_guardduty_shape if {
+	count(inspector_msgs(guardduty_input(valid_guardduty_doc), decl)) == 0
+}
+
+test_violation_guardduty_not_declared if {
+	d := with_key(decl, "policies", object.remove(decl.policies, ["guardduty-enablement"]))
+	fixture.has("[PLAN-ORG-00] 宣言の policies に guardduty-enablement がありません", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
+}
+
+test_violation_guardduty_attachments_not_declared if {
+	d := with_key(decl, "attachments", object.remove(decl.attachments, ["guardduty-enablement"]))
+	fixture.has("[PLAN-ORG-00] 宣言の attachments に guardduty-enablement の付け先の空でない並びがありません", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
+}
+
+test_violation_guardduty_declaration_shape if {
+	every d in [
+		object.remove(decl, ["guardduty"]),
+		with_key(decl, "guardduty", {"features": [], "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": guardduty_features}),
+		with_key(decl, "guardduty", {"features": "foundational", "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": [f | some f in guardduty_features; f != "foundational"], "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": array.concat(guardduty_features, ["runtime_monitoring"]), "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": array.concat(guardduty_features, ["foundational"]), "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": array.concat(guardduty_features, [""]), "runtime_agents": guardduty_agents}),
+		with_key(decl, "guardduty", {"features": guardduty_features, "runtime_agents": array.concat(guardduty_agents, ["ec2_agent_management"])}),
+		with_key(decl, "guardduty", {"features": guardduty_features, "runtime_agents": []}),
+	] {
+		fixture.has("[PLAN-ORG-00] 宣言 organization_baseline.guardduty", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
+	}
+}
+
+test_violation_guardduty_missing_from_plan if {
+	inp := fixture.plan(array.concat(base_without_guardduty, array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; a.change.after.policy_id != "p-guardduty-enablement"])))
+	fixture.has(sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [guardduty_address]), inspector_msgs(inp, decl))
+}
+
+test_violation_second_guardduty_policy if {
+	other := guardduty_policy("module.o.aws_organizations_policy.this[\"guardduty-extra\"]", valid_guardduty_doc)
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [object.union(other, {"change": object.union(other.change, {"after": object.union(other.change.after, {"id": "p-guardduty-extra"})})})]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-14] GuardDuty の policy module.o.aws_organizations_policy.this[\"guardduty-extra\"]")
+}
+
+test_violation_guardduty_in_two_inputs if {
+	inp := array.concat(guardduty_input(valid_guardduty_doc), [{"path": "q.json", "contents": {"resource_changes": [guardduty_policy(guardduty_address, valid_guardduty_doc)]}}])
+	fixture.has("[PLAN-ORG-14] 宣言の guardduty-enablement が、種類 GUARDDUTY_POLICY の policy として入力にちょうど1つありません", inspector_msgs(inp, decl))
+}
+
+# 宣言の address に別の型の policy が1つだけ在る形を、件数の規則が落とす。
+test_violation_guardduty_declared_address_other_type if {
+	other := change(guardduty_address, "aws_organizations_policy", {"id": "p-guardduty-enablement", "name": "tabp-guardduty-enablement", "type": "DECLARATIVE_POLICY_EC2", "content": json.marshal(valid_guardduty_doc)})
+	inp := fixture.plan(array.concat(array.concat(base_without_guardduty, [other]), array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments)))
+	fixture.has("[PLAN-ORG-14] 宣言の guardduty-enablement が、種類 GUARDDUTY_POLICY の policy として入力にちょうど1つありません", inspector_msgs(inp, decl))
+}
+
+test_violation_guardduty_type_not_enabled if {
+	rcs := replace_org(guardduty_rcs(valid_guardduty_doc), org_with(["DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]))
+	only(inspector_msgs(fixture.plan(rcs), decl), sprintf("[PLAN-ORG-13] policy %s の種類 GUARDDUTY_POLICY が", [guardduty_address]))
+}
+
+test_violation_guardduty_document_shape if {
+	every doc, want in {
+		json.marshal(object.union(valid_guardduty_doc, {"other": {}})): "[PLAN-ORG-14] guardduty-enablement の文書の最上位が guardduty だけではありません",
+		json.marshal({"guardduty": object.union(valid_guardduty_doc.guardduty, {"auto_enable": {}})}): "[PLAN-ORG-14] guardduty-enablement の文書の guardduty が enablement だけを持ちません",
+		json.marshal({"guardduty": {"enablement": "all"}}): "[PLAN-ORG-14] guardduty-enablement の文書の enablement が object ではありません",
+	} {
+		msgs := org14(inspector_msgs(guardduty_input(json.unmarshal(doc)), decl))
+		count(msgs) == 1
+		some m in msgs
+		startswith(m, want)
+	}
+	empty := org14(inspector_msgs(guardduty_input({}), decl))
+	every want in [
+		"[PLAN-ORG-14] guardduty-enablement の文書の最上位が guardduty だけではありません",
+		"[PLAN-ORG-14] guardduty-enablement の文書の guardduty が enablement だけを持ちません",
+		"[PLAN-ORG-14] guardduty-enablement の文書の enablement が object ではありません",
+	] {
+		some m in empty
+		startswith(m, want)
+	}
+}
+
+# 中身はリージョンごとに見る。東京のブロックだけを壊す。
+test_violation_guardduty_block_in_each_region if {
+	block := with_key(guardduty_block, "ebs_malware_protection", {"status": {"@@assign": "disabled"}})
+	only(inspector_msgs(guardduty_input(with_region("ap-northeast-1", block)), decl), "[PLAN-ORG-14] guardduty-enablement の ap-northeast-1 のブロックが")
+}
+
+# 期待のブロックは宣言から組む。保護プランを1つ減らした宣言では、元の文書を落とし、減らした文書を通す。
+test_guardduty_block_follows_declaration if {
+	fewer := [f | some f in guardduty_features; f != "ai_protection"]
+	d := with_key(decl, "guardduty", {"features": fewer, "runtime_agents": guardduty_agents})
+	fixture.has("[PLAN-ORG-14] guardduty-enablement の us-east-1 のブロックが", inspector_msgs(guardduty_input(valid_guardduty_doc), d))
+	smaller := object.remove(guardduty_block, ["ai_protection"])
+	count(org14(inspector_msgs(guardduty_input({"guardduty": {"enablement": {r: smaller | some r in used_regions}}}), d))) == 0
+}
+
+# default は集合の外と将来のリージョンに当たる。使うリージョンの過不足も落とす。
+test_violation_guardduty_region_blocks if {
+	enablement := valid_guardduty_doc.guardduty.enablement
+	every doc in [
+		{"guardduty": {"enablement": object.union(enablement, {"default": guardduty_block})}},
+		{"guardduty": {"enablement": {"default": guardduty_block}}},
+		{"guardduty": {"enablement": object.remove(enablement, ["us-east-1"])}},
+		{"guardduty": {"enablement": object.union(enablement, {"us-west-1": guardduty_block})}},
+	] {
+		msgs := org14(inspector_msgs(guardduty_input(doc), decl))
+		count(msgs) > 0
+		every m in msgs {
+			startswith(m, "[PLAN-ORG-14] guardduty-enablement のブロック")
+		}
+	}
+}
+
+# 期待は宣言の used_regions を読む。東京の写しを直書きした実装を、別の使うリージョンの宣言で落とす。
+test_pass_guardduty_follows_declared_used_regions if {
+	doc := {"guardduty": {"enablement": {r: guardduty_block | some r in ["us-east-1", "us-west-1"]}}}
+	count(org14(inspector_msgs(guardduty_input(doc), west_decl))) == 0
+	fixture.has("[PLAN-ORG-14] guardduty-enablement のブロック", inspector_msgs(guardduty_input(valid_guardduty_doc), west_decl))
+}
+
+test_violation_guardduty_block_contents if {
+	runtime := guardduty_block.runtime_monitoring
+	every block in [
+		object.remove(guardduty_block, ["ai_protection"]),
+		object.remove(guardduty_block, ["runtime_monitoring"]),
+		with_key(guardduty_block, "s3_data_events", {"status": {"@@assign": "disabled"}}),
+		with_key(guardduty_block, "foundational", {"status": "enabled"}),
+		with_key(guardduty_block, "foundational", {"status": {"@@assign": "enabled", "@@operators_allowed_for_child_policies": ["@@none"]}}),
+		with_key(guardduty_block, "rds_data_risk", on),
+		with_key(guardduty_block, "runtime_monitoring", object.remove(runtime, ["additional_configuration"])),
+		with_key(guardduty_block, "runtime_monitoring", with_key(runtime, "additional_configuration", object.remove(runtime.additional_configuration, ["ecs_fargate_agent_management"]))),
+		with_key(guardduty_block, "runtime_monitoring", with_key(runtime, "additional_configuration", with_key(runtime.additional_configuration, "ec2_agent_management", {"status": {"@@assign": "disabled"}}))),
+	] {
+		only(inspector_msgs(guardduty_input(with_region("us-east-1", block)), decl), "[PLAN-ORG-14] guardduty-enablement の us-east-1 のブロックが")
+	}
+}
+
+test_violation_guardduty_attached_to_undeclared_target if {
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", target_ids.Prod)]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+}
+
+test_violation_guardduty_attached_to_root if {
+	d := with_key(decl, "attachments", object.union(decl.attachments, {"guardduty-enablement": ["Security", "Workloads", "Sandbox", "PolicyStaging", "Management", "Root"]}))
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", target_ids.Root)]))
+	only(inspector_msgs(inp, d), "[PLAN-ORG-02] Root に guardduty-enablement が付いています")
+}
+
+# 宣言を保ったまま、実際の付けから1つを落とす（organization-baseline/ADR-0101 決定14）。
+guardduty_without(target) := fixture.plan(array.concat(
+	array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+	array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; not dropped_attachment(a, target)]),
+))
+
+dropped_attachment(a, target) if {
+	a.change.after.policy_id == "p-guardduty-enablement"
+	a.change.after.target_id == target_ids[target]
+}
+
+test_valid_guardduty_attached_to_management if {
+	some a in valid_attachments
+	a.change.after.policy_id == "p-guardduty-enablement"
+	a.change.after.target_id == management_id
+	count(inspector_msgs(valid, decl)) == 0
+}
+
+test_violation_guardduty_attachment_dropped if {
+	every target in ["Security", "Workloads", "Management"] {
+		only(inspector_msgs(guardduty_without(target), decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+	}
+}
+
+test_violation_other_policy_attached_to_management if {
+	inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("deny-root-user", management_id)]))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy deny-root-user の付け先")
+}
+
+sandbox_id := [c.change.after.id | some c in base; c.address == sandbox_address][0]
+
+test_violation_management_id_is_member if {
+	rcs := [x |
+		some c in guardduty_rcs(valid_guardduty_doc)
+		x := {true: with_key(c, "change", with_key(c.change, "after", with_key(c.change.after, "master_account_id", sandbox_id))), false: c}[c.address == "module.o.aws_organizations_organization.this"]
+	]
+	fixture.has("[PLAN-ORG-00] 組織の管理アカウントの ID が、宣言のメンバーアカウントの ID と同じです", inspector_msgs(fixture.plan(rcs), decl))
+}
+
+# plan の付け先の ID が宣言の名前と同じ文字列でも、管理アカウントへの付けとは読まない。
+test_violation_management_name_as_target_id if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], array.concat([a | some a in valid_attachments; not dropped_attachment(a, "Management")], [attachment("guardduty-enablement", "Management")])),
+	))
+	only(inspector_msgs(inp, decl), "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+}
+
+# policy の本体と宣言を残し、GuardDuty の付けだけを全部消すと、実際の付け先を空の集合として報告する。
+test_violation_guardduty_all_attachments_dropped if {
+	inp := fixture.plan(array.concat(
+		array.concat(base_without_guardduty, [guardduty_policy(guardduty_address, valid_guardduty_doc)]),
+		array.concat([policy(k, d) | some k, d in valid_docs], [a | some a in valid_attachments; a.change.after.policy_id != "p-guardduty-enablement"]),
+	))
+	msgs := inspector_msgs(inp, decl)
+	only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先 set() が宣言")
+}
+
+# 正しい直の付けを残したまま、宣言の名前と同じ文字列の付け先 ID を足すと、印を付けた付け先が集合に残る。
+test_violation_extra_raw_name_target_kept_with_mark if {
+	every name in ["Management", "Security"] {
+		inp := fixture.plan(array.concat(guardduty_rcs(valid_guardduty_doc), [attachment("guardduty-enablement", name)]))
+		msgs := inspector_msgs(inp, decl)
+		only(msgs, "[PLAN-ORG-01] policy guardduty-enablement の付け先")
+		some m in msgs
+		contains(m, sprintf("%s（付け先の ID として解けない）", [name]))
+	}
 }

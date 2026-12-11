@@ -275,3 +275,94 @@ test_violation_vpc_endpoint_policy if {
 	endpoint := fixture.doc("aws_vpc_endpoint", "module.x.aws_vpc_endpoint.this", "policy", {"Statement": [{"Effect": "Allow", "Principal": "*", "Action": "ecr:*", "Resource": "*"}]})
 	fixture.has("[PLAN-IAM-01]", p.deny) with input as fixture.plan([endpoint])
 }
+
+reader_address := "module.security_tooling.module.audit_reader[0].aws_iam_role_policy.this"
+
+reader_decl := [{"address": reader_address, "sid": "DecryptArchiveViaS3"}]
+
+key_reader := {
+	"Sid": "DecryptArchiveViaS3",
+	"Effect": "Allow",
+	"Action": "kms:Decrypt",
+	"Resource": "arn:aws:kms:ap-northeast-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+	"Condition": {
+		"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"},
+		"StringLike": {"kms:EncryptionContext:aws:s3:arn": "arn:aws:s3:::b-222222222222-ap-northeast-1-an/AWSLogs/*"},
+	},
+}
+
+test_pass_declared_cross_account_key_reader if {
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	count(p.deny) == 0 with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl
+}
+
+test_violation_cross_account_key_reader_outside_its_shape if {
+	every s in [
+		object.union(key_reader, {"Sid": "Other"}),
+		object.union(key_reader, {"Action": ["kms:Decrypt", "kms:GenerateDataKey"]}),
+		object.union(key_reader, {"Action": "kms:Encrypt"}),
+		object.union(key_reader, {"Action": "kms:*"}),
+		object.union(key_reader, {"Resource": "arn:aws:kms:ap-northeast-1:222222222222:key/*"}),
+		object.union(key_reader, {"Resource": "*"}),
+		object.union(key_reader, {"Resource": [key_reader.Resource]}),
+		object.union(key_reader, {"Resource": "arn:aws:kms:ap-northeast-1:222222222222:alias/x"}),
+		object.remove(key_reader, ["Condition"]),
+		object.union(object.remove(key_reader, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}}),
+		object.union(object.remove(key_reader, ["Condition"]), {"Condition": {"StringLike": key_reader.Condition.StringLike}}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringEquals": {"kms:ViaService": "sns.ap-northeast-1.amazonaws.com"}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com"]}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com", "kms:CallerAccount": "111111111111"}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": "*"}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": "arn:aws:s3:::b/*"}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": "arn:aws:s3:::b/*/AWSLogs/*"}})}),
+		object.union(key_reader, {"Condition": object.union(key_reader.Condition, {"StringNotEquals": {"aws:PrincipalAccount": "111111111111"}})}),
+		object.union(key_reader, {"NotResource": "x"}),
+	] {
+		rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [s]})
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl
+	}
+}
+
+test_violation_cross_account_key_reader_outside_declaration if {
+	every rc in [
+		fixture.doc("aws_iam_role_policy", "module.x.aws_iam_role_policy.this", "policy", {"Statement": [key_reader]}),
+		fixture.doc("aws_iam_policy", reader_address, "policy", {"Statement": [key_reader]}),
+	] {
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl
+	}
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as []
+}
+
+test_violation_malformed_cross_account_key_readers if {
+	every d in [
+		[{"address": reader_address}],
+		[{"address": reader_address, "sid": ""}],
+		[{"address": "", "sid": "DecryptArchiveViaS3"}],
+		[{"address": reader_address, "sid": "DecryptArchiveViaS3", "x": 1}],
+		["x"],
+	] {
+		fixture.has("[PLAN-IAM-04] data.policy_plan.cross_account_key_readers[0]", p.deny) with input as fixture.plan([fixture.role_policy([fixture.allow("s3:GetObject")])]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as d
+	}
+}
+
+test_violation_cross_account_key_readers_not_array_or_duplicated if {
+	every pr in [
+		[{"address": reader_address, "sid": "DecryptArchiveViaS3"}, "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers が配列ではありません"],
+		[[reader_decl[0], reader_decl[0]], "[PLAN-IAM-04] data.policy_plan.cross_account_key_readers に同じ組が重なっています"],
+	] {
+		fixture.has(pr[1], p.deny) with input as fixture.plan([fixture.role_policy([fixture.allow("s3:GetObject")])]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as pr[0]
+	}
+	# 配列でない宣言では、宣言と同じ文も外さない。
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	msgs := p.deny with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as reader_decl[0]
+	count([m | some m in msgs; contains(m, "KMS の暗号操作 kms:decrypt")]) == 1
+}
+
+# 形の崩れた要素は、宣言の診断を出し、その要素で文を外さない。
+test_violation_malformed_element_does_not_exempt if {
+	rc := fixture.doc("aws_iam_role_policy", reader_address, "policy", {"Statement": [key_reader]})
+	msgs := p.deny with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.cross_account_key_readers as [{"address": reader_address, "sid": "DecryptArchiveViaS3", "x": 1}]
+	fixture.has("[PLAN-IAM-04] data.policy_plan.cross_account_key_readers[0]", msgs)
+	count([m | some m in msgs; contains(m, "KMS の暗号操作 kms:decrypt")]) == 1
+}

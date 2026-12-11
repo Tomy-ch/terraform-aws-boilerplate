@@ -33,6 +33,12 @@
       },
       {
         "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_policy.governance_read_3",
+        "after": "aws_iam_role_policy.apply_identity",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_policy.governance_3",
         "after": "aws_iam_role_policy.apply_identity",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
@@ -260,6 +266,18 @@
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
       },
       {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.governance_read_3",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.plan_governance_read_3",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
         "module": "usecases/organization-baseline/internal/access",
         "resource": "aws_ssoadmin_account_assignment.management",
         "after": "aws_ssoadmin_permission_set_inline_policy.organization_admin",
@@ -290,6 +308,24 @@
         "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
       },
       {
+        "module": "usecases/organization-baseline/internal/organization",
+        "resource": "aws_organizations_policy_attachment.this",
+        "after": "aws_guardduty_organization_admin_account.this",
+        "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
+      },
+      {
+        "module": "usecases/organization-baseline/internal/organization",
+        "resource": "aws_organizations_policy_attachment.management",
+        "after": "aws_iam_service_linked_role.guardduty",
+        "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
+      },
+      {
+        "module": "usecases/organization-baseline/internal/organization",
+        "resource": "aws_organizations_policy_attachment.management",
+        "after": "aws_guardduty_organization_admin_account.this",
+        "adr": "usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md"
+      },
+      {
         "module": "usecases/security-tooling/internal/finding-notification",
         "resource": "aws_cloudwatch_event_target.this",
         "after": "aws_sqs_queue_policy.dlq",
@@ -312,6 +348,12 @@
         "resource": "aws_config_configuration_aggregator.this",
         "after": "aws_iam_role_policy_attachments_exclusive.this",
         "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/archive-bucket",
+        "resource": "aws_s3_bucket_policy.this",
+        "after": "aws_s3_bucket_object_lock_configuration.this",
+        "adr": "usecases/audit-evidence/docs/adr/0101-object-lock-retention.md"
       }
     ]
   }

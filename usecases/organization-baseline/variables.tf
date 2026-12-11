@@ -48,9 +48,18 @@ variable "identity_center" {
   validation {
     condition = var.identity_center == null || alltrue([
       for a in concat(coalesce(try(var.identity_center.management_assignments, null), []), coalesce(try(var.identity_center.member_assignments, null), [])) :
-      contains(["read_only", "terraform_plan", "billing", "support", "organization_admin"], a.permission_set)
+      contains(["read_only", "terraform_plan", "billing", "support", "organization_admin", "audit_reader"], a.permission_set)
     ])
-    error_message = "permission_set は read_only・terraform_plan・billing・support・organization_admin のいずれかにしてください。"
+    error_message = "permission_set は read_only・terraform_plan・billing・support・organization_admin・audit_reader のいずれかにしてください。"
+  }
+
+  # 引き受ける role は security のアカウントにだけ在る（organization-baseline/ADR-0204 決定12）。
+  validation {
+    condition = var.identity_center == null || (
+      alltrue([for a in coalesce(try(var.identity_center.management_assignments, null), []) : a.permission_set != "audit_reader"])
+      && alltrue([for a in coalesce(try(var.identity_center.member_assignments, null), []) : a.permission_set != "audit_reader" || a.account == "security"])
+    )
+    error_message = "audit_reader は security のアカウントへ GROUP でだけ割り当ててください。"
   }
 
   validation {

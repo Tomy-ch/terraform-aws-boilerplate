@@ -765,7 +765,7 @@ func Test_checkVerify(t *testing.T) {
 	permissionsNG := 15 + // S3 と IAM
 		12 + // state の鍵
 		18 + 22 + // 統制の構成物（条件つきを含む）
-		5 + // 委任管理者の指定（条件つきは走らない）
+		12 + // 委任管理者の指定（条件つきは走らない）
 		5 + // IAM Identity Center（条件つきは走らない）
 		3 + // Chatbot の service-linked role
 		15 + 15 + // workload（条件つきを含む）
@@ -779,9 +779,9 @@ func Test_checkVerify(t *testing.T) {
 		result string
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
-		{verifyOptions{stage: "before-apply"}, "# 結果: 31 件のうち NG 31 件"},
-		{verifyOptions{stage: "stage4"}, "# 結果: 28 件のうち NG 26 件"},
-		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 28 件のうち NG 27 件"},
+		{verifyOptions{stage: "before-apply"}, "# 結果: 33 件のうち NG 33 件"},
+		{verifyOptions{stage: "stage4"}, "# 結果: 29 件のうち NG 27 件"},
+		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 29 件のうち NG 28 件"},
 		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},

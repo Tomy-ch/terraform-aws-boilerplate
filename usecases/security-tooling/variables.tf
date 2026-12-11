@@ -83,3 +83,14 @@ variable "dlq_reader_permission_set_name" {
     error_message = "dlq_reader_permission_set_name は null か、permission set の名前（英数字と +=,.@_- の 1-32 文字）にしてください。"
   }
 }
+
+variable "audit_reader_permission_set_name" {
+  description = "証跡の保管庫を読む調査用の role（<project>-security-sec-audit-reader）を引き受けてよい、IAM Identity Center の permission set の名前。IAM Identity Center の region は、provider の region と同じとして扱う。null なら、調査用の role を作らない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_reader_permission_set_name == null || can(regex("^[A-Za-z0-9+=,.@_-]{1,32}$", var.audit_reader_permission_set_name))
+    error_message = "audit_reader_permission_set_name は null か、permission set の名前（英数字と +=,.@_- の 1-32 文字）にしてください。"
+  }
+}

@@ -38,7 +38,7 @@ setup-organization-baseline-member-email-update:
 setup-organization-baseline-account-quota-check:
 	$(call SETUP_RUN,account-quota-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-member-accounts-check ## 3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在る（PROFILE=<profile>、取り込みの ID は IDS=1）
+.PHONY: setup-organization-baseline-member-accounts-check ## 3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在り、共有のアカウントの ID の parameter の env ごとの ID がそのアカウントを指す（PROFILE=<profile>、取り込みの ID は IDS=1）
 setup-organization-baseline-member-accounts-check:
 	$(call SETUP_RUN,member-accounts-check,-usecase "$(SETUP_USECASE)"$(if $(filter 1,$(IDS)), -ids))
 
@@ -89,6 +89,14 @@ setup-organization-baseline-inspector-member-status:
 .PHONY: setup-organization-baseline-inspector-check ## Inspector の有効化の policy を付けた後: 付け先と覆うアカウント、実効の policy、関連づけ、scan type ごとの状態が宣言どおりである（PROFILE=<security の read-only の profile>、ORG_PROFILE=<管理アカウントの profile>）
 setup-organization-baseline-inspector-check:
 	$(call SETUP_RUN,inspector-check,-usecase "$(SETUP_USECASE)" -org-profile "$$SETUP_ORG_PROFILE")
+
+.PHONY: setup-organization-baseline-guardduty-check ## GuardDuty の有効化の policy を付けた後: Root の型、付け先（宣言の OU と、直に付く管理アカウント）と覆うアカウント、範囲のアカウントと管理アカウントの実効の policy のリージョンと保護プランが宣言どおりで、範囲の外に実効の policy が無い（PROFILE=<管理アカウントの profile>）
+setup-organization-baseline-guardduty-check:
+	$(call SETUP_RUN,guardduty-check,-usecase "$(SETUP_USECASE)")
+
+.PHONY: setup-organization-baseline-guardduty-member-check ## GuardDuty のアカウントの側（メンバーと管理アカウント）: 宣言のリージョンのそれぞれに detector がちょうど1つ ENABLED で在り、宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED で、service-linked role が在る（PROFILE=<そのアカウントの read-only の profile>、MEMBER_ENV=<env。管理アカウントは admin>）
+setup-organization-baseline-guardduty-member-check:
+	$(call SETUP_RUN,guardduty-member-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV")
 
 .PHONY: setup-organization-baseline-organization-check ## 3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能が宣言どおりである（PROFILE=<profile>）
 setup-organization-baseline-organization-check:

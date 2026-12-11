@@ -41,6 +41,11 @@ override_resource {
   values = { arn = "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-organization" }
 }
 
+# mock の provider からは import できないので、main.tf の Macie の session の取り込み先を override する。
+override_resource {
+  target = module.security_tooling.module.macie.aws_macie2_account.this
+}
+
 run "trail" {
   command = apply
 

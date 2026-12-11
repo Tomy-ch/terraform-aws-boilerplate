@@ -136,3 +136,14 @@ variable "notify_topic_arn" {
     error_message = "notify_topic_arn は SNS の Topic の ARN にしてください。FIFO の Topic は受けません。"
   }
 }
+
+variable "reader_role_arn" {
+  description = "証跡を読む別のアカウントの IAM role の ARN。保管庫の一覧と AWSLogs/ の下の object の読み取りを Bucket Policy で許す。null なら読み手の文を置かない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.reader_role_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$", var.reader_role_arn))
+    error_message = "reader_role_arn は null か、path の無い IAM role の ARN にしてください。ワイルドカードは受けません。"
+  }
+}

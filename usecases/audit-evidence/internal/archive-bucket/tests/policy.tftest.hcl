@@ -296,3 +296,43 @@ run "with_config_and_guardduty" {
     error_message = "Config と GuardDuty を渡したときの複製の Deny が、両方の書き手の prefix の外を拒んでいません。"
   }
 }
+
+# 証跡を読む別のアカウントの role（audit-evidence/ADR-0102 決定2）。Deny と trail の文はそのままで、読み手の2文が後ろに付く。
+run "with_reader" {
+  command = plan
+
+  variables {
+    reader_role_arn = "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements, [
+        { Sid = "AuditReaderListBucket", Effect = "Allow", Principal = { AWS = "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader" }, Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = var.bucket },
+        { Sid = "AuditReaderGetObjects", Effect = "Allow", Principal = { AWS = "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader" }, Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${var.bucket}/AWSLogs/*" },
+      ])
+    }
+    error_message = "読み手を渡したときの Bucket Policy が、Deny の9文と trail の3文に、読み手の一覧と AWSLogs/ の下の読み取りの2文を足したものになっていません。"
+  }
+}
+
+run "rejects_reader_with_wildcard" {
+  command = plan
+
+  variables {
+    reader_role_arn = "arn:aws:iam::222222222222:role/*"
+  }
+
+  expect_failures = [var.reader_role_arn]
+}
+
+run "rejects_reader_not_role" {
+  command = plan
+
+  variables {
+    reader_role_arn = "arn:aws:iam::222222222222:root"
+  }
+
+  expect_failures = [var.reader_role_arn]
+}

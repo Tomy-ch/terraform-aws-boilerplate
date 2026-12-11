@@ -57,7 +57,7 @@ CI の権限については循環の性質が異なる。backend さえあれば
    - break-glass の IAM user と role（ADR-0301 決定19）
    - IAM Identity Center の permission set とその割当
    - メンバーアカウントを立ち上げる間の、`OrganizationAccountAccessRole` と立ち上げ用の読み取りの role の引き受けの許可と拒否（ADR-0604 決定6）
-   - セキュリティのサービス（GuardDuty、CloudTrail、AWS Config、IAM Access Analyzer、Amazon Inspector、Security Hub）の委任管理者の指定と、その信頼アクセスの前提
+   - セキュリティのサービス（GuardDuty、CloudTrail、AWS Config、IAM Access Analyzer、Amazon Inspector、Security Hub、Amazon Macie）の委任管理者の指定と、その信頼アクセスの前提
 
    統制の構成物は bootstrap の構成物ではない。CI が Terraform を実行できるようになるまでに要らないからである。ただし管理アカウントの identity root は、統制の構成物も持つ（ADR-0604 決定3）。そのため、管理アカウントで初めて CI 実行基盤を用意するときの段4 の apply（決定9 の1つ目の契機）に限り、その root が宣言する統制の構成物も作る。回復の契機（決定9 の2つ目）の apply では、統制の構成物を変更しない。それ以外の統制の構成物の変更は、常に ADR-0601 の経路で行う。
 
@@ -79,7 +79,7 @@ CI の権限については循環の性質が異なる。backend さえあれば
 5. 段1 が CLI であるのは、state backend が存在しない時点では Terraform が state を保存できないためである。**この理由が成立しない構成物を CLI で作成しない。** OIDC provider と IAM role は段2 の完了後に Terraform で作成できるため、CLI の対象としない。
 6. 段2 で `terraform import` コマンドを用いない。`import` block を用い、state を書く前に plan で突合する。config と実物の不一致を、state を書いたあとの plan で発見する経路を採らない。
 7. CLI の手順と `import` block を同一の変更で提供する。片方のみを変更しない。
-8. 段2 の完了条件を「`terraform plan` が、取り込んだ resource に変更も破棄も示さず、追加が段1 で CLI が作成しない構成物（決定5）に限られること」とする。この条件の充足をもって、CLI が作成した実体と Terraform の宣言が一致したとみなす。
+8. 段2 の完了条件を「`terraform plan` が、取り込んだ resource に変更も破棄も示さず、追加が段1 で CLI が作成しない構成物（決定5）に限られること」とする。この条件の充足をもって、CLI が作成した実体と Terraform の宣言が一致したとみなす。新しいリポジトリの段2-4 は、管理アカウントの identity root が立ち上げの中のメンバーアカウントを持たない木（ADR-0604 決定6 の、立ち上げの間でない木）で行う。立ち上げの間の木では、メンバーの provider の引き受け先が、段4 の apply が作るアカウントの ID に依るためである。
 
 ### ADR-0601 決定2-6 の例外
 
@@ -342,6 +342,7 @@ plan の role は変更系の権限を一切持たずに済む。ただし plan 
 - Contract Test: bootstrap の use-case の公開 variable / output の schema
 - Policy Test（発火側の role を持つ use-case の Policy Test）: 発火側の role の信頼条件が、決定14 の第1項の形を完全一致で持ち、ワイルドカードを含まないこと（決定19）
 - 運用機構（`make check-plan-expected`）: 段2-4 の期待値（`docs/setup/scripts/check-plan.expected`）と、条件ごとの期待値（`docs/setup/scripts/check-plan-*.expected` の在るもの。立ち上げの中のメンバーアカウントの分と、IAM Identity Center の分）を合わせたものが、管理アカウントの identity root の mock の plan と、import と追加の address の集合で一致すること（決定1・8）。実 plan との突合は段2 の手順が持ち、`check-plan.expected` だけを読む
+- 運用機構（`make bootstrap-check-account`）: 管理アカウントの identity root の木が、立ち上げの中のメンバーアカウントを持たないこと（`organization-baseline` の `bootstrapping` が空で、どの provider も module の出力を参照しないこと）（決定8）
 - 手順: 段2 の完了条件（決定8）は、それ自体が検証である。plan が決定8 の条件を満たさない限り段3 へ進まない
 
 決定9 の契機の判定と、回復の契機の plan が統制の構成物とアカウントの前提の構成物に変更を示さないこと（決定1）と、決定10 の apply 前の条件と記録の存在は、機械判定できない。例外の commit を含む Pull Request のレビューで扱う。決定10 の merge 前の条件は、required check の plan が担う（ADR-0603 決定12）。決定11 のうち member account の SCP と root 資格情報の中央管理の中身は、`organization-baseline` の Policy Test が見る。本 ADR が見るのは、apply の role がそれらを変更できないことである。

@@ -145,8 +145,10 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		}
 	}
 
-	for _, topic := range inv.subscriptions {
-		hold(subscriptionKind, topic, "", heldNoDelete)
+	for _, k := range replica.Kinds() {
+		for _, c := range inv.children[k.Name] {
+			hold(k.Name, c.held(), "", heldNoDelete)
+		}
 	}
 
 	owned := map[string]bool{}

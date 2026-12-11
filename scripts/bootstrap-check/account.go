@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"terraform-aws-boilerplate/scripts/lib/anomaly"
 	"terraform-aws-boilerplate/scripts/lib/awsenv"
+	"terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -82,6 +84,7 @@ func (r awsResult) failed() bool {
 type accountOptions struct {
 	project string
 	region  string
+	tfBase  string
 }
 
 func parseAccountArgs(args []string) (accountOptions, error) {
@@ -92,12 +95,13 @@ func parseAccountArgs(args []string) (accountOptions, error) {
 
 	fs.StringVar(&o.project, "project", "", "")
 	fs.StringVar(&o.region, "region", "", "")
+	fs.StringVar(&o.tfBase, "tf-base", ".", "")
 
 	if err := fs.Parse(args); err != nil {
 		return accountOptions{}, xerrors.Wrap(errUsage, err.Error())
 	}
 
-	if fs.NArg() != 0 || o.project == "" || o.region == "" {
+	if fs.NArg() != 0 || o.project == "" || o.region == "" || o.tfBase == "" {
 		return accountOptions{}, errUsage
 	}
 
@@ -105,12 +109,15 @@ func parseAccountArgs(args []string) (accountOptions, error) {
 }
 
 // query は、aws の呼び出しに --output と --region を付けて起動し、同じ引数の結果を使い回す。terse なら、失敗の理由に
-// stderr の文を使わず、エラーコードだけを使う（stderr の文は ARN を含む。公開されるログに出す経路で使う）。
+// stderr の文を使わず、許可の文法に当たる欄だけを使う（公開されるログに出す経路で使う。ADR-0602 決定13）。detail が
+// 在れば、terse の失敗の stderr の文全体（前後の空白を除く）を、同じ文は1度だけ書く。
 type query struct {
 	aws    awsFunc
 	region string
 	cache  map[string]awsResult
 	terse  bool
+	detail *bytes.Buffer
+	kept   map[string]bool
 }
 
 func newQuery(aws awsFunc, region string) *query {
@@ -162,45 +169,45 @@ func (q *query) object(args ...string) (map[string]any, string, error) {
 	return v, "", nil
 }
 
-// failure は、aws の失敗の stderr から理由に使う文。terse なら `An error occurred (<code>)` のコードと、その後ろの本文を
-// 1行に縮めたもの（ARN と context の entry と12桁の数字を伏せる。terseBody）。コードが無ければ文を出さないことを述べる。
+// failure は、aws の失敗の stderr から理由に使う文で、terse でなければ最初の空でない行。terse なら許可の文法に当たる
+// 欄と伏せた欄の数だけを返し（stderr が空なら kind だけ）、欄を取れなくても stderr の文へは戻らない。
 func (q *query) failure(stderr string) string {
 	if !q.terse {
 		return firstLine(stderr)
 	}
 
-	loc := awsErrorCode.FindStringSubmatchIndex(stderr)
-	if loc == nil {
-		return "エラーの文は出さない"
+	q.keep(stderr)
+
+	fields, ok := publicdiag.CLI(stderr)
+
+	switch {
+	case ok:
+	case strings.TrimSpace(stderr) == "":
+		fields = []publicdiag.Field{{Name: "kind", Value: "cli"}}
+	default:
+		fields = []publicdiag.Field{{Name: "kind", Value: "cli"}, {Name: "masked", Value: "1"}}
 	}
 
-	code := stderr[loc[2]:loc[3]]
-
-	body := stderr[loc[1]:]
-	if _, after, ok := strings.Cut(body, "operation: "); ok {
-		body = after
+	line, masked := publicdiag.Format(fields...)
+	if masked > 0 {
+		line, _ = publicdiag.Format(append(fields, publicdiag.Field{Name: "masked", Value: strconv.Itoa(masked)})...)
 	}
 
-	if body = terseBody(body); body == "" {
-		return code
-	}
-
-	return code + ": " + body
+	return strings.TrimPrefix(line, publicdiag.Prefix)
 }
 
-var (
-	contextEntryPattern = regexp.MustCompile(`\S*ContextKey\S*`)
-	arnPattern          = regexp.MustCompile(`arn:[^\s,;"'()\[\]{}]*`)
-)
+func (q *query) keep(stderr string) {
+	text := strings.TrimSpace(stderr)
+	if q.detail == nil || text == "" || q.kept[text] {
+		return
+	}
 
-// terseBody は、aws のエラーの本文を公開されるログに出せる形にする。context の entry を `<context>`、ARN を `<arn>`、
-// 12桁の数字を `<account>` に置き換え、空白を1つに縮めて1行にする。
-func terseBody(s string) string {
-	s = contextEntryPattern.ReplaceAllString(s, "<context>")
-	s = arnPattern.ReplaceAllString(s, "<arn>")
-	s = accountPattern.ReplaceAllString(s, "<account>")
+	if q.kept == nil {
+		q.kept = map[string]bool{}
+	}
 
-	return strings.Join(strings.Fields(s), " ")
+	q.kept[text] = true
+	q.detail.WriteString(text + "\n")
 }
 
 // decodeObject は、JSON の object を読む。空、JSON でない、object でない（null を含む）ものは false。
@@ -409,6 +416,8 @@ func checkAccount(o accountOptions, out io.Writer, d deps) error {
 	for _, c := range accountChecks(m[1], o.project) {
 		steps = append(steps, checkStep(c))
 	}
+
+	steps = append(steps, checkStep(treeCheck(o.tfBase, d.listDir, d.readFile)))
 
 	return runChecks(q, out, steps)
 }

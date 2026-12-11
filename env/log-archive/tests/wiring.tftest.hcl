@@ -82,6 +82,11 @@ run "audit_evidence_writers" {
     condition     = module.audit_evidence.kms_alias_name == "alias/tabp-log-archive-audit"
     error_message = "audit-evidence が log-archive の env で呼ばれていません。"
   }
+
+  assert {
+    condition     = local.account_ids["security"] == "333333333333"
+    error_message = "証跡の読み手のアカウント（audit_reader_account_id に渡す値）が、共有のアカウントの ID の一覧の security ではありません。"
+  }
 }
 
 # 使える ID が2つしかなく、既定の mock では env の間で ID が重なる。dev・stg・prd を1つずつ、ほかの

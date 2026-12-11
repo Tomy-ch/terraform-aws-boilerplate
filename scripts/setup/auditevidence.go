@@ -260,7 +260,7 @@ func readGuardDutyWriter(body *hclsyntax.Body) (*auditGuardDutyDecl, error) {
 	for _, item := range writer.Items {
 		switch objectKey(item.KeyExpr) {
 		case "account_id":
-			env, ok := accountIDsEnv(item.ValueExpr)
+			env, ok := accountIDsLocalEnv(item.ValueExpr)
 			if !ok {
 				return nil, xerrors.Wrap(errDeclShape, `guardduty の account_id が local.account_ids["<env>"] の形ではありません`)
 			}
@@ -316,8 +316,8 @@ func isWritersLocal(a *hclsyntax.Attribute) bool {
 	return ok && attr.Name == "audit_evidence_writers"
 }
 
-// accountIDsEnv は、local.account_ids["<env>"] の形の式の env。
-func accountIDsEnv(expr hclsyntax.Expression) (string, bool) {
+// accountIDsLocalEnv は、local.account_ids["<env>"] の形の式の env。
+func accountIDsLocalEnv(expr hclsyntax.Expression) (string, bool) {
 	t, diags := hcl.AbsTraversalForExpr(expr)
 	if diags.HasErrors() || len(t) != 3 || t.RootName() != "local" {
 		return "", false

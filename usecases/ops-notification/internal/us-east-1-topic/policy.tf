@@ -69,6 +69,15 @@ locals {
         Condition = { Bool = { "aws:SecureTransport" = "false" } }
       },
       {
+        # modules/sns の同じ文と同じ形（名前が alarm_name_prefix で始まらない alarm からの publish を拒む）。
+        Sid       = "DenyCloudWatchPublishFromOtherAlarms"
+        Effect    = "Deny"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = local.topic_arn
+        Condition = { ArnNotLike = { "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account}:alarm:${var.alarm_name_prefix}*" } }
+      },
+      {
         Sid       = "AllowCloudWatchPublish"
         Effect    = "Allow"
         Principal = { Service = "cloudwatch.amazonaws.com" }
