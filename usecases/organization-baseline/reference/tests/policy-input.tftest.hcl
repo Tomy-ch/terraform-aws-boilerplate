@@ -259,6 +259,12 @@ override_resource {
   values          = { id = "p-inspectorscans" }
 }
 
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["guardduty-enablement"]
+  override_during = plan
+  values          = { id = "p-guarddutyenable" }
+}
+
 run "policy_input" {
   command = plan
 }
