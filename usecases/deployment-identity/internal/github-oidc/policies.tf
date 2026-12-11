@@ -617,19 +617,11 @@ locals {
       Resource  = "*"
       Condition = { StringNotEquals = { "aws:RequestedRegion" = local.used_regions } }
   }] : s if local.security && length(statements) > 0] }
-  # Macie の委任管理者の組織の設定・メンバー・自分の session（決定13、repository-wide/ADR-0209 決定4）。書き込みは組織の設定の
-  # 更新とメンバーの作成だけで、メンバーの削除と session の更新は与えない（メンバーを外すことは supported の外）。メンバーの ARN の
-  # 末尾は AWS が決めるので、region とその位置を `*` にし、DenyMacieOutsideUsedRegions で使うリージョンに限る。メンバーのほかは
-  # resource 型を持たない（Service Authorization Reference）ので、Action ごとの文にする。
-  macie_member_arn = "arn:${data.aws_partition.current.partition}:macie2:${local.baseline_arn_suffix}:member/*"
-  security_tooling_macie_manage_statements = [for s in concat(
-    [{ Sid = "CreateMacieMembers", Effect = "Allow", Action = "macie2:CreateMember", Resource = local.macie_member_arn }],
-    [for a in ["macie2:UpdateOrganizationConfiguration"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" }],
-  ) : s if local.baseline_supported]
-  security_tooling_macie_read_statements = [for s in concat(
-    [{ Sid = "ReadMacieMembers", Effect = "Allow", Action = "macie2:GetMember", Resource = local.macie_member_arn }],
-    [for a in ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" }],
-  ) : s if local.baseline_supported]
+  # Macie の委任管理者の組織の設定と自分の session（決定13、repository-wide/ADR-0209 決定4）。書き込みは組織の設定の更新だけで、
+  # 既存のアカウントのメンバーへの登録は所有者の書き込みの入口が行うので、メンバーの権限は与えない。どの Action も resource 型を
+  # 持たない（Service Authorization Reference）ので、Action ごとの文にし、DenyMacieOutsideUsedRegions で使うリージョンに限る。
+  security_tooling_macie_manage_statements = [for a in ["macie2:UpdateOrganizationConfiguration"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
+  security_tooling_macie_read_statements   = [for a in ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" } if local.baseline_supported]
   # Macie の Action は、使うリージョンの外を拒む。plan と apply の role の inline policy に置き、boundary へ写さない。
   macie_region_deny = { for role, statements in {
     plan  = local.security_tooling_macie_read_statements
