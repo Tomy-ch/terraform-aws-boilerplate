@@ -53,6 +53,7 @@ var (
 		"policy tabp-admin-ci-apply-identity-governance-4 がまだ無い",
 		"account password policy がまだ無い",
 		"Chatbot の service-linked role がまだ無い",
+		"GuardDuty の service-linked role が無い",
 	}
 	encryptionDescs = []string{
 		testBucket + " の既定の暗号化が state の鍵の SSE-KMS（Bucket Key なし、SSE-C を拒否）",
@@ -99,13 +100,14 @@ func stage4Descs(executor string) []string {
 		"出力の鍵の自動 rotation が 365 日",
 		outputKeyPolicyDesc,
 		"Chatbot の service-linked role の path が /aws-service-role/management.chatbot.amazonaws.com/",
+		"GuardDuty の service-linked role の path が /aws-service-role/guardduty.amazonaws.com/",
 	)
 }
 
 const (
 	stage1Count      = 4
-	beforeApplyCount = 32
-	stage4Count      = 28
+	beforeApplyCount = 33
+	stage4Count      = 29
 	stage5Count      = 5
 
 	describeKeyBody       = `{"KeyMetadata":{"Arn":"` + testKeyARN + `","KeyState":"Enabled","KeySpec":"SYMMETRIC_DEFAULT","KeyUsage":"ENCRYPT_DECRYPT","MultiRegion":false,"Origin":"AWS_KMS"}}`
@@ -140,6 +142,7 @@ func beforeApplyResponses() map[string]awsResult {
 		jsonKey("iam", "get-role", "--role-name", "tabp-break-glass"):                              awsError("NoSuchEntity"),
 		jsonKey("iam", "get-account-password-policy"):                                              awsError("NoSuchEntity"),
 		jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"):                   awsError("NoSuchEntity"),
+		jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty"):              awsError("NoSuchEntity"),
 		jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-break-glass"):    awsError("StackSetNotFoundException"),
 		jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-bootstrap-read"): awsError("StackSetNotFoundException"),
 	}
@@ -268,6 +271,7 @@ func stage4Responses(t *testing.T, bucketPolicy string) map[string]awsResult {
 	r[jsonKey("kms", "get-key-rotation-status", "--key-id", testOutputAlias)] = okResult(`{"KeyRotationEnabled":true,"RotationPeriodInDays":365}`)
 	r[jsonKey("kms", "get-key-policy", "--key-id", testOutputAlias, "--policy-name", "default")] = policyResult(t, outputKeyPolicyDoc())
 	r[jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot")] = okResult(`{"Role":{"Path":"/aws-service-role/management.chatbot.amazonaws.com/"}}`)
+	r[jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty")] = okResult(`{"Role":{"Path":"/aws-service-role/guardduty.amazonaws.com/"}}`)
 
 	return r
 }
@@ -653,7 +657,7 @@ func Test_beforeApplySteps(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, steps, beforeApplyCount)
-		assert.Equal(t, append(okLines(beforeApplyDescs), "# 結果: 32 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(okLines(beforeApplyDescs), "# 結果: 33 件のうち NG 0 件"), lines)
 	})
 
 	for name, tc := range map[string]struct {
@@ -697,6 +701,8 @@ func Test_beforeApplySteps(t *testing.T) {
 		"password policy が在る": {jsonKey("iam", "get-account-password-policy"), okResult(`{}`), "NG  account password policy がまだ無い（エラーが返らなかった）"},
 		"Chatbot の service-linked role が在る": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"), okResult(`{"Role":{}}`),
 			"NG  Chatbot の service-linked role がまだ無い（エラーが返らなかった）"},
+		"GuardDuty の service-linked role が在る": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty"), okResult(`{"Role":{}}`),
+			"NG  GuardDuty の service-linked role が無い（エラーが返らなかった）"},
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
@@ -705,7 +711,7 @@ func Test_beforeApplySteps(t *testing.T) {
 
 			require.ErrorIs(t, err, errMismatch)
 			assert.Contains(t, lines, tc.line)
-			assert.Equal(t, "# 結果: 32 件のうち NG 1 件", lines[len(lines)-1])
+			assert.Equal(t, "# 結果: 33 件のうち NG 1 件", lines[len(lines)-1])
 		})
 	}
 
@@ -1116,7 +1122,7 @@ func Test_stage4Steps(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, steps, stage4Count)
-		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 28 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 29 件のうち NG 0 件"), lines)
 	})
 
 	t.Run("IAM Identity Center の policy が apply-identity と plan に付いていても、すべて ok", func(t *testing.T) {
@@ -1129,7 +1135,7 @@ func Test_stage4Steps(t *testing.T) {
 		lines, err := runStepLines(t, verifyFake(t, stage4Responses(t, stateBucketPolicy), ic), stage4Steps(n, retentionReader(retentionFile)))
 
 		require.NoError(t, err)
-		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 28 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 29 件のうち NG 0 件"), lines)
 	})
 
 	t.Run("実行者ありで、すべて ok", func(t *testing.T) {
@@ -1141,7 +1147,7 @@ func Test_stage4Steps(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, steps, stage4Count)
-		assert.Equal(t, append(okLines(stage4Descs(executorDesc)), "# 結果: 28 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(okLines(stage4Descs(executorDesc)), "# 結果: 29 件のうち NG 0 件"), lines)
 	})
 
 	t.Run("実行者なしで、Bucket Policy に IAM user が在れば NG", func(t *testing.T) {
@@ -1186,7 +1192,7 @@ func Test_stage4Steps(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, lines, "NG  state Bucket の Bucket Policy の文がすべて Deny で、TLS でない要求を拒む文が在る（呼び出しが失敗: An error occurred (NoSuchBucketPolicy) when calling the X operation: detail）")
 		assert.Contains(t, lines, "NG  "+noExecutorDesc+"（呼び出しが失敗: An error occurred (NoSuchBucketPolicy) when calling the X operation: detail）")
-		assert.Equal(t, "# 結果: 28 件のうち NG 2 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: 29 件のうち NG 2 件", lines[len(lines)-1])
 	})
 
 	for name, tc := range map[string]struct {
@@ -1275,6 +1281,10 @@ func Test_stage4Steps(t *testing.T) {
 			`{"Role":{"Path":"/"}}`, "Chatbot の service-linked role の path が /aws-service-role/management.chatbot.amazonaws.com/"},
 		"Chatbot の service-linked role の path が無い": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"),
 			`{"Role":{}}`, "Chatbot の service-linked role の path が /aws-service-role/management.chatbot.amazonaws.com/"},
+		"GuardDuty の service-linked role の path が違う": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty"),
+			`{"Role":{"Path":"/"}}`, "GuardDuty の service-linked role の path が /aws-service-role/guardduty.amazonaws.com/"},
+		"GuardDuty の service-linked role の path が無い": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAmazonGuardDuty"),
+			`{"Role":{}}`, "GuardDuty の service-linked role の path が /aws-service-role/guardduty.amazonaws.com/"},
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
@@ -1284,7 +1294,7 @@ func Test_stage4Steps(t *testing.T) {
 
 			require.ErrorIs(t, err, errMismatch)
 			assert.Contains(t, lines, "NG  "+tc.desc)
-			assert.Equal(t, "# 結果: 28 件のうち NG 1 件", lines[len(lines)-1])
+			assert.Equal(t, "# 結果: 29 件のうち NG 1 件", lines[len(lines)-1])
 		})
 	}
 
@@ -1299,7 +1309,7 @@ func Test_stage4Steps(t *testing.T) {
 
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, lines, "NG  "+outputKeyPolicyDesc)
-		assert.Equal(t, "# 結果: 28 件のうち NG 1 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: 29 件のうち NG 1 件", lines[len(lines)-1])
 	})
 
 	t.Run("Key Policy が7文の形でなければ NG", func(t *testing.T) {

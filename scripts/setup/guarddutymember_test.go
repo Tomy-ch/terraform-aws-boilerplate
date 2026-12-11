@@ -263,6 +263,27 @@ func Test_checkGuardDutyMember(t *testing.T) {
 		assert.Empty(t, f.writes())
 	})
 
+	t.Run("管理アカウントの env では、使うリージョンの外を拒むものを permission set の Deny と書く", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + gdMgmt + `","Arn":"arn:aws:sts::` + gdMgmt + `:assumed-role/ReadOnly/alice"}`)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-admin","AccountState":"ACTIVE"}`)
+
+		o := testOptionsUC(gdFiles())
+		o.env = managementEnv
+
+		org, err := readOrganization(o.readFile, testUsecase, testProject)
+		require.NoError(t, err)
+
+		var out bytes.Buffer
+
+		require.NoError(t, checkGuardDutyMember(o, testClient(f), &out, org))
+		assert.Contains(t, out.String(), "# tabp-admin の GuardDuty のメンバーの側の確認")
+		assert.Contains(t, out.String(), "ほかのリージョンは読まない（使うリージョンの外では permission set の Deny が人の要求を拒む）")
+		assert.Contains(t, out.String(), "✅ AWSServiceRoleForAmazonGuardDuty が在る")
+	})
+
 	t.Run("run から起動しても、不合格を errNG で返し、書き込みを起動しない", func(t *testing.T) {
 		t.Parallel()
 
@@ -507,15 +528,61 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		assert.NotContains(t, f.ops(), imsAccountInfo)
 	})
 
-	t.Run("-env が宣言のメンバーの env でなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+	t.Run("-env が宣言のメンバーの env でも管理アカウントの env でもなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
 		f := gdmWorld(t)
-		admin := o
-		admin.env = "admin"
-		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		other := o
+		other.env = "prd"
+		_, err := requireGuardDutyMember(other, testClient(f), gdmOrg)
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Empty(t, f.joined())
+	})
+
+	admin := o
+	admin.env = managementEnv
+
+	// adminWorld は、管理アカウントの資格情報の世界。
+	adminWorld := func(t *testing.T) *fakeAWS {
+		t.Helper()
+
+		f := gdmWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + gdMgmt + `","Arn":"arn:aws:sts::` + gdMgmt + `:assumed-role/ReadOnly/alice"}`)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-admin","AccountState":"ACTIVE"}`)
+
+		return f
+	}
+
+	t.Run("管理アカウントの env は、資格情報が組織の管理アカウントで ACTIVE なら partition を返し、メンバーの対応表を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := adminWorld(t)
+		got, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.NoError(t, err)
+		assert.Equal(t, "aws", got)
+		assert.Contains(t, f.ops(), imsAccountInfo)
+		assert.NotContains(t, f.ops(), "ssm get-parameter")
+	})
+
+	t.Run("管理アカウントの env で資格情報が組織の管理アカウントでなければ errPrecondition で、アカウントの情報を読まず、文に ID を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "組織の管理アカウントではありません")
+		assert.NotContains(t, err.Error(), gdMgmt)
+		assert.NotContains(t, f.ops(), imsAccountInfo)
+	})
+
+	t.Run("管理アカウントの env で ACTIVE でなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := adminWorld(t)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-admin","AccountState":"SUSPENDED"}`)
+		_, err := requireGuardDutyMember(admin, testClient(f), gdmOrg)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "tabp-admin が ACTIVE ではありません（今: SUSPENDED）")
 	})
 
 	for name, tc := range map[string]struct{ ids, msg string }{
@@ -541,5 +608,33 @@ func Test_requireGuardDutyMember(t *testing.T) {
 		f.responses[gdAccountIDs] = gdIDs(`{"sandbox":"x"}`)
 		_, err := requireGuardDutyMember(o, testClient(f), gdmOrg)
 		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_requireActiveAccount(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ACTIVE なら通す", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, requireActiveAccount(testClient(gdmWorld(t)), "tabp-sandbox"))
+	})
+
+	t.Run("ACTIVE でなければ、名前と状態を添えて errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[imsAccountInfo] = ok(`{"AccountName":"tabp-sandbox","AccountState":"SUSPENDED"}`)
+		err := requireActiveAccount(testClient(f), "tabp-sandbox")
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "tabp-sandbox が ACTIVE ではありません（今: SUSPENDED）")
+	})
+
+	t.Run("読めなければ errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := gdmWorld(t)
+		f.responses[imsAccountInfo] = fail(t, "An error occurred (AccessDeniedException) when calling the GetAccountInformation operation: denied")
+		require.ErrorIs(t, requireActiveAccount(testClient(f), "tabp-sandbox"), errAWSFailed)
 	})
 }

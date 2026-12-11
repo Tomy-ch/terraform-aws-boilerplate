@@ -320,7 +320,18 @@ run "policies" {
 }
 
 run "attachments" {
-  command = apply
+  command   = apply
+  state_key = "attachments"
+
+  # 管理アカウントの ID を、メンバーのアカウントの mock の ID と違う値にする。
+  override_resource {
+    target = aws_organizations_organization.this
+    values = {
+      id                = "o-exampleorg1"
+      master_account_id = "123456789012"
+      roots             = [{ id = "r-exam", arn = "arn:aws:organizations::123456789012:root/o-exampleorg1/r-exam", name = "Root", policy_types = [] }]
+    }
+  }
 
   assert {
     condition     = aws_organizations_policy_attachment.this["deny-leave-and-close/root"].target_id == "r-exam"
@@ -469,15 +480,33 @@ run "attachments" {
     error_message = "Inspector の policy とその付け先が、organization-baseline/ADR-0101 決定13（Security・Workloads・Sandbox）と、決定4 の PolicyStaging の写しと違います。"
   }
 
+  # key と policy_id の両方で選び、どの付けも guardduty-enablement の policy を付けることも見る。
   assert {
-    condition = {
-      for k, a in aws_organizations_policy_attachment.this : k => a.target_id
+    condition = jsonencode({
+      for k, a in aws_organizations_policy_attachment.this : k => [a.target_id, a.policy_id == aws_organizations_policy.this["guardduty-enablement"].id]
       if aws_organizations_policy.this[split("/", k)[0]].type == "GUARDDUTY_POLICY" || a.policy_id == aws_organizations_policy.this["guardduty-enablement"].id
-      } == {
-      "guardduty-enablement/sandbox"                = "ou-exam-sandboxx"
-      "guardduty-enablement/policy-staging-sandbox" = "ou-exam-stagingx"
-    }
-    error_message = "GuardDuty の policy とその付け先が、organization-baseline/ADR-0101 決定14（いまは Sandbox）と、決定4 の PolicyStaging の写しと違います。"
+      }) == jsonencode({
+      "guardduty-enablement/security"               = ["ou-exam-security", true]
+      "guardduty-enablement/workloads"              = ["ou-exam-workload", true]
+      "guardduty-enablement/sandbox"                = ["ou-exam-sandboxx", true]
+      "guardduty-enablement/policy-staging-sandbox" = ["ou-exam-stagingx", true]
+    })
+    error_message = "GuardDuty の policy の OU への付け先が、organization-baseline/ADR-0101 決定14（Security・Workloads・Sandbox）と、決定4 の PolicyStaging の写しと違います。"
+  }
+
+  assert {
+    condition     = jsonencode([aws_organizations_policy_attachment.management.target_id, aws_organizations_policy_attachment.management.policy_id == aws_organizations_policy.this["guardduty-enablement"].id]) == jsonencode(["123456789012", true])
+    error_message = "管理アカウントへの直の付けが、guardduty-enablement を管理アカウント（組織の master_account_id）に付けていません（organization-baseline/ADR-0101 決定14）。"
+  }
+
+  assert {
+    condition     = length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == "123456789012"]) == 0
+    error_message = "OU の付け先の一覧から、管理アカウントへ付く付けがあります。管理アカウントに付けてよいのは aws_organizations_policy_attachment.management の GuardDuty の policy だけです。"
+  }
+
+  assert {
+    condition     = aws_iam_service_linked_role.guardduty.aws_service_name == "guardduty.amazonaws.com" && length(coalesce(aws_iam_service_linked_role.guardduty.tags, {})) == 0 && aws_iam_service_linked_role.guardduty.custom_suffix == null
+    error_message = "管理アカウントの GuardDuty の service-linked role が、guardduty.amazonaws.com の、tag と接尾辞の無い role ではありません。"
   }
 
   assert {
