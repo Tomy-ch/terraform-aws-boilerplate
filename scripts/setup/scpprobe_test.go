@@ -979,6 +979,7 @@ func Test_finalAttachment(t *testing.T) {
 		"policy が要素のものでない":             {`{ for a in local.final_targets : "x" => { policy = "fixed", target_id = local.ou_ids[a.ou] } }`, false},
 		"OU の ID でない付け先":               {`{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.root_id } }`, false},
 		"要素の OU でなく固定の OU":             {`{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.ou_ids["Prod"] } }`, false},
+		"if で付け先を絞る":                   {`{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.ou_ids[a.ou] } if a.ou != "Sandbox" }`, false},
 		"policy が無い":                   {`{ for a in local.final_targets : "x" => { target_id = local.ou_ids[a.ou] } }`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1130,6 +1131,27 @@ func Test_entries_placementReads(t *testing.T) {
 func Test_probeOrganizationDeny_baselineValues(t *testing.T) {
 	t.Parallel()
 
+	// 同じ値の put のそれぞれは、直前に同じ設定を1回だけ読み、その後に1回だけ打つ。
+	t.Run("同じ値の put のそれぞれの直前に、同じ設定の読み取りが1回ある", func(t *testing.T) {
+		t.Parallel()
+
+		f := denyRunWorld(t, scpDenied(t))
+		_, err := denyRun(t, f, denyFiles(t, denyPoliciesTF(t)), "tabp\n")
+		require.NoError(t, err)
+
+		calls := f.joined()
+
+		for read, put := range map[string]string{
+			"s3control get-public-access-block --account-id " + stagingAccount: denyWrites[4],
+			"emr get-block-public-access-configuration":                        denyWrites[5],
+			"ecr get-registry-scanning-configuration":                          denyWrites[6],
+			"ssm get-service-setting --setting-id " + sharingSettingID:         denyWrites[7],
+		} {
+			assert.Equal(t, 1, slices.Index(calls, put)-slices.Index(calls, read), put)
+			assert.Len(t, slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != put }), 1, put)
+		}
+	})
+
 	t.Run("宣言と今の値をともに変えれば、その値を put し、put の直前に同じ対象を1回だけ読む", func(t *testing.T) {
 		t.Parallel()
 
@@ -1148,7 +1170,95 @@ func Test_probeOrganizationDeny_baselineValues(t *testing.T) {
 		require.NoError(t, err)
 
 		calls := f.joined()
-		require.Equal(t, 1, slices.Index(calls, put)-slices.Index(calls, read), "put の直前の呼び出しが、同じ対象の読み取りである")
+		assert.Equal(t, 1, slices.Index(calls, put)-slices.Index(calls, read), "put の直前の呼び出しが、同じ対象の読み取りである")
 		assert.Len(t, slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != read }), 1, "同じ対象の読み取りは1回だけ")
+	})
+}
+
+func Test_emptyScopeNames(t *testing.T) {
+	t.Parallel()
+
+	d := stagingDeclOf(t, detectionStagedTF(t))
+	scope := stagingScope(d)
+	o := stagingOptions(detectionStagedTF(t))
+
+	t.Run("受け持ちの要求が一覧に無ければ、資格情報を読まずに名前を組む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{})
+		n, err := emptyScopeNames(o, scpPlan{}, scope, d, testClient(f))
+		require.NoError(t, err)
+		assert.Empty(t, n.account)
+		assert.Empty(t, f.joined())
+	})
+
+	t.Run("受け持ちの要求が一覧に在れば、資格情報のアカウントで名前を組む", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := emptyScopeNames(o, testStagingPlan(), scope, d, testClient(newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller)})))
+		require.NoError(t, err)
+		assert.Equal(t, stagingAccount, n.account)
+		assert.Equal(t, "aws", n.partition)
+		assert.Equal(t, testRegion, n.region)
+	})
+
+	t.Run("資格情報を読めなければ、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: x")})
+		_, err := emptyScopeNames(o, testStagingPlan(), scope, d, testClient(f))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_checkSCPCoverage_overlapped(t *testing.T) {
+	t.Parallel()
+
+	// 写しの deny-guardduty-stop も guardduty:UpdateFilter を拒む fixture で、DenyGuardDutyChange の唯一の要求を重なりで打たない。
+	policies := func(t *testing.T) string {
+		t.Helper()
+
+		return replaceOnce(t, detectionStagedTF(t), `Action = ["guardduty:DeleteDetector"]`, `Action = ["guardduty:DeleteDetector", "guardduty:UpdateFilter"]`)
+	}
+	plan := func() scpPlan {
+		p := testStagingPlan()
+		p.probes = probesWhere(func(q stagingProbe) bool { return q.sid == "DenyGuardDutyChange" })
+		p.overlaps = []overlapReason{{detectionPolicy, "DenyGuardDutyChange", "guardduty:UpdateFilter", scpItem{"deny-guardduty-stop", "DenyGuardDutyStop", "guardduty:UpdateFilter"}, "r"}}
+
+		for _, q := range testStagingPlan().probes {
+			if q.sid != "DenyGuardDutyChange" && !slices.ContainsFunc(p.statements, func(r statementReason) bool { return r.sid == q.sid }) {
+				p.items = append(p.items, itemReason{detectionPolicy, q.sid, []string{q.action}, "r"})
+				p.statements = append(p.statements, statementReason{detectionPolicy, q.sid, "r"})
+			}
+		}
+
+		p.items = append(p.items, itemReason{detectionPolicy, "DenyGuardDutyNotificationChange", []string{"events:DeleteRule"}, "r"})
+		// 試す文が無いので、値と例外の理由も無い。
+		p.exceptions = nil
+
+		return p
+	}
+
+	t.Run("相手の文が実際に同じ要求を拒むなら、全要求が重なりで消えて errNothingStaged", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, coverageOf(t, policies(t), plan(), true), errNothingStaged)
+	})
+
+	t.Run("そのうえで項目の理由が1件欠ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		p := plan()
+		p.items = p.items[1:]
+		require.ErrorIs(t, coverageOf(t, policies(t), p, true), errDeclShape)
+	})
+
+	t.Run("相手の文が試しの文脈で評価できない Condition を持てば、重なりの理由は古いとして errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		withCond := replaceOnce(t, policies(t), `Action = ["guardduty:DeleteDetector", "guardduty:UpdateFilter"], Resource = "*" }`,
+			`Action = ["guardduty:DeleteDetector", "guardduty:UpdateFilter"], Resource = "*", Condition = { ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::*:root" } } }`)
+		err := coverageOf(t, withCond, plan(), true)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "の相手 deny-guardduty-stop / DenyGuardDutyStop / guardduty:UpdateFilter が、要求 guardduty:UpdateFilter")
 	})
 }

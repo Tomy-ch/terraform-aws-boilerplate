@@ -414,10 +414,11 @@ func overlapStillProblems(d stagingDecl, plan scpPlan, scope probeScope, n stagi
 
 		t, found := d.statements[o.with.sid]
 		res := p.resource(n)
+		// 相手の Condition のそれぞれを試しの文脈で評価し、文を外すか、評価できなければ、相手が要求を拒むとは言えない。
 		blocked := slices.ContainsFunc(t.values, func(u valueUnit) bool {
-			_, blocks := n.probeContext().judge(u, res)
+			covered, blocks := n.probeContext().judge(u, res)
 
-			return blocks
+			return blocks || (u.element == elemCondition && !covered)
 		})
 
 		if !found || !t.covers(p.action) || !t.appliesTo(res, n.probeContext()) || blocked {
@@ -559,8 +560,12 @@ func requireSandboxBreakGlass(o options, plan scpPlan, c *client, profile string
 
 	var nothing error
 	if len(activeProbes(plan, scope)) == 0 {
-		// 試す要求が無い判定は試しの名前を使わないので、資格情報を読む前に確かめる。
-		if nothing = checkSCPCoverage(decl, plan, scope, stagingNames{project: o.project, decl: decl}); !xerrors.Is(nothing, errNothingStaged) {
+		n, err := emptyScopeNames(o, plan, scope, decl, c)
+		if err != nil {
+			return err
+		}
+
+		if nothing = checkSCPCoverage(decl, plan, scope, n); !xerrors.Is(nothing, errNothingStaged) {
 			return nothing
 		}
 	}
@@ -614,6 +619,25 @@ func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan scp
 	}
 
 	return errNothingStaged
+}
+
+// emptyScopeNames は、打つ要求が無いときの照合の名前。一覧が受け持ちの要求を持たなければ名前を使わないので、資格情報を読まない。
+// 要求がすべて重なりで打たれないときは、重なりの相手と要求の名前を照らすので、資格情報のアカウントで名前を組む。
+func emptyScopeNames(o options, plan scpPlan, scope probeScope, decl stagingDecl, c *client) (stagingNames, error) {
+	n := stagingNames{project: o.project, decl: decl}
+
+	if !slices.ContainsFunc(plan.probes, func(p stagingProbe) bool { return slices.Contains(scope.cover, p.policy) }) {
+		return n, nil
+	}
+
+	caller, err := readCaller(c)
+	if err != nil {
+		return n, quietAWS("sts get-caller-identity", err)
+	}
+
+	n.partition, n.account, n.region = caller.partition, caller.account, c.region
+
+	return n, nil
 }
 
 // requireUsedRegion は、region が組織の使うリージョンの内であること。外なら DenyUnusedRegions の拒否と見分けられない。
@@ -671,7 +695,12 @@ func probeStagingPolicies(o options, plan scpPlan, c *client, t *terminal) error
 
 	scope := stagingScope(decl)
 	if len(activeProbes(plan, scope)) == 0 {
-		return checkSCPCoverage(decl, plan, scope, stagingNames{project: o.project, decl: decl})
+		n, err := emptyScopeNames(o, plan, scope, decl, c)
+		if err != nil {
+			return err
+		}
+
+		return checkSCPCoverage(decl, plan, scope, n)
 	}
 
 	if err := requireUsedRegion(o, c.region); err != nil {

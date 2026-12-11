@@ -3046,6 +3046,16 @@ func Test_checkPlacement_bindsAccount(t *testing.T) {
 func Test_readStagingDecl_policyKinds(t *testing.T) {
 	t.Parallel()
 
+	t.Run("文を読む SCP を local.policies が SCP でない種類と宣言すれば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := replaceOnce(t, stagingPoliciesTF, `inspector-scans = { type = "INSPECTOR_POLICY" }`, `inspector-scans = { type = "INSPECTOR_POLICY" }
+			deny-iam-user   = { type = "RESOURCE_CONTROL_POLICY" }`)
+		_, err := readStagingDecl(readFiles(stagingFiles(policies)), testUsecase, testProject)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "deny-iam-user")
+	})
+
 	t.Run("local.policies が SCP と宣言する policy が service_control_policies に無ければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 

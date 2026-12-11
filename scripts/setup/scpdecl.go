@@ -471,6 +471,11 @@ func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 
 // finalAttachment は、for 式の値が policy = <v>.policy と、local.ou_ids を引く target_id であるか。
 func finalAttachment(e *hclsyntax.ForExpr) bool {
+	// if で絞ると、宣言の付け先の一部だけが付く。付け先の全件を付けるという読みが崩れる。
+	if e.CondExpr != nil {
+		return false
+	}
+
 	policy, err := objectItem(e.ValExpr, "policy")
 	if err != nil || !traversesVarAttr(policy, e.ValVar, "policy") {
 		return false

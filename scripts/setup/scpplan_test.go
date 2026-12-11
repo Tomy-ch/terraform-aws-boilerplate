@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"maps"
 	"slices"
 	"strings"
@@ -295,6 +296,17 @@ func Test_scpProbes_pre(t *testing.T) {
 			skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{c.args: c.missing})), n)
 			require.NoError(t, err)
 			assert.Empty(t, skip)
+		})
+
+		t.Run(key+" は、対象が在れば、入口の実行でも打たずに ❌ の行を出す", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			f := newFakeAWS(t, map[string]awsResult{c.args: c.present})
+			require.NoError(t, runSCPProbe(testClient(f, scpProbeWrites...), newReport(&out, "t"), p, n))
+			assert.Contains(t, out.String(), "を試していない（"+c.skip+"）")
+			assert.Empty(t, f.writes())
 		})
 
 		t.Run(key+" は、読み取りが拒まれればその失敗を返す", func(t *testing.T) {
