@@ -408,6 +408,8 @@ func valueProblems(statements map[string]stagingStatement, sids, others []string
 type attachmentScope struct {
 	root   []string
 	member string
+	// final は、local.final_targets を OU へ付ける付けが在るか。
+	final bool
 }
 
 // readAttachmentScope は、locals の attachments の merge から、Root とメンバーごとの付けを返す。PolicyStaging・写し・最終の
@@ -445,6 +447,7 @@ func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
 				}
 
 				finals++
+				s.final = true
 			default:
 				policy, err := memberAttachment(e)
 				if err != nil {
@@ -474,16 +477,23 @@ func finalAttachment(e *hclsyntax.ForExpr) bool {
 	}
 
 	target, err := objectItem(e.ValExpr, "target_id")
+	if err != nil {
+		return false
+	}
 
-	return err == nil && slices.ContainsFunc(target.Variables(), func(tr hcl.Traversal) bool {
-		if tr.RootName() != "local" || len(tr) < 2 {
-			return false
-		}
+	// 付け先は、要素の OU を local.ou_ids で引いたもの（固定の OU の ID ではない）。
+	vars := target.Variables()
 
-		a, ok := tr[1].(hcl.TraverseAttr)
+	return slices.ContainsFunc(vars, func(tr hcl.Traversal) bool { return tr.RootName() == e.ValVar }) &&
+		slices.ContainsFunc(vars, func(tr hcl.Traversal) bool {
+			if tr.RootName() != "local" || len(tr) < 2 {
+				return false
+			}
 
-		return ok && a.Name == "ou_ids"
-	})
+			a, ok := tr[1].(hcl.TraverseAttr)
+
+			return ok && a.Name == "ou_ids"
+		})
 }
 
 // rootAttachments は、固定の付けの object の各項目が、key "<policy>/root"・policy "<policy>"・target_id local.root_id の組で

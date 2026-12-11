@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -42,8 +41,17 @@ func Test_scpProbePlan_real(t *testing.T) {
 	t.Run("staging-probe の受け持ちで、一覧が実物の宣言と合う", func(t *testing.T) {
 		t.Parallel()
 
+		// PolicyStaging で試している SCP が無い宣言（広げた後）では、試す要求が無いことで合う。
 		n := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: d}
-		require.NoError(t, checkSCPCoverage(d, scpProbePlan, stagingScope(d), n))
+		scope := stagingScope(d)
+
+		if len(scope.cover) == 0 {
+			require.ErrorIs(t, checkSCPCoverage(d, scpProbePlan, scope, n), errNothingStaged)
+
+			return
+		}
+
+		require.NoError(t, checkSCPCoverage(d, scpProbePlan, scope, n))
 	})
 
 	t.Run("organization-baseline-deny-probe の受け持ちで、一覧が実物の宣言と合う", func(t *testing.T) {
@@ -101,24 +109,6 @@ func Test_scpProbePlan_followsAttachments(t *testing.T) {
 		require.ErrorIs(t, checkSCPCoverage(d, scpProbePlan, stagingScope(d), n), errNothingStaged)
 	})
 
-	t.Run("deny-guardduty-stop を宣言から消すと、それを相手に名指す重なりの理由が古いとして落ちる", func(t *testing.T) {
-		t.Parallel()
-
-		d := widened(t)
-		d.mirrored = slices.DeleteFunc(slices.Clone(d.mirrored), func(p string) bool { return p == "deny-guardduty-stop" })
-		d.statements = maps.Clone(d.statements)
-		delete(d.statements, "DenyGuardDutyStop")
-		d.sids = maps.Clone(d.sids)
-		delete(d.sids, "deny-guardduty-stop")
-
-		scope, err := denyScope(d)
-		require.NoError(t, err)
-
-		n := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: d, suffix: denyProbeSuffix}
-		err = checkSCPCoverage(d, scpProbePlan, scope, n)
-		require.ErrorIs(t, err, errDeclShape)
-		assert.Contains(t, err.Error(), "重なりの理由 deny-detection-stop / DenyGuardDutyChange / guardduty:DeleteDetector の相手 deny-guardduty-stop / DenyGuardDutyStop / guardduty:DeleteDetector が宣言に無い")
-	})
 }
 
 func Test_scpItem_String(t *testing.T) {
@@ -386,6 +376,12 @@ func Test_checkSCPCoverage(t *testing.T) {
 			false, `"ssm:UpdateServiceSetting",`, `"ssm:UpdateServiceSetting",
 					"ec2:ModifyEbsDefaultKmsKeyId",`,
 			[]string{"項目 deny-baseline-stop / DenyBaselineStop / ec2:ModifyEbsDefaultKmsKeyId は試す要求も理由も持たない"}, []string{"値 ", "例外", "、"},
+		},
+		"deny の文に Resource の値だけを足す": {
+			false, `Resource  = "*"
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`, `Resource  = ["*", "arn:aws:s3:::other"]
+				Condition = { ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns } }`,
+			[]string{"値 DenyBaselineStop の Resource arn:aws:s3:::other を、試す要求も理由も覆わない"}, []string{"項目 ", "例外"},
 		},
 		"deny の文の例外の主体だけを足す": {
 			false, `"stg", "prd"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]`, `"stg", "prd", "qa"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]`,
@@ -929,18 +925,38 @@ func Test_overlapStillProblems(t *testing.T) {
 		"V": {policy: "q", actions: []string{"a:B"}, resources: []string{"*"}, values: []valueUnit{
 			{element: elemCondition, operator: "ArnNotLike", key: principalArnKey, value: "arn:aws:iam::*:role/break-glass/*"},
 		}},
+		"W": {policy: "q", actions: []string{"a:B"}, resources: []string{"arn:other"}},
 	}}
 	probe := stagingProbe{policy: "p", sid: "S", action: "a:B", resource: func(stagingNames) string { return "arn:x" }}
-	scope := probeScope{cover: []string{"p"}, effective: []string{"p", "q"}}
+	both := probeScope{cover: []string{"p"}, effective: []string{"p", "q"}}
 	plan := func(with string) scpPlan {
 		return scpPlan{probes: []stagingProbe{probe}, overlaps: []overlapReason{{"p", "S", "a:B", scpItem{"q", with, "a:B"}, "r"}}}
 	}
 
-	assert.Empty(t, overlapStillProblems(d, plan("T"), scope, n), "相手が同じ要求を拒みうるなら食い違いは無い")
-	assert.Len(t, overlapStillProblems(d, plan("U"), scope, n), 1, "相手が要求の Action を拒まなければ、理由は古い")
-	assert.Len(t, overlapStillProblems(d, plan("V"), scope, n), 1, "相手が試しの主体を例外で外すなら、理由は古い")
-	assert.Len(t, overlapStillProblems(d, plan("X"), scope, n), 1, "相手の文が無ければ、理由は古い")
-	assert.Empty(t, overlapStillProblems(d, plan("U"), probeScope{cover: []string{"p"}, effective: []string{"p"}}, n), "効いていない重なりは見ない")
+	t.Run("相手が同じ要求を拒みうるなら、食い違いは無い", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, overlapStillProblems(d, plan("T"), both, n))
+	})
+
+	for name, with := range map[string]string{
+		"相手が要求の Action を拒まなければ":           "U",
+		"相手が試しの主体を例外で外せば":                 "V",
+		"相手の Action が同じでも Resource が外れれば": "W",
+		"相手の文が無ければ":                       "X",
+	} {
+		t.Run(name+"、重なりの理由を古いとして名指す", func(t *testing.T) {
+			t.Parallel()
+
+			got := overlapStillProblems(d, plan(with), both, n)
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0], "の相手 q / "+with+" / a:B が、要求 a:B（arn:x）を拒まない")
+		})
+	}
+
+	t.Run("効いていない重なりは見ない", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, overlapStillProblems(d, plan("U"), probeScope{cover: []string{"p"}, effective: []string{"p"}}, n))
+	})
 }
 
 func Test_finalAttachment(t *testing.T) {
@@ -955,8 +971,184 @@ func Test_finalAttachment(t *testing.T) {
 		return e
 	}
 
-	assert.True(t, finalAttachment(forExpr(t, strings.TrimSuffix(finalArg, ","))))
-	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { policy = "fixed", target_id = local.ou_ids[a] } }`)), "policy が要素のものでない")
-	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.root_id } }`)), "OU の ID でない付け先")
-	assert.False(t, finalAttachment(forExpr(t, `{ for a in local.final_targets : "x" => { target_id = local.ou_ids[a] } }`)), "policy が無い")
+	for name, c := range map[string]struct {
+		src  string
+		want bool
+	}{
+		"要素の policy を要素の OU の ID へ付ける": {strings.TrimSuffix(finalArg, ","), true},
+		"policy が要素のものでない":             {`{ for a in local.final_targets : "x" => { policy = "fixed", target_id = local.ou_ids[a.ou] } }`, false},
+		"OU の ID でない付け先":               {`{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.root_id } }`, false},
+		"要素の OU でなく固定の OU":             {`{ for a in local.final_targets : "x" => { policy = a.policy, target_id = local.ou_ids["Prod"] } }`, false},
+		"policy が無い":                   {`{ for a in local.final_targets : "x" => { target_id = local.ou_ids[a.ou] } }`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, finalAttachment(forExpr(t, c.src)))
+		})
+	}
+}
+
+func Test_checkSCPCoverage_nothing(t *testing.T) {
+	t.Parallel()
+
+	// 受け持ちの全項目と文に理由を置き、要求を持たない一覧。
+	reasonsOnly := func(t *testing.T, d stagingDecl, cover []string) scpPlan {
+		t.Helper()
+
+		var plan scpPlan
+
+		for _, policy := range cover {
+			for _, sid := range d.sids[policy] {
+				plan.items = append(plan.items, itemReason{policy, sid, statementItems(d.statements[sid]), "r"})
+				plan.statements = append(plan.statements, statementReason{policy, sid, "r"})
+			}
+		}
+
+		return plan
+	}
+
+	t.Run("staging の受け持ちの全項目が理由だけなら errNothingStaged、理由が1件欠ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		n.decl = stagingDeclOf(t, detectionStagedTF(t))
+		scope := stagingScope(n.decl)
+		plan := reasonsOnly(t, n.decl, scope.cover)
+
+		require.ErrorIs(t, checkSCPCoverage(n.decl, plan, scope, n), errNothingStaged)
+
+		plan.items = plan.items[1:]
+		require.ErrorIs(t, checkSCPCoverage(n.decl, plan, scope, n), errDeclShape)
+	})
+
+	t.Run("deny の受け持ちの全項目が理由だけなら errNothingToProbe、理由が1件欠ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		n := denyNamesOf(t)
+		scope, err := denyScope(n.decl)
+		require.NoError(t, err)
+
+		plan := reasonsOnly(t, n.decl, scope.cover)
+		require.ErrorIs(t, checkSCPCoverage(n.decl, plan, scope, n), errNothingToProbe)
+
+		plan.statements = plan.statements[1:]
+		require.ErrorIs(t, checkSCPCoverage(n.decl, plan, scope, n), errDeclShape)
+	})
+
+	t.Run("一覧の全要求が重なりで消えれば、成功を返さず errNothingToProbe", func(t *testing.T) {
+		t.Parallel()
+
+		n := denyNamesOf(t)
+		scope, err := denyScope(n.decl)
+		require.NoError(t, err)
+
+		plan := reasonsOnly(t, n.decl, scope.cover)
+		plan.items = slices.DeleteFunc(plan.items, func(r itemReason) bool { return r.sid == "DenyGuardDutyStop" })
+		plan.statements = slices.DeleteFunc(plan.statements, func(r statementReason) bool { return r.sid == "DenyGuardDutyStop" })
+		plan.probes = probesWhere(func(p stagingProbe) bool { return p.sid == "DenyGuardDutyStop" })
+		plan.overlaps = []overlapReason{{"deny-guardduty-stop", "DenyGuardDutyStop", "guardduty:DeleteDetector", scpItem{"deny-root-user", "DenyRootUser", "*"}, "r"}}
+		plan.exclusions = fixtureExclusions
+
+		err = checkSCPCoverage(n.decl, plan, scope, n)
+		require.ErrorIs(t, err, errNothingToProbe)
+		assert.Empty(t, activeProbes(plan, scope))
+	})
+}
+
+func Test_entries_placementReads(t *testing.T) {
+	t.Parallel()
+
+	// -org-profile の client の、直接の付けの読み取りだけを失敗させる。
+	for name, c := range map[string]struct {
+		staging bool
+		call    string
+		resp    func(t *testing.T) awsResult
+		want    error
+	}{
+		"staging-probe で Root の Policies の欄が欠ければ": {true, placementCall("r-1", "SERVICE_CONTROL_POLICY"), func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"staging-probe で sandbox の直接の付けを読めなければ": {true, placementCall(stagingAccount, "SERVICE_CONTROL_POLICY"), func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the ListPoliciesForTarget operation: x")
+		}, errAWSFailed},
+		"deny-probe で Root の Policies の欄が欠ければ": {false, placementCall("r-1", "SERVICE_CONTROL_POLICY"), func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"deny-probe で sandbox の直接の付けを読めなければ": {false, placementCall(stagingAccount, "SERVICE_CONTROL_POLICY"), func(t *testing.T) awsResult {
+			return fail(t, "An error occurred (AccessDeniedException) when calling the ListPoliciesForTarget operation: x")
+		}, errAWSFailed},
+	} {
+		t.Run(name+"、1件も打たない", func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				f   *fakeAWS
+				err error
+			)
+
+			if c.staging {
+				f = stagingRunWorld(t, scpDenied(t))
+				f.responses[c.call+" --profile org"] = c.resp(t)
+				_, err = stagingRun(t, f, detectionStagedTF(t), "tabp\n")
+			} else {
+				f = denyRunWorld(t, scpDenied(t))
+				f.responses[c.call+" --profile org"] = c.resp(t)
+				_, err = denyRun(t, f, denyFiles(t, denyPoliciesTF(t)), "tabp\n")
+			}
+
+			require.ErrorIs(t, err, c.want)
+			assert.Empty(t, f.writes())
+		})
+	}
+
+	// 共有の parameter と資格情報のアカウントは同じで、管理アカウントの組織の同じ名前のアカウントだけが別の ID。
+	for name, staging := range map[string]bool{"staging-probe": true, "deny-probe": false} {
+		t.Run(name+"は、管理アカウントの組織の sandbox が別の ID なら、配置を読まずに1件も打たない", func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				f   *fakeAWS
+				out string
+				err error
+			)
+
+			other := ok(`{"Accounts":[{"Id":"999999999999","Name":"tabp-sandbox","State":"ACTIVE"}]}`)
+
+			if staging {
+				f = stagingRunWorld(t, scpDenied(t))
+				f.responses[listAccountsCall+" --profile org"] = other
+				out, err = stagingRun(t, f, detectionStagedTF(t), "tabp\n")
+			} else {
+				f = denyRunWorld(t, scpDenied(t))
+				f.responses[listAccountsCall+" --profile org"] = other
+				out, err = denyRun(t, f, denyFiles(t, denyPoliciesTF(t)), "tabp\n")
+			}
+
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ 管理アカウントの組織の tabp-sandbox が、試しの資格情報のアカウントである")
+			assert.Empty(t, f.writes())
+		})
+	}
+}
+
+func Test_probeOrganizationDeny_baselineValues(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言と今の値をともに変えれば、その値を put し、put の直前に同じ対象を1回だけ読む", func(t *testing.T) {
+		t.Parallel()
+
+		fs := denyFiles(t, denyPoliciesTF(t))
+		fs[path.Join(denyUsecase, accountControlsFile)] = strings.Replace(denyAccountTF, "ignore_public_acls      = true", "ignore_public_acls      = false", 1)
+
+		read := "s3control get-public-access-block --account-id " + stagingAccount
+		put := "s3control put-public-access-block --account-id " + stagingAccount +
+			" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=false,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+
+		f := denyRunWorld(t, scpDenied(t))
+		f.responses[read] = ok(`{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"IgnorePublicAcls":false,"BlockPublicPolicy":true,"RestrictPublicBuckets":true}}`)
+		f.responses[put] = fail(t, deniedBy(stagingProbe{action: "s3:PutAccountPublicAccessBlock", operation: "PutPublicAccessBlock"}, "service control"))
+
+		_, err := denyRun(t, f, fs, "tabp\n")
+		require.NoError(t, err)
+
+		calls := f.joined()
+		require.Equal(t, 1, slices.Index(calls, put)-slices.Index(calls, read), "put の直前の呼び出しが、同じ対象の読み取りである")
+		assert.Len(t, slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != read }), 1, "同じ対象の読み取りは1回だけ")
+	})
 }

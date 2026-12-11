@@ -520,7 +520,7 @@ func Test_readAttachmentScope(t *testing.T) {
 
 		got, err := readAttachmentScope(parseBody(t, attachmentsTF(rootArg+stagedArg+mirrorArg+finalArg+memberArgF)))
 		require.NoError(t, err)
-		assert.Equal(t, attachmentScope{root: []string{"deny-leave-and-close"}, member: "deny-bootstrap-role"}, got)
+		assert.Equal(t, attachmentScope{root: []string{"deny-leave-and-close"}, member: "deny-bootstrap-role", final: true}, got)
 	})
 
 	t.Run("メンバーごとの付けが無ければ member は空", func(t *testing.T) {
@@ -541,6 +541,7 @@ func Test_readAttachmentScope(t *testing.T) {
 		"固定の付けの key と policy が合わない": attachmentsTF(`{ "x/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },`),
 		"最終の付け先の付けが2つ":              attachmentsTF(finalArg + finalArg),
 		"最終の付け先を回して Root に付ける":      attachmentsTF(`{ for p, ous in local.final_targets : "${p}/x" => { policy = p, target_id = local.root_id } },`),
+		"最終の付け先が要素の OU でなく固定の OU":   attachmentsTF(`{ for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) : "${a.policy}/x" => { policy = a.policy, target_id = local.ou_ids["Prod"] } },`),
 	}
 
 	for name, src := range degenerate {
@@ -694,14 +695,6 @@ func Test_notBootstrapping(t *testing.T) {
 	}
 }
 
-func Test_iteratesFinalTargets(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, iteratesFinalTargets(parseExpr(t, `flatten([for p in local.final_targets : p])`)))
-	assert.False(t, iteratesFinalTargets(parseExpr(t, `flatten([for p in local.other : p])`)))
-	assert.False(t, iteratesFinalTargets(parseExpr(t, `var.final_targets`)))
-}
-
 func Test_readBootstrapping(t *testing.T) {
 	t.Parallel()
 
@@ -747,4 +740,22 @@ func Test_readBootstrapping(t *testing.T) {
 		_, err := readBootstrapping(readFiles(map[string]string{}), testUsecase)
 		require.ErrorIs(t, err, errHCL)
 	})
+}
+
+func Test_iteratesFinalTargets(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		src  string
+		want bool
+	}{
+		"local.final_targets を回す": {`flatten([for p in local.final_targets : p])`, true},
+		"ほかの local を回す":           {`flatten([for p in local.other : p])`, false},
+		"同じ名前の var":               {`var.final_targets`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, iteratesFinalTargets(parseExpr(t, c.src)))
+		})
+	}
 }

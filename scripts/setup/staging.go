@@ -188,6 +188,11 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		return stagingDecl{}, err
 	}
 
+	// 最終の付け先に Sandbox を含む policy が在るのに、それを OU へ付ける付けが無ければ、Sandbox に付くという読みが成り立たない。
+	if len(mirrored) > 0 && !scope.final {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "local.final_targets に Sandbox を含む policy が在るのに、それを OU へ付ける attachments の付けがありません")
+	}
+
 	// SCP の文を読む local と、policy の種類の宣言（local.policies）とで、SCP の集合が同じであること。
 	kinds, err := readPolicyKinds(readFile, dir)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -171,6 +172,8 @@ const (
 			"ec2-defaults",
 			"deny-detection-stop",
 		] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
+		{ for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
+		"${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
 		{ for p, ous in local.final_targets :
 		"${p}/policy-staging-sandbox" => { policy = p, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } if contains(ous, "Sandbox") },
 	)
@@ -3068,5 +3071,36 @@ func Test_probeStagingPolicies_baseline(t *testing.T) {
 		term, _ := tty("tabp\n")
 		err := probeStagingPolicies(stagingOptions(policies), plan, testClient(f), term)
 		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
+func Test_readStagingDecl_finalAttachment(t *testing.T) {
+	t.Parallel()
+
+	t.Run("final_targets に Sandbox が在るのに、最終の付け先へ付ける付けが無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := replaceOnce(t, stagingPoliciesTF, `		{ for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
+		"${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
+`, "")
+		_, err := readStagingDecl(readFiles(stagingFiles(policies)), testUsecase, testProject)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "OU へ付ける attachments の付けがありません")
+	})
+}
+
+// ADR-0702 決定17 の但し書き: readAccountIDs が名指す parameter の名前は、account-ids の宣言の写し。
+func Test_accountIDsParameter_real(t *testing.T) {
+	t.Parallel()
+
+	t.Run("メンバーアカウントの ID を読む parameter の名前は、実際の account-ids の宣言と合う", func(t *testing.T) {
+		t.Parallel()
+
+		src, err := os.ReadFile(filepath.Join(realOrgBaseline(t), "internal", "account-ids", "main.tf"))
+		require.NoError(t, err)
+
+		names := regexp.MustCompile(`(?m)^\s*name\s*=\s*"/\$\{var\.project\}([^"]*)"`).FindAllStringSubmatch(string(src), -1)
+		require.Len(t, names, 1)
+		assert.Equal(t, accountIDsParameter, names[0][1])
 	})
 }

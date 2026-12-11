@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -247,4 +248,130 @@ func Test_applyRoleExceptions(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, applyRoleExceptions())
 	})
+}
+
+// probePresKey は、p の stagingPres の key。通知の文は alarm と rule が同じ名前を名指すので、資源の種類を添える。
+func probePresKey(p stagingProbe, n stagingNames) string {
+	r := p.resource(n)
+	name := r[strings.LastIndexAny(r, "/:")+1:]
+
+	if p.sid == "DenyGuardDutyNotificationChange" {
+		name += map[bool]string{true: " rule", false: " alarm"}[strings.Contains(r, ":rule/")]
+	}
+
+	return presKey(p.sid, name)
+}
+
+// 入口が使う一覧の要求の前提を、それぞれ実際に呼ぶ。対象が在るか一覧の欄が欠ければ打たず、読めなければ失敗を返す。
+func Test_scpProbes_pre(t *testing.T) {
+	t.Parallel()
+
+	n := stagingNamesOf(t)
+	pres := stagingPres(t)
+
+	var keys []string
+
+	for _, p := range scpProbes {
+		if p.policy != detectionPolicy {
+			continue
+		}
+
+		key := probePresKey(p, n)
+		keys = append(keys, key)
+		c, ok := pres[key]
+		require.True(t, ok, key)
+
+		t.Run(key+" は、対象が在れば打たない", func(t *testing.T) {
+			t.Parallel()
+
+			skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{c.args: c.present})), n)
+			require.NoError(t, err)
+			assert.Equal(t, c.skip, skip)
+		})
+
+		t.Run(key+" は、対象が無ければ打つ", func(t *testing.T) {
+			t.Parallel()
+
+			skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{c.args: c.missing})), n)
+			require.NoError(t, err)
+			assert.Empty(t, skip)
+		})
+
+		t.Run(key+" は、読み取りが拒まれればその失敗を返す", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{c.args: fail(t, "An error occurred (AccessDenied) when calling the X operation: x")})
+			_, err := p.pre(testClient(f), n)
+			require.ErrorIs(t, err, errAWSFailed)
+		})
+	}
+
+	t.Run("前提の表が、deny-detection-stop の要求のすべてを覆う", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, slices.Collect(maps.Keys(pres)), keys)
+	})
+
+	for name, c := range map[string]struct {
+		key, resp string
+	}{
+		"detector の一覧の欄が欠ければ":           {presKey("DenyGuardDutyChange", "tabp-staging-probe"), `{}`},
+		"Inspector の filter の一覧の欄が欠ければ": {presKey("DenyInspectorChange", "tabp-staging-probe"), `{}`},
+		"Log Group の一覧の欄が欠ければ":          {presKey("DenyTrailLogChange", stagingDetectionNm), `{}`},
+		"alarm の一覧の欄が欠ければ":              {presKey("DenyTrailAlarmChange", stagingDetectionNm), `{}`},
+	} {
+		t.Run(name+"、無いと確かめられないので打たない", func(t *testing.T) {
+			t.Parallel()
+
+			i := slices.IndexFunc(scpProbes, func(p stagingProbe) bool { return p.policy == detectionPolicy && probePresKey(p, n) == c.key })
+			require.GreaterOrEqual(t, i, 0)
+
+			skip, err := scpProbes[i].pre(testClient(newFakeAWS(t, map[string]awsResult{pres[c.key].args: ok(c.resp)})), n)
+			require.NoError(t, err)
+			assert.Equal(t, pres[c.key].skip, skip)
+		})
+	}
+}
+
+// classifyProbe は応答の operation と Action を要求のものと比べる。偽の応答も要求から組むので、ここで独立した期待値と照らす。
+func Test_scpProbes_actions(t *testing.T) {
+	t.Parallel()
+
+	want := []string{
+		"DenyGuardDutyChange guardduty:UpdateFilter guardduty:UpdateFilter UpdateFilter",
+		"DenyInspectorChange inspector2:UpdateFilter inspector2:UpdateFilter UpdateFilter",
+		"DenyMacieChange macie2:UpdateFindingsFilter macie2:UpdateFindingsFilter UpdateFindingsFilter",
+		"DenySecurityHubChange securityhub:DeleteFindingAggregator securityhub:DeleteFindingAggregator DeleteFindingAggregator",
+		"DenyConfigAggregatorChange config:DeleteConfigurationAggregator config:DeleteConfigurationAggregator DeleteConfigurationAggregator",
+		"DenyOrganizationTrailStop cloudtrail:StopLogging cloudtrail:StopLogging StopLogging",
+		"DenyOrganizationTrailChange cloudtrail:UpdateTrail cloudtrail:UpdateTrail UpdateTrail",
+		"DenyTrailLogChange logs:DeleteRetentionPolicy logs:DeleteRetentionPolicy DeleteRetentionPolicy",
+		"DenyTrailAlarmChange cloudwatch:DeleteAlarms cloudwatch:DeleteAlarms DeleteAlarms",
+		"DenyTrailRoleChange iam:DeleteRolePolicy iam:DeleteRolePolicy DeleteRolePolicy",
+		"DenyTrailRoleChange iam:DeleteRolePolicy iam:DeleteRolePolicy DeleteRolePolicy",
+		"DenyGuardDutyNotificationChange cloudwatch:DeleteAlarms cloudwatch:DeleteAlarms DeleteAlarms",
+		"DenyGuardDutyNotificationChange events:DeleteRule events:DeleteRule DeleteRule",
+		"DenyGuardDutyNotificationChange events:DeleteRule events:DeleteRule DeleteRule",
+		"DenyBreakGlassRoleChange iam:Delete* iam:DeleteRolePolicy DeleteRolePolicy",
+		"DenyStackSetsExecutionRoleChange iam:Delete* iam:DeleteRolePolicy DeleteRolePolicy",
+		"DenyBootstrapReadRoleChange iam:Delete* iam:DeleteRolePolicy DeleteRolePolicy",
+		"DenyIdentityCenterSamlProviderChange iam:Delete* iam:DeleteSAMLProvider DeleteSAMLProvider",
+		"DenyGuardDutyStop guardduty:DeleteDetector guardduty:DeleteDetector DeleteDetector",
+		"DenyEnableRegion account:EnableRegion account:EnableRegion EnableRegion",
+		"DenyBaselineConfigStop config:StopConfigurationRecorder config:StopConfigurationRecorder StopConfigurationRecorder",
+		"DenyBaselineConfigStop config:DeleteConfigurationRecorder config:DeleteConfigurationRecorder DeleteConfigurationRecorder",
+		"DenyBaselineConfigStop config:DeleteDeliveryChannel config:DeleteDeliveryChannel DeleteDeliveryChannel",
+		"DenyBaselineConfigStop config:DeleteRetentionConfiguration config:DeleteRetentionConfiguration DeleteRetentionConfiguration",
+		"DenyBaselineStop s3:PutAccountPublicAccessBlock s3:PutAccountPublicAccessBlock PutPublicAccessBlock",
+		"DenyBaselineStop elasticmapreduce:PutBlockPublicAccessConfiguration elasticmapreduce:PutBlockPublicAccessConfiguration PutBlockPublicAccessConfiguration",
+		"DenyBaselineStop ecr:PutRegistryScanningConfiguration ecr:PutRegistryScanningConfiguration PutRegistryScanningConfiguration",
+		"DenyBaselineStop ssm:UpdateServiceSetting ssm:UpdateServiceSetting UpdateServiceSetting",
+		"DenyBaselineStop iam:DeleteAccountAlias iam:DeleteAccountAlias DeleteAccountAlias",
+	}
+
+	got := make([]string, 0, len(scpProbes))
+	for _, p := range scpProbes {
+		got = append(got, strings.Join([]string{p.sid, p.declaredItem(), p.action, p.operation}, " "))
+	}
+
+	assert.Equal(t, want, got)
 }
