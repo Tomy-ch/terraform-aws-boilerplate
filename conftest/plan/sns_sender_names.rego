@@ -51,7 +51,15 @@ event_targets contains c if {
 
 deny contains msg if {
 	some c in event_targets
-	some attr in ["arn", "rule", "event_bus_name"]
+	unknown_attr(c, "arn")
+	msg := sprintf("[PLAN-SNSNAME-02] %s: %s の arn が plan で決まらないので、宛先の Topic の Deny の接頭辞と rule の名前を照らせません", [c.path, c.rc.address])
+}
+
+# rule と bus は、宛先が同じ plan の Topic の target でだけ求める（SQS などへ送る target は見ない）。
+deny contains msg if {
+	some c in event_targets
+	sns_topic_policy.in_plan_at(c.path, object.get(c.rc.change.after, "arn", ""))
+	some attr in ["rule", "event_bus_name"]
 	unknown_attr(c, attr)
 	msg := sprintf("[PLAN-SNSNAME-02] %s: %s の %s が plan で決まらないので、宛先の Topic の Deny の接頭辞と rule の名前を照らせません", [c.path, c.rc.address, attr])
 }

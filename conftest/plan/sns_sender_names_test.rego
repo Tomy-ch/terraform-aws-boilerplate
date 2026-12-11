@@ -136,3 +136,8 @@ test_pass_target_on_default_bus if {
 	rc := json.patch(target("tabp-x", topic), [{"op": "add", "path": "/change/after/event_bus_name", "value": "default"}])
 	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy, rc])
 }
+
+test_pass_unknown_bus_on_target_to_other_destination if {
+	rc := json.patch(target("x", "arn:aws:sqs:ap-northeast-1:123456789012:q"), [{"op": "replace", "path": "/change/after_unknown", "value": {"event_bus_name": true, "rule": true}}])
+	count(p.deny) == 0 with input as fixture.plan([topic_rc, good_policy, rc])
+}
