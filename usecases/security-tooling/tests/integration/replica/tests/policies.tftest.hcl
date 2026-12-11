@@ -72,14 +72,14 @@ run "topic_policy_matches_modules_sns" {
   }
 
   variables {
-    name              = run.fixture.topic_name
-    kms_key_arn       = run.fixture.topic_kms_key_arn
-    publishers        = ["cloudwatch", "events"]
-    alarm_name_prefix = "${var.project}-"
+    name                  = run.fixture.topic_name
+    kms_key_arn           = run.fixture.topic_kms_key_arn
+    publishers            = ["cloudwatch", "events"]
+    publisher_name_prefix = "${var.project}-"
   }
 
   assert {
     condition     = jsondecode(aws_sns_topic_policy.this.policy) == jsondecode(run.fixture.copied_policies.topic)
-    error_message = "fixture の Topic Policy が、modules/sns に送り手（cloudwatch・events）と alarm の接頭辞 <project>- を渡したときの文書と違います。"
+    error_message = "fixture の Topic Policy が、modules/sns に送り手（cloudwatch・events）と送り手の名前の接頭辞 <project>- を渡したときの文書と違います。"
   }
 }

@@ -101,6 +101,14 @@ locals {
         Condition = { ArnNotLike = { "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account}:alarm:${var.project}-*" } }
       },
       {
+        Sid       = "DenyEventsPublishFromOtherRules"
+        Effect    = "Deny"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = local.topic_arn
+        Condition = { ArnNotLike = { "aws:SourceArn" = "arn:${local.partition}:events:${local.region}:${local.account}:rule/${var.project}-*" } }
+      },
+      {
         Sid       = "AllowCloudWatchPublish"
         Effect    = "Allow"
         Principal = { Service = "cloudwatch.amazonaws.com" }
