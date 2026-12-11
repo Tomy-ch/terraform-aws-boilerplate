@@ -28,9 +28,10 @@ const commitHeader = "commit "
 // （ADR-0702 決定15）。**gitleaks は git を読めなくても「0 commits scanned」で 0 を返す**ので、走査した数を
 // 比べなければ、何も見なかった走査が所見なしの走査として通ります。
 //
-// minimum が1以上なら、走査した数がそれ以上であることだけを求めます（全履歴の走査。ref の数え方が
-// git rev-list と揃わない）。0 なら、numstat（走査と同じ範囲の numstatArgs の出力）から数えた範囲に入ることを
-// 求めます。
+// 走査した数が minimum 以上であることを求めます。numstat（走査と同じ範囲の numstat の出力）が nil でなければ、
+// そこから数えた範囲に入ることも求めます。全履歴の走査は ref の数え方が git rev-list と揃わないので、numstat を
+// nil にして下限だけを見ます。線の走査は、下限 1 と範囲の両方を見ます —— 範囲だけでは、空の commit しか持たない
+// 履歴が 0 件の走査で通ります。
 //
 // gitleaks が数えるのは、走査の断片を1つ以上出した commit です。断片を出すのは、削除されていない
 // ファイルの hunk と、削除されていないアーカイブのバイナリだけです。空の commit、削除だけ・
@@ -50,11 +51,10 @@ func runCount(out string, numstat []byte, minimum int) error {
 	if err != nil {
 		return err
 	}
-	if minimum > 0 {
-		if n < minimum {
-			return xerrors.Wrapf(errMismatch, "走査 %d 件、下限 %d 件", n, minimum)
-		}
-
+	if n < minimum {
+		return xerrors.Wrapf(errMismatch, "走査 %d 件、下限 %d 件", n, minimum)
+	}
+	if numstat == nil {
 		return nil
 	}
 	must, maybe, err := expected(numstat)
