@@ -436,8 +436,10 @@ func Test_checkDLQKey(t *testing.T) {
 		"KeyMetadata が無い":    {Out: `{}`},
 		"KeyId が無い":          {Out: `{"KeyMetadata":{}}`},
 		"KeyId が鍵の ID の形でない": {Out: keyJSON("x")},
-		"KeyId が mrk- の形に当たらない": {Out: keyJSON("mrk-x")},
-		"ほかの理由で拒まれた":            cliError("AccessDeniedException", "DescribeKey"),
+		"KeyId が mrk- の形に当たらない":   {Out: keyJSON("mrk-x")},
+		"KeyId が mrk- の後に16進数31桁": {Out: keyJSON("mrk-" + strings.Repeat("a", 31))},
+		"KeyId が mrk- の後に16進数33桁": {Out: keyJSON("mrk-" + strings.Repeat("a", 33))},
+		"ほかの理由で拒まれた":              cliError("AccessDeniedException", "DescribeKey"),
 	} {
 		t.Run("応答が"+name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
