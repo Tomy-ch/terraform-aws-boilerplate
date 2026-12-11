@@ -35,7 +35,8 @@ func steps() map[string]replica.Step {
 type replicaSet struct {
 	partition, account, region string
 	rule, queue, topic         string
-	topicKeyARN, dlqAlias      string
+	topicKeyARN, dlqKeyID      string
+	dlqAlias                   string
 	// alarms は、宣言の names の順の alarm の名前。
 	alarms []string
 }
@@ -62,7 +63,7 @@ func readReplica(rec replica.Record) (replicaSet, error) {
 	r := replicaSet{
 		partition: keys[0][1], account: keys[0][4], region: rec.Region,
 		rule: rec.Outputs["rule_name"], queue: rec.Outputs["queue_name"], topic: rec.Outputs["topic_name"],
-		topicKeyARN: rec.Outputs["topic_kms_key_arn"], dlqAlias: rec.Outputs["dlq_kms_alias_name"],
+		topicKeyARN: rec.Outputs["topic_kms_key_arn"], dlqKeyID: rec.Outputs["dlq_kms_key_id"], dlqAlias: rec.Outputs["dlq_kms_alias_name"],
 		alarms: rec.Resources[alarmKind],
 	}
 

@@ -72,7 +72,6 @@ func toJSON(t *testing.T, v any) string {
 	return string(raw)
 }
 
-// testRecord は、宣言の names と keys の順の記録。
 func testRecord() replica.Record {
 	return replica.Record{
 		Project: thisRun, Region: region,
@@ -96,7 +95,7 @@ func testRecord() replica.Record {
 func testReplica() replicaSet {
 	return replicaSet{
 		partition: "aws", account: account, region: region, rule: rule, queue: queue, topic: topic,
-		topicKeyARN: topicKeyARN, dlqAlias: dlqAlias, alarms: alarms,
+		topicKeyARN: topicKeyARN, dlqKeyID: dlqKeyID, dlqAlias: dlqAlias, alarms: alarms,
 	}
 }
 
@@ -129,7 +128,6 @@ func stageArgs() replica.Args {
 	return replica.Args{Step: "wiring", Decl: "decl.json", Region: region, Run: thisRun, Work: work}
 }
 
-// runCheck は、確かめ check を段の中で呼び、出力と、check の戻り値と、Report の結果を返します。
 func runCheck(t *testing.T, h *harness, check func(*replica.Stage) error) (string, error, error) {
 	t.Helper()
 
@@ -145,7 +143,6 @@ func runCheck(t *testing.T, h *harness, check func(*replica.Stage) error) (strin
 	return out.String(), err, s.Report.Result()
 }
 
-// withReplica は、replicaSet を受ける確かめを、testReplica で呼ぶ形にします。
 func withReplica(check func(*replica.Stage, replicaSet) error) func(*replica.Stage) error {
 	return func(s *replica.Stage) error { return check(s, testReplica()) }
 }
@@ -155,7 +152,6 @@ func cliError(code, operation string) replicatest.Result {
 	return replicatest.CLIFailure("\nAn error occurred (" + code + ") when calling the " + operation + " operation: x\n")
 }
 
-// cliErrorFields は、cliError の応答の欄。
 func cliErrorFields(t *testing.T, code string) []publicdiag.Field {
 	t.Helper()
 
@@ -171,12 +167,13 @@ func quote(text string) string {
 
 const (
 	ruleCall    = "events describe-rule --name=" + rule + " --event-bus-name default" + tail
-	targetsCall = "events list-targets-by-rule --rule=" + rule + " --event-bus-name default" + tail
+	targetsCall = "events list-targets-by-rule --rule=" + rule + " --event-bus-name default --no-paginate" + tail
 	queueCall   = "sqs get-queue-attributes --queue-url https://sqs." + region + ".amazonaws.com/" + account + "/" + queue +
 		" --attribute-names QueueArn KmsMasterKeyId Policy" + tail
+	dlqKeyCall = "kms describe-key --key-id " + dlqAlias + tail
 	topicCall  = "sns get-topic-attributes --topic-arn " + topicARN + tail
 	alarmsCall = "cloudwatch describe-alarms --alarm-names " + rule + "-failed " + rule + "-dlq-sent " + rule + "-dlq-failed " + rule +
-		"-success-rate --alarm-types MetricAlarm" + tail
+		"-success-rate --alarm-types MetricAlarm --no-paginate" + tail
 
 	findingPatternText = `{"source":["aws.guardduty"],"detail-type":["GuardDuty Finding"]}`
 )
@@ -191,7 +188,7 @@ func targetJSON(arn string) string {
 		`"RetryPolicy":{"MaximumRetryAttempts":185,"MaximumEventAgeInSeconds":86400}}`
 }
 
-// queuePolicyText は、internal/finding-notification の queue policy を jsonencode した形（1要素の Action を文字列で持つ）。
+// 1要素の Action を文字列で返すケースを通すため、ここでは配列にしない。
 func queuePolicyText(source string) string {
 	return `{"Version":"2012-10-17","Statement":[` +
 		`{"Sid":"EventBridgeDeadLetter","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage",` +
@@ -202,6 +199,10 @@ func queuePolicyText(source string) string {
 
 func queueJSON(key, policy string) string {
 	return `{"Attributes":{"QueueArn":"` + queueARN + `","KmsMasterKeyId":"` + key + `","Policy":` + strconv.Quote(policy) + `}}`
+}
+
+func keyJSON(id string) string {
+	return `{"KeyMetadata":{"KeyId":"` + id + `","Arn":"arn:aws:kms:` + region + `:` + account + `:key/` + id + `","KeyState":"Enabled"}}`
 }
 
 func topicJSON(key string) string {
@@ -221,12 +222,12 @@ func alarmsJSON(names ...string) string {
 	return `{"MetricAlarms":[` + strings.Join(items, ",") + `],"CompositeAlarms":[]}`
 }
 
-// wiringResponses は、決めた配線の応答。edit の key の応答で置き換える。
 func wiringResponses(edit map[string]replicatest.Result) map[string]replicatest.Result {
 	responses := map[string]replicatest.Result{
 		ruleCall:    {Out: ruleJSON(findingPatternText)},
 		targetsCall: {Out: `{"Targets":[` + targetJSON(topicARN) + `]}`},
 		queueCall:   {Out: queueJSON(dlqAlias, queuePolicyText(ruleARN))},
+		dlqKeyCall:  {Out: keyJSON(dlqKeyID)},
 		topicCall:   {Out: topicJSON(topicKeyARN)},
 		alarmsCall:  {Out: alarmsJSON(alarms...)},
 	}

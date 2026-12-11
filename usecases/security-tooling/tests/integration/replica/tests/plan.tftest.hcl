@@ -8,14 +8,27 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
-  mock_resource "aws_kms_key" {
-    defaults = {
-      arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-      key_id = "1234abcd-12ab-34cd-56ef-1234567890ab"
-    }
-  }
   mock_resource "aws_sns_topic" {
     defaults = { arn = "arn:aws:sns:ap-northeast-1:123456789012:itstab-security-ops-notification" }
+  }
+}
+
+# 2つの鍵の取り違えを拾うため、鍵ごとに違う値を与える。
+override_resource {
+  target = aws_kms_key.topic
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-1111-4111-8111-111111111111"
+    key_id = "11111111-1111-4111-8111-111111111111"
+    id     = "11111111-1111-4111-8111-111111111111"
+  }
+}
+
+override_resource {
+  target = aws_kms_key.dlq
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/22222222-2222-4222-8222-222222222222"
+    key_id = "22222222-2222-4222-8222-222222222222"
+    id     = "22222222-2222-4222-8222-222222222222"
   }
 }
 
@@ -45,8 +58,7 @@ run "names_follow_the_replica_project" {
   }
 }
 
-# 写しと正本のずれの検査なので、実物の期待残存の宣言を読む（ADR-0702 決定17 の但し書き）。宣言の名前が、名前を返す output に
-# 結び付いていること。鍵の ARN は作成の後に決まるので、mock の apply で値を決める。
+# 宣言とのずれを拾うため実物を読む（ADR-0702 決定17 の但し書き）。鍵の ARN は作成後に決まるので mock の apply を使う。
 run "outputs_match_the_declaration" {
   command = apply
 
@@ -80,7 +92,8 @@ run "outputs_match_the_declaration" {
     condition = var.declaration["kms-key"].keys == [
       { arn_output = "topic_kms_key_arn", id_output = "topic_kms_key_id" }, { arn_output = "dlq_kms_key_arn", id_output = "dlq_kms_key_id" },
       ] && [output.topic_kms_key_arn, output.topic_kms_key_id, output.dlq_kms_key_arn, output.dlq_kms_key_id, output.region] == [
-      aws_kms_key.topic.arn, aws_kms_key.topic.key_id, aws_kms_key.dlq.arn, aws_kms_key.dlq.key_id, "ap-northeast-1",
+      "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111",
+      "arn:aws:kms:ap-northeast-1:123456789012:key/22222222-2222-4222-8222-222222222222", "22222222-2222-4222-8222-222222222222", "ap-northeast-1",
     ]
     error_message = "鍵の ARN と ID と region の output が、宣言の keys の順の鍵と provider の region になっていません。"
   }
@@ -91,20 +104,74 @@ run "outputs_match_the_declaration" {
   }
 }
 
-# 通知の経路の入力が、fixture の前提の resource を指すこと。
 run "wires_the_prerequisites" {
   command = apply
 
   assert {
-    condition     = module.finding_notification.topic_arn == aws_sns_topic.this.arn && aws_sns_topic.this.kms_master_key_id == aws_kms_key.topic.arn
-    error_message = "rule の target が fixture の Topic でないか、Topic が fixture の Topic の鍵で暗号化されていません。"
+    condition     = module.finding_notification.topic_arn == aws_sns_topic.this.arn && aws_sns_topic.this.kms_master_key_id == "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-1111-4111-8111-111111111111"
+    error_message = "rule の target が fixture の Topic でないか、Topic が Topic の鍵で暗号化されていません。"
   }
 
   assert {
-    condition     = module.finding_notification.queue_key == aws_kms_alias.dlq.name && aws_kms_alias.dlq.target_key_id == aws_kms_key.dlq.key_id && aws_kms_alias.topic.target_key_id == aws_kms_key.topic.key_id
-    error_message = "dead-letter queue が fixture の alias で鍵を指していないか、2つの alias が fixture の鍵を指していません。"
+    condition = [aws_kms_key_policy.topic.key_id, aws_kms_alias.topic.target_key_id, aws_kms_key_policy.dlq.key_id, aws_kms_alias.dlq.target_key_id] == [
+      "11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "22222222-2222-4222-8222-222222222222",
+    ]
+    error_message = "2つの Key Policy と alias が、それぞれ Topic の鍵と DLQ の鍵に付いていません。"
   }
 
+  assert {
+    condition     = module.finding_notification.queue_key == "alias/itstab-security-sec-guardduty-dlq"
+    error_message = "dead-letter queue が DLQ の鍵の alias で鍵を指していません。"
+  }
+}
+
+# project の長さの範囲が、実物の期待残存の宣言の project_max_length と同じこと。
+run "accepts_the_longest_project_of_the_declaration" {
+  command = plan
+
+  variables {
+    project     = "itst123456789012"
+    declaration = jsondecode(file("../../../../../scripts/replica-test/expected/security-tooling.json"))
+  }
+
+  assert {
+    condition     = var.declaration.name_prefix == "itst" && var.declaration.project_max_length == length(var.project)
+    error_message = "受ける最も長い project（接頭辞 itst と12文字）が、期待残存の宣言の接頭辞と project_max_length と違います。"
+  }
+}
+
+run "rejects_a_project_longer_than_the_declaration" {
+  command = plan
+
+  variables {
+    project = "itst1234567890123"
+  }
+
+  expect_failures = [var.project]
+}
+
+run "rejects_a_run_id_of_one_character" {
+  command = plan
+
+  variables {
+    project = "itsta"
+  }
+
+  expect_failures = [var.project]
+}
+
+# fixture が呼べる internal は、層の宣言で finding-notification だけである（macie などを足すと落ちる）。
+run "layer_declaration_allows_only_finding_notification" {
+  command = plan
+
+  variables {
+    layer = jsondecode(file("../../../../../conftest/hcl/layer/decl.json")).layer_decl
+  }
+
+  assert {
+    condition     = var.layer.fixture_internals["security-tooling"] == ["finding-notification"]
+    error_message = "層の宣言の fixture_internals が、security-tooling に finding-notification だけを許していません。"
+  }
 }
 
 run "rejects_a_project_outside_the_prefix" {

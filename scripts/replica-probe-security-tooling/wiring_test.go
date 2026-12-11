@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 func Test_wiring(t *testing.T) {
 	t.Parallel()
 
-	t.Run("決めた配線なら、5つの読み取りをこの順に打ち、6つの確かめを OK にする", func(t *testing.T) {
+	t.Run("決めた配線なら、6つの読み取りをこの順に打ち、7つの確かめを OK にする", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, wiringResponses(nil)).withRecord(t, testRecord())
@@ -22,9 +23,34 @@ func Test_wiring(t *testing.T) {
 		out, err, res := runCheck(t, h, wiring)
 		require.NoError(t, err)
 		require.NoError(t, res)
-		assert.Equal(t, 6, strings.Count(out, "✅"))
-		assert.Equal(t, []string{ruleCall, targetsCall, queueCall, topicCall, alarmsCall}, h.aws.Calls)
+		assert.Equal(t, 7, strings.Count(out, "✅"))
+		assert.Equal(t, []string{ruleCall, targetsCall, queueCall, dlqKeyCall, topicCall, alarmsCall}, h.aws.Calls)
+
+		tl := []string{"--region", region, "--output", "json"}
+		assert.Equal(t, [][]string{
+			slices.Concat([]string{"events", "describe-rule", "--name=" + rule, "--event-bus-name", "default"}, tl),
+			slices.Concat([]string{"events", "list-targets-by-rule", "--rule=" + rule, "--event-bus-name", "default", "--no-paginate"}, tl),
+			slices.Concat([]string{"sqs", "get-queue-attributes", "--queue-url", "https://sqs." + region + ".amazonaws.com/" + account + "/" + queue,
+				"--attribute-names", "QueueArn", "KmsMasterKeyId", "Policy"}, tl),
+			slices.Concat([]string{"kms", "describe-key", "--key-id", dlqAlias}, tl),
+			slices.Concat([]string{"sns", "get-topic-attributes", "--topic-arn", topicARN}, tl),
+			slices.Concat([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, alarms, []string{"--alarm-types", "MetricAlarm", "--no-paginate"}, tl),
+		}, h.aws.CallArgs)
 	})
+
+	calls := []string{ruleCall, targetsCall, queueCall, dlqKeyCall, topicCall, alarmsCall}
+
+	for i, call := range calls {
+		t.Run(strings.Fields(call)[0]+" "+strings.Fields(call)[1]+" が空の標準出力で成功すれば、後の要求を打たずに判定できない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, wiringResponses(map[string]replicatest.Result{call: {Out: ""}})).withRecord(t, testRecord())
+
+			_, err, _ := runCheck(t, h, wiring)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Equal(t, calls[:i+1], h.aws.Calls)
+		})
+	}
 
 	t.Run("記録が無ければ、aws を起動せずに前提の欠けにする", func(t *testing.T) {
 		t.Parallel()
@@ -36,11 +62,13 @@ func Test_wiring(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 
-	t.Run("記録の識別子を読めなければ、aws を起動せずに記録を読めないにする", func(t *testing.T) {
+	t.Run("記録の2つの鍵のアカウントが違えば、aws を起動せずに記録を読めないにする", func(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		rec.Outputs["dlq_kms_key_id"] = topicKeyID
+		other := "arn:aws:kms:" + region + ":222222222222:key/" + dlqKeyID
+		rec.Outputs["dlq_kms_key_arn"] = other
+		rec.Resources["kms-key"] = []string{topicKeyARN, other}
 		h := newHarness(t, nil).withRecord(t, rec)
 
 		_, err, _ := runCheck(t, h, wiring)
@@ -69,7 +97,7 @@ func Test_wiring(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Equal(t, 1, strings.Count(out, "❌"))
-		assert.Len(t, h.aws.Calls, 5)
+		assert.Len(t, h.aws.Calls, 6)
 	})
 }
 
@@ -103,7 +131,6 @@ func Test_checkRule(t *testing.T) {
 	for name, body := range map[string]string{
 		"無効":               strings.Replace(ruleJSON(findingPatternText), `"ENABLED"`, `"DISABLED"`, 1),
 		"ほかの event bus":    strings.Replace(ruleJSON(findingPatternText), `"EventBusName":"default"`, `"EventBusName":"x"`, 1),
-		"EventBusName が無い": strings.Replace(ruleJSON(findingPatternText), `,"EventBusName":"default"`, ``, 1),
 		"severity で絞る":     ruleJSON(`{"source":["aws.guardduty"],"detail-type":["GuardDuty Finding"],"detail":{"severity":[8]}}`),
 		"source だけ":        ruleJSON(`{"source":["aws.guardduty"]}`),
 		"ほかの source も受ける":  ruleJSON(`{"source":["aws.guardduty","aws.securityhub"],"detail-type":["GuardDuty Finding"]}`),
@@ -158,6 +185,7 @@ func Test_checkRule(t *testing.T) {
 		"同じ key が2回在る":            strings.Replace(ruleJSON(findingPatternText), `"State":"ENABLED"`, `"State":"ENABLED","State":"ENABLED"`, 1),
 		"ほかの rule の Name":         strings.Replace(ruleJSON(findingPatternText), `"Name":"`+rule+`"`, `"Name":"x"`, 1),
 		"ほかの rule の Arn":          strings.Replace(ruleJSON(findingPatternText), ruleARN, ruleARN+"x", 1),
+		"EventBusName が無い":        strings.Replace(ruleJSON(findingPatternText), `,"EventBusName":"default"`, ``, 1),
 		"State が無い":               strings.Replace(ruleJSON(findingPatternText), `,"State":"ENABLED"`, ``, 1),
 		"EventPattern が無い":        strings.Replace(ruleJSON(findingPatternText), `"EventPattern":`+`"{\"source\":[\"aws.guardduty\"],\"detail-type\":[\"GuardDuty Finding\"]}",`, ``, 1),
 		"EventPattern が JSON でない": ruleJSON("x"),
@@ -228,13 +256,15 @@ func Test_checkTarget(t *testing.T) {
 	}
 
 	for name, r := range map[string]replicatest.Result{
-		"JSON でない":        {Out: "x"},
-		"Targets が無い":     {Out: `{}`},
-		"Targets が null":  {Out: `{"Targets":null}`},
-		"続きの頁が在る":         {Out: `{"Targets":[` + targetJSON(topicARN) + `],"NextToken":"t"}`},
-		"Id の欠けた target":  targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification",`, ``, 1)),
-		"Arn の欠けた target": targets(strings.Replace(targetJSON(topicARN), `"Arn":"`+topicARN+`",`, ``, 1)),
-		"ほかの理由で拒まれた":      cliError("AccessDeniedException", "ListTargetsByRule"),
+		"JSON でない":             {Out: "x"},
+		"Targets が無い":          {Out: `{}`},
+		"Targets が null":       {Out: `{"Targets":null}`},
+		"続きの頁が在る":              {Out: `{"Targets":[` + targetJSON(topicARN) + `],"NextToken":"t"}`},
+		"Id が空の target":        targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":""`, 1)),
+		"Id が Id の形でない target": targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification"`, `"Id":"a b"`, 1)),
+		"Id の欠けた target":       targets(strings.Replace(targetJSON(topicARN), `"Id":"ops-notification",`, ``, 1)),
+		"Arn の欠けた target":      targets(strings.Replace(targetJSON(topicARN), `"Arn":"`+topicARN+`",`, ``, 1)),
+		"ほかの理由で拒まれた":           cliError("AccessDeniedException", "ListTargetsByRule"),
 	} {
 		t.Run("応答が"+name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -288,12 +318,13 @@ func Test_checkQueue(t *testing.T) {
 		body string
 		ok   int
 	}{
-		"ほかの鍵で暗号化されている":      {queueJSON(topicAlias, queuePolicyText(ruleARN)), 1},
-		"鍵の ARN で鍵を指す":       {queueJSON(dlqKeyARN, queuePolicyText(ruleARN)), 1},
-		"暗号化の鍵が無い":           {`{"Attributes":{"QueueArn":"` + queueARN + `","Policy":` + quote(queuePolicyText(ruleARN)) + `}}`, 1},
-		"queue policy が無い":   {`{"Attributes":{"QueueArn":"` + queueARN + `","KmsMasterKeyId":"` + dlqAlias + `"}}`, 1},
-		"ほかの rule を要求元にする":   {queueJSON(dlqAlias, queuePolicyText(ruleARN+"x")), 1},
-		"文を足した queue policy": {queueJSON(dlqAlias, extra), 1},
+		"ほかの鍵で暗号化されている":            {queueJSON(topicAlias, queuePolicyText(ruleARN)), 1},
+		"鍵の ARN で鍵を指す":             {queueJSON(dlqKeyARN, queuePolicyText(ruleARN)), 1},
+		"暗号化の鍵が無い":                 {`{"Attributes":{"QueueArn":"` + queueARN + `","Policy":` + quote(queuePolicyText(ruleARN)) + `}}`, 1},
+		"queue policy が無い":         {`{"Attributes":{"QueueArn":"` + queueARN + `","KmsMasterKeyId":"` + dlqAlias + `"}}`, 1},
+		"ほかの rule を要求元にする":         {queueJSON(dlqAlias, queuePolicyText(ruleARN+"x")), 1},
+		"文を足した queue policy":       {queueJSON(dlqAlias, extra), 1},
+		"Effect が配列の queue policy": {queueJSON(dlqAlias, strings.Replace(queuePolicyText(ruleARN), `"Effect":"Deny"`, `"Effect":["Deny"]`, 1)), 1},
 		"TLS の Deny の無い queue policy": {
 			queueJSON(dlqAlias, `{"Statement":[{"Sid":"EventBridgeDeadLetter","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},`+
 				`"Action":"sqs:SendMessage","Resource":"`+queueARN+`","Condition":{"ArnEquals":{"aws:SourceArn":"`+ruleARN+`"}}}]}`), 1,
@@ -354,6 +385,65 @@ func Test_checkQueue(t *testing.T) {
 	})
 }
 
+func Test_checkDLQKey(t *testing.T) {
+	t.Parallel()
+
+	t.Run("alias がこの run の DLQ の鍵を指せば OK にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, wiringResponses(nil))
+
+		out, err, res := runCheck(t, h, withReplica(checkDLQKey))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ この run の dead-letter queue の鍵の alias は")
+		assert.Equal(t, []string{dlqKeyCall}, h.aws.Calls)
+	})
+
+	for name, r := range map[string]replicatest.Result{
+		"Topic の鍵を指す": {Out: keyJSON(topicKeyID)},
+		"無い":          cliError("NotFoundException", "DescribeKey"),
+	} {
+		t.Run("alias が"+name+"なら NG にする", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, wiringResponses(map[string]replicatest.Result{dlqKeyCall: r}))
+
+			out, err, res := runCheck(t, h, withReplica(checkDLQKey))
+			require.NoError(t, err)
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+		})
+	}
+
+	for name, r := range map[string]replicatest.Result{
+		"JSON でない":           {Out: "x"},
+		"空":                  {Out: ""},
+		"KeyMetadata が無い":    {Out: `{}`},
+		"KeyId が無い":          {Out: `{"KeyMetadata":{}}`},
+		"KeyId が鍵の ID の形でない": {Out: keyJSON("x")},
+		"ほかの理由で拒まれた":         cliError("AccessDeniedException", "DescribeKey"),
+	} {
+		t.Run("応答が"+name+"なら、判定できない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, wiringResponses(map[string]replicatest.Result{dlqKeyCall: r}))
+
+			_, err, _ := runCheck(t, h, withReplica(checkDLQKey))
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("aws を起動できなければ、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, wiringResponses(map[string]replicatest.Result{dlqKeyCall: {Err: replica.ErrAWS}}))
+
+		_, err, _ := runCheck(t, h, withReplica(checkDLQKey))
+		require.ErrorIs(t, err, replica.ErrAWS)
+	})
+}
+
 func Test_checkTopic(t *testing.T) {
 	t.Parallel()
 
@@ -390,6 +480,7 @@ func Test_checkTopic(t *testing.T) {
 	for name, r := range map[string]replicatest.Result{
 		"JSON でない":             {Out: "x"},
 		"Attributes が無い":       {Out: `{}`},
+		"TopicArn だけが無い":       {Out: strings.Replace(topicJSON(topicKeyARN), `"TopicArn":"`+topicARN+`",`, ``, 1)},
 		"ほかの Topic の TopicArn": {Out: strings.Replace(topicJSON(topicKeyARN), `"TopicArn":"`+topicARN, `"TopicArn":"`+topicARN+`x`, 1)},
 		"ほかの理由で拒まれた":           cliError("AuthorizationError", "GetTopicAttributes"),
 	} {
@@ -457,15 +548,17 @@ func Test_checkAlarms(t *testing.T) {
 	}
 
 	for name, r := range map[string]replicatest.Result{
-		"JSON でない":                 {Out: "x"},
-		"MetricAlarms が無い":         {Out: `{"CompositeAlarms":[]}`},
-		"続きの頁が在る":                  {Out: strings.Replace(alarmsJSON(alarms...), `"CompositeAlarms"`, `"NextToken":"t","CompositeAlarms"`, 1)},
-		"composite の alarm が在る":    {Out: strings.Replace(alarmsJSON(alarms...), `"CompositeAlarms":[]`, `"CompositeAlarms":[{}]`, 1)},
-		"名指さない名前が在る":               {Out: alarmsJSON(alarms[0], alarms[1], alarms[2], "x")},
-		"同じ名前が重なる":                 {Out: alarmsJSON(alarms[0], alarms[0], alarms[1], alarms[2], alarms[3])},
-		"AlarmName の欠けた alarm が在る": {Out: strings.Replace(alarmsJSON(alarms...), `"AlarmName":"`+alarms[2]+`",`, ``, 1)},
-		"action の欄の欠けた alarm が在る":  {Out: `{"MetricAlarms":[{"AlarmName":"` + alarms[0] + `","AlarmActions":[],"OKActions":[]}]}`},
-		"拒まれた":                     cliError("AccessDenied", "DescribeAlarms"),
+		"JSON でない":                                  {Out: "x"},
+		"MetricAlarms が無い":                          {Out: `{"CompositeAlarms":[]}`},
+		"続きの頁が在る":                                   {Out: strings.Replace(alarmsJSON(alarms...), `"CompositeAlarms"`, `"NextToken":"t","CompositeAlarms"`, 1)},
+		"composite の alarm が在る":                     {Out: strings.Replace(alarmsJSON(alarms...), `"CompositeAlarms":[]`, `"CompositeAlarms":[{}]`, 1)},
+		"名指さない名前が在る":                                {Out: alarmsJSON(alarms[0], alarms[1], alarms[2], "x")},
+		"同じ名前が重なる":                                  {Out: alarmsJSON(alarms[0], alarms[0], alarms[1], alarms[2], alarms[3])},
+		"AlarmName の欠けた alarm が在る":                  {Out: strings.Replace(alarmsJSON(alarms...), `"AlarmName":"`+alarms[2]+`",`, ``, 1)},
+		"AlarmActions の欄だけを欠く alarm が在る":            {Out: strings.Replace(alarmsJSON(alarms...), `{"AlarmName":"`+alarms[1]+`","AlarmActions":["`+topicARN+`"],`, `{"AlarmName":"`+alarms[1]+`",`, 1)},
+		"OKActions の欄だけを欠く alarm が在る":               {Out: strings.Replace(alarmsJSON(alarms...), `"AlarmName":"`+alarms[1]+`","AlarmActions":["`+topicARN+`"],"OKActions":["`+topicARN+`"],`, `"AlarmName":"`+alarms[1]+`","AlarmActions":["`+topicARN+`"],`, 1)},
+		"InsufficientDataActions の欄だけを欠く alarm が在る": {Out: strings.Replace(alarmsJSON(alarms...), `"AlarmName":"`+alarms[1]+`","AlarmActions":["`+topicARN+`"],"OKActions":["`+topicARN+`"],"InsufficientDataActions":["`+topicARN+`"]`, `"AlarmName":"`+alarms[1]+`","AlarmActions":["`+topicARN+`"],"OKActions":["`+topicARN+`"]`, 1)},
+		"拒まれた":                                      cliError("AccessDenied", "DescribeAlarms"),
 	} {
 		t.Run("応答が"+name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -582,6 +675,8 @@ func Test_samePolicy(t *testing.T) {
 		"Action を足した":                 {`{"Statement":[` + strings.Replace(a, `"sqs:SendMessage"`, `["sqs:SendMessage","sqs:ReceiveMessage"]`, 1) + `,` + b + `]}`, false},
 		"条件が無い":                       {`{"Statement":[` + a + `,` + strings.Replace(b, `,"Condition":{"Bool":{"aws:SecureTransport":"false"}}`, ``, 1) + `]}`, false},
 		"Statement が空":                {`{"Statement":[]}`, false},
+		"Effect を1要素の配列で書く":           {`{"Statement":[` + a + `,` + strings.Replace(b, `"Effect":"Deny"`, `"Effect":["Deny"]`, 1) + `]}`, false},
+		"Sid を1要素の配列で書く":              {`{"Statement":[` + strings.Replace(a, `"Sid":"A"`, `"Sid":["A"]`, 1) + `,` + b + `]}`, false},
 	} {
 		t.Run(name+"なら、"+map[bool]string{true: "同じ", false: "違う"}[c.same]+"とする", func(t *testing.T) {
 			t.Parallel()
@@ -619,6 +714,7 @@ func Test_canonical(t *testing.T) {
 		"Principal の * は AWS の *": {map[string]any{"Principal": "*"}, map[string]any{"Principal": map[string]any{"AWS": []string{"*"}}}},
 		"Principal でない * はそのまま":   {map[string]any{"Resource": "*"}, map[string]any{"Resource": []string{"*"}}},
 		"数はそのまま":                  {1.0, 1.0},
+		"Sid と Effect の値はそろえない":   {map[string]any{"Sid": "A", "Effect": []any{"Deny"}}, map[string]any{"Sid": "A", "Effect": []any{"Deny"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

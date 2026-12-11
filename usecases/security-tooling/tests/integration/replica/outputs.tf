@@ -53,7 +53,7 @@ output "dlq_kms_alias_name" {
   value       = aws_kms_alias.dlq.name
 }
 
-# 検証の driver は読まない。tests/policies.tftest.hcl が、元の module の出力と照らす。
+# 正本との照合専用。期待残存の宣言には登録しない。
 output "copied_policies" {
   description = "modules/kms と modules/sns から写した文書（JSON の文字列）。topic は Topic Policy、topic_key と dlq_key は Key Policy。"
   value = {

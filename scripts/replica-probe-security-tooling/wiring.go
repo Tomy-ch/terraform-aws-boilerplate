@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 
 	"terraform-aws-boilerplate/scripts/lib/replica"
@@ -20,6 +21,9 @@ const (
 
 var findingPattern = map[string]any{"source": []any{"aws.guardduty"}, "detail-type": []any{"GuardDuty Finding"}}
 
+// targetIDPattern は、target の Id の形（scripts/replica-test の eventsNamePattern と同じ）。
+var targetIDPattern = regexp.MustCompile(`^[._A-Za-z0-9-]{1,64}$`)
+
 // wiring は、この run の rule・target・dead-letter queue・Topic・alarm が、通知の経路の決めた形で互いを指すことを確かめます。
 // どれも読み取り。読めない応答で止め、後の要求を打たない。
 func wiring(s *replica.Stage) error {
@@ -33,7 +37,7 @@ func wiring(s *replica.Stage) error {
 		return err
 	}
 
-	for _, check := range []func(*replica.Stage, replicaSet) error{checkRule, checkTarget, checkQueue, checkTopic, checkAlarms} {
+	for _, check := range []func(*replica.Stage, replicaSet) error{checkRule, checkTarget, checkQueue, checkDLQKey, checkTopic, checkAlarms} {
 		if err := check(s, r); err != nil {
 			return err
 		}
@@ -68,8 +72,9 @@ func checkRule(s *replica.Stage, r replicaSet) error {
 		return err
 	}
 
-	if body.Name == nil || *body.Name != r.rule || body.ARN == nil || *body.ARN != r.arn("events", "rule/"+r.rule) || body.State == nil || body.EventPattern == nil {
-		return xerrors.Wrap(replica.ErrResponse, "events describe-rule: 名指した rule の Name・Arn・State・EventPattern でない")
+	if body.Name == nil || *body.Name != r.rule || body.ARN == nil || *body.ARN != r.arn("events", "rule/"+r.rule) || body.State == nil || body.EventPattern == nil ||
+		body.EventBusName == nil {
+		return xerrors.Wrap(replica.ErrResponse, "events describe-rule: 名指した rule の Name・Arn・EventBusName・State・EventPattern でない")
 	}
 
 	var pattern any
@@ -78,7 +83,7 @@ func checkRule(s *replica.Stage, r replicaSet) error {
 	}
 
 	switch {
-	case body.EventBusName == nil || *body.EventBusName != defaultBus:
+	case *body.EventBusName != defaultBus:
 		s.Report.Fail("この run の rule が、default の event bus に無い")
 	case *body.State != "ENABLED":
 		s.Report.Fail("この run の rule が、有効でない")
@@ -96,7 +101,8 @@ func checkRule(s *replica.Stage, r replicaSet) error {
 // checkTarget は、rule の target が1つだけで、この run の Topic を向き、dead-letter queue がこの run の queue で、再試行が
 // 決めた値で、role と event の加工を持たないことを確かめます。続きの頁が在る応答は読めないとする。
 func checkTarget(s *replica.Stage, r replicaSet) error {
-	out, ae, err := replica.Try(s.Env.AWS, "events", "list-targets-by-rule", "--rule="+r.rule, "--event-bus-name", defaultBus, "--region", r.region, "--output", "json")
+	// aws CLI はこの操作の頁を繋ぐので、--no-paginate で1頁だけを読み、続きの頁を NextToken で見分ける。
+	out, ae, err := replica.Try(s.Env.AWS, "events", "list-targets-by-rule", "--rule="+r.rule, "--event-bus-name", defaultBus, "--no-paginate", "--region", r.region, "--output", "json")
 
 	switch {
 	case err != nil:
@@ -132,8 +138,8 @@ func checkTarget(s *replica.Stage, r replicaSet) error {
 	}
 
 	for _, t := range *body.Targets {
-		if t.ID == nil || t.ARN == nil {
-			return xerrors.Wrap(replica.ErrResponse, "events list-targets-by-rule: Id か Arn の欠けた target")
+		if t.ID == nil || !targetIDPattern.MatchString(*t.ID) || t.ARN == nil {
+			return xerrors.Wrap(replica.ErrResponse, "events list-targets-by-rule: Id が target の Id の形でないか、Arn の欠けた target")
 		}
 	}
 
@@ -229,6 +235,39 @@ func checkQueue(s *replica.Stage, r replicaSet) error {
 	return nil
 }
 
+// checkDLQKey は、dead-letter queue が指す alias の参照先が、この run の DLQ の鍵であることを確かめます。
+func checkDLQKey(s *replica.Stage, r replicaSet) error {
+	out, ae, err := replica.Try(s.Env.AWS, "kms", "describe-key", "--key-id", r.dlqAlias, "--region", r.region, "--output", "json")
+
+	switch {
+	case err != nil:
+		return err
+	case ae != nil:
+		return readFailure(s, "この run の dead-letter queue の鍵の alias", ae, "NotFoundException")
+	}
+
+	var body struct {
+		KeyMetadata *struct {
+			KeyID *string `json:"KeyId"`
+		} `json:"KeyMetadata"`
+	}
+	if err := decode(out, "kms describe-key", &body); err != nil {
+		return err
+	}
+
+	if body.KeyMetadata == nil || body.KeyMetadata.KeyID == nil || !replica.KeyIDPattern.MatchString(*body.KeyMetadata.KeyID) {
+		return xerrors.Wrap(replica.ErrResponse, "kms describe-key: KeyId が鍵の ID の形でない")
+	}
+
+	if *body.KeyMetadata.KeyID == r.dlqKeyID {
+		s.Report.OK("この run の dead-letter queue の鍵の alias は、この run の DLQ の鍵を指す")
+	} else {
+		s.Report.Fail("この run の dead-letter queue の鍵の alias が、この run の DLQ の鍵を指さない")
+	}
+
+	return nil
+}
+
 // checkTopic は、Topic が、この run の Topic の鍵で暗号化されていることを確かめます。
 func checkTopic(s *replica.Stage, r replicaSet) error {
 	topicARN := r.arn("sns", r.topic)
@@ -269,7 +308,8 @@ func checkTopic(s *replica.Stage, r replicaSet) error {
 // この run の Topic 1つだけであることを確かめます。続きの頁が在る応答、名指さない名前か重なる名前、action の欄の欠け、composite の
 // alarm を返す応答は読めないとする。
 func checkAlarms(s *replica.Stage, r replicaSet) error {
-	args := slices.Concat([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, r.alarms, []string{"--alarm-types", "MetricAlarm", "--region", r.region, "--output", "json"})
+	// aws CLI はこの操作の頁を繋ぐので、--no-paginate で1頁だけを読み、続きの頁を NextToken で見分ける。
+	args := slices.Concat([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, r.alarms, []string{"--alarm-types", "MetricAlarm", "--no-paginate", "--region", r.region, "--output", "json"})
 
 	out, ae, err := replica.Try(s.Env.AWS, args...)
 
@@ -348,8 +388,8 @@ func readFailure(s *replica.Stage, what string, ae *replica.Rejection, notFound 
 }
 
 // samePolicy は、policy の文書 text の Statement が、want と同じ文の集合かを返します。文の順、1要素の文字列と配列、配列の
-// 要素の順、Principal の "*" と {"AWS": "*"} の違いは問わない。want の値は文字列と map[string]any だけで書く。文書を読めなければ
-// ErrResponse にする。
+// 要素の順、Principal の "*" と {"AWS": "*"} の違いは問わない。Sid と Effect は文字列のまま比べる。want の値は文字列と
+// map[string]any だけで書く。文書を読めなければ ErrResponse にする。
 func samePolicy(text string, want []map[string]any) (bool, error) {
 	var doc struct {
 		Statement *[]map[string]any `json:"Statement"`
@@ -380,7 +420,7 @@ func samePolicy(text string, want []map[string]any) (bool, error) {
 }
 
 // canonical は、文書の値 v を、文字列を1要素の配列に、文字列の配列を整列した配列に、Principal の "*" を {"AWS": ["*"]} に
-// そろえた値を返します。
+// そろえた値を返します。object の Sid と Effect の値はそろえない（配列の Effect を文字列の Effect と同じに読まない）。
 func canonical(v any) any {
 	switch x := v.(type) {
 	case string:
@@ -404,6 +444,12 @@ func canonical(v any) any {
 		out := map[string]any{}
 
 		for k, e := range x {
+			if k == "Sid" || k == "Effect" {
+				out[k] = e
+
+				continue
+			}
+
 			if k == "Principal" && e == "*" {
 				e = map[string]any{"AWS": "*"}
 			}

@@ -115,8 +115,9 @@ func Test_readReplica(t *testing.T) {
 	for name, edit := range map[string]func(rec *replica.Record){
 		"Topic の鍵の ARN が無い":     func(rec *replica.Record) { delete(rec.Outputs, "topic_kms_key_arn") },
 		"DLQ の鍵の ARN が ARN でない": func(rec *replica.Record) { rec.Outputs["dlq_kms_key_arn"] = "x" + dlqKeyARN[3:] },
-		"partition が空": func(rec *replica.Record) {
+		"2つの鍵の partition が空": func(rec *replica.Record) {
 			rec.Outputs["topic_kms_key_arn"] = "arn::kms:" + region + ":" + account + ":key/" + topicKeyID
+			rec.Outputs["dlq_kms_key_arn"] = "arn::kms:" + region + ":" + account + ":key/" + dlqKeyID
 		},
 		"KMS の ARN でない": func(rec *replica.Record) {
 			rec.Outputs["topic_kms_key_arn"] = "arn:aws:sns:" + region + ":" + account + ":key/" + topicKeyID
@@ -124,8 +125,13 @@ func Test_readReplica(t *testing.T) {
 		"鍵の region が記録と違う": func(rec *replica.Record) {
 			rec.Outputs["dlq_kms_key_arn"] = "arn:aws:kms:us-east-1:" + account + ":key/" + dlqKeyID
 		},
-		"アカウントが12桁でない": func(rec *replica.Record) {
-			rec.Outputs["topic_kms_key_arn"] = "arn:aws:kms:" + region + ":1:key/" + topicKeyID
+		"2つの鍵のアカウントが11桁": func(rec *replica.Record) {
+			rec.Outputs["topic_kms_key_arn"] = "arn:aws:kms:" + region + ":" + account[1:] + ":key/" + topicKeyID
+			rec.Outputs["dlq_kms_key_arn"] = "arn:aws:kms:" + region + ":" + account[1:] + ":key/" + dlqKeyID
+		},
+		"2つの鍵のアカウントが13桁": func(rec *replica.Record) {
+			rec.Outputs["topic_kms_key_arn"] = "arn:aws:kms:" + region + ":" + account + "1:key/" + topicKeyID
+			rec.Outputs["dlq_kms_key_arn"] = "arn:aws:kms:" + region + ":" + account + "1:key/" + dlqKeyID
 		},
 		"鍵の ID が ARN と違う": func(rec *replica.Record) { rec.Outputs["dlq_kms_key_id"] = topicKeyID },
 		"鍵の ID の形が違う": func(rec *replica.Record) {

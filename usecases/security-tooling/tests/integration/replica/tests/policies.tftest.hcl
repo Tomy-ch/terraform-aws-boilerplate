@@ -1,5 +1,4 @@
-# 写した3つの文書が、元の module に同じ入力を渡したときの出力と同じことを確かめる。入力は fixture の run の output から取る。
-# Topic Policy は modules/sns の公開の output に無いので、その run の resource を読む。
+# Topic Policy は modules/sns の公開出力ではないため、照合では resource の policy を直接読む。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }

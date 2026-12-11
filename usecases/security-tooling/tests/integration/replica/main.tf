@@ -3,17 +3,14 @@
 # e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持ち、この fixture は作らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
 # e39f87f5（S3 の通知）: SNS の Topic を持つファイルに aws_s3_bucket_notification が無いことを落とす。この Topic は S3 のイベントの送り先ではない。撤回: KICS がこの query を通知の送り先を持つ Bucket に限ったとき。
 
-# 通知の経路（internal/finding-notification）だけを呼び、入力が名指す前提（通知先の Topic と、dead-letter queue の鍵と alias）を持つ。
-# Topic と2つの鍵は、ユースケースの root（notification.tf）と ops-notification が modules/kms と modules/sns で作るものの写しで、
-# fixture は module を1つしか呼べない（ADR-0102 決定12）。3つの文書が元の module の出力と同じことは tests/policies.tftest.hcl が見る。
-# Topic に購読を置かず、配送は確かめない（security-tooling/ADR-0103 の検証方法）。
+# 通知の経路だけを呼ぶため、入力が指す Topic・鍵・alias は fixture 内に置く。
 locals {
   account   = data.aws_caller_identity.current.account_id
   region    = data.aws_region.current.region
   partition = data.aws_partition.current.partition
 
-  # usecases/security-tooling/notification.tf の local.finding_notification_name と、env が security の ops-notification の Topic の
-  # 名前（usecases/ops-notification/main.tf の local.topic_name）と同じ形。
+  # 名前を変えるときは、期待残存の宣言と、本体の命名（usecases/security-tooling/notification.tf の local.finding_notification_name、
+  # usecases/ops-notification/main.tf の local.topic_name）を照合する。
   name       = "${var.project}-security-sec-guardduty"
   dlq_name   = "${local.name}-dlq"
   topic_name = "${var.project}-security-ops-notification"
@@ -21,7 +18,7 @@ locals {
   rule_arn   = "arn:${local.partition}:events:${local.region}:${local.account}:rule/${local.name}"
   queue_arn  = "arn:${local.partition}:sqs:${local.region}:${local.account}:${local.dlq_name}"
 
-  # modules/kms の AccountKeyAdministration。
+  # 鍵の管理文の正本は modules/kms/policy.tf の AccountKeyAdministration。
   key_administration = {
     Sid       = "AccountKeyAdministration"
     Effect    = "Allow"
@@ -35,7 +32,7 @@ locals {
     Resource = "*"
   }
 
-  # modules/kms に users.services.sns = [{ topic = <Topic>, publishers = ["cloudwatch", "events"] }] を渡したときの文書。
+  # modules/kms との照合は tests/policies.tftest.hcl の topic_key_policy_matches_modules_kms。
   topic_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -59,7 +56,7 @@ locals {
     ]
   })
 
-  # modules/kms に users.services.sqs = [{ queue = <dead-letter queue>, senders = ["events"], rules = [<rule>] }] を渡したときの文書。
+  # modules/kms との照合は tests/policies.tftest.hcl の dlq_key_policy_matches_modules_kms。
   dlq_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -83,7 +80,7 @@ locals {
     ]
   })
 
-  # modules/sns に publishers = ["cloudwatch", "events"] と alarm_name_prefix = "<project>-" を渡したときの文書。
+  # modules/sns との照合は tests/policies.tftest.hcl の topic_policy_matches_modules_sns。
   topic_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -123,7 +120,7 @@ locals {
   })
 }
 
-# 鍵の引数は modules/kms の aws_kms_key と同じ。削除の猶予は期待残存の宣言の deletion_after_days と同じ。
+# 鍵の引数の参照元は modules/kms/main.tf の aws_kms_key.this。
 resource "aws_kms_key" "topic" {
   key_usage                          = "ENCRYPT_DECRYPT"
   customer_master_key_spec           = "SYMMETRIC_DEFAULT"
@@ -148,7 +145,7 @@ resource "aws_kms_key_policy" "topic" {
   depends_on = [aws_kms_alias.topic]
 }
 
-# Topic の引数は modules/sns の aws_sns_topic と同じ。Topic は Key Policy の置き換えの後に作る（modules/kms の output key_arn）。
+# modules/kms の key_arn 出力を通さないため、Key Policy の置き換えをここで待つ。Topic の引数の参照元は modules/sns/main.tf の aws_sns_topic.this。
 resource "aws_sns_topic" "this" {
   name              = local.topic_name
   kms_master_key_id = aws_kms_key.topic.arn
