@@ -1354,16 +1354,6 @@ run "policies" {
           "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*",
         ]
       },
-      { Sid = "OrganizationsListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
-      {
-        Sid      = "ReadCloudTrailServiceLinkedRoles"
-        Effect   = "Allow"
-        Action   = "iam:GetRole"
-        Resource = ["arn:aws:iam::123456789012:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail", "arn:aws:iam::123456789012:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"]
-      },
-      { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
-      { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
-      { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
       { Sid = "RamGetResourceShareAssociations", Effect = "Allow", Action = "ram:GetResourceShareAssociations", Resource = "*" },
       { Sid = "RamGetResourceShares", Effect = "Allow", Action = "ram:GetResourceShares", Resource = "*" },
       { Sid = "SsmDescribeParameters", Effect = "Allow", Action = "ssm:DescribeParameters", Resource = "*" },
@@ -1380,7 +1370,7 @@ run "policies" {
         Resource = ["arn:aws:ram:ap-northeast-1:123456789012:resource-share/*"]
       },
     ]
-    error_message = "統制の読み取りの policy の文が、統制の構成物と委任管理者の指定とアカウントの ID の一覧の読み取りになっていません。"
+    error_message = "統制の読み取りの policy の文が、統制の構成物とアカウントの ID の一覧の読み取りになっていません（委任管理者の指定の読み取りは -ci-governance-read-3 に置く）。"
   }
 
   # 決定7・21。委任管理者の指定の読み取りは、plan と apply-identity の role が共有する3つ目の読み取りの policy に置く。
@@ -2114,6 +2104,12 @@ run "policy_length" {
     error_message = "統制かメンバーの role か統制の読み取りの3つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 
+  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  assert {
+    condition     = alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+  }
+
   assert {
     condition = alltrue([
       for m in [{
@@ -2145,6 +2141,135 @@ run "policy_length" {
       alltrue([for p in flatten(values(m)) : length(p.policy) <= 6144])
     ])
     error_message = "customer managed policy が 6,144 文字を超えているか、長さを測る policy の集合が conftest/plan/decl.json の deployment_identity.customer_managed_policies と一致していないか、宣言に重複があります。"
+  }
+}
+
+# 統制の読み取りの policy の長さは、break-glass の role が多い組で最も長くなる。上の2つの run は inline policy の最悪の組（group 2）。
+run "policy_length_governance_read" {
+  command   = apply
+  state_key = "policy_length_governance_read"
+
+  variables {
+    log_archive_account_id = format("%012d", 21)
+    env                    = "admin"
+    name_prefix            = "abcdefghijklmnopqrstuvwxyz0123456-log-archive"
+    bootstrap_read_role    = { name = format("b%063d", 5), path = format("/%064d/", 6) }
+    # 引き受けと Identity Center の割当の Resource はアカウントごとなので、6つの env に別の ID を置く。
+    bootstrap_member_account_ids       = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 1) }
+    identity_center_instance_arn       = format("arn:aws-us-gov:sso:::instance/ssoins-%016d", 7)
+    identity_center_member_account_ids = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 11) }
+    state_bucket_arn                   = format("arn:aws-us-gov:s3:::%063d", 1)
+    state_key_arn                      = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn                     = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 2)
+    apply_output_bucket_arn            = format("arn:aws-us-gov:s3:::%063d", 3)
+    # break-glass の組のうち、統制の読み取りの policy が最も長くなる組（user 1・group 1・role 2）。role は ARN と StackSet の
+    # ARN の2か所に現れるので、group を role に替えると長くなる。
+    break_glass_arns = [
+      format("arn:aws-us-gov:iam::123456789012:user/break-glass/%064d", 1),
+      format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", 2),
+      format("arn:aws-us-gov:iam::123456789012:role/break-glass/r%063d", 3),
+      format("arn:aws-us-gov:iam::123456789012:role/break-glass/r%063d", 4),
+    ]
+    # report の Bucket の名前は63文字、role と alias は project が13文字のときの名前（organization-baseline の internal/ec2-report）。
+    ec2_report = {
+      bucket_arn     = format("arn:aws-us-gov:s3:::%063d", 4)
+      role_arn       = "arn:aws-us-gov:iam::123456789012:role/ec2-report/abcdefghijklm-ec2-report"
+      key_alias_name = "alias/abcdefghijklm-ec2-report"
+    }
+  }
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-isof-south-1" }
+  }
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws-us-gov:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  assert {
+    condition     = length(local.break_glass_role_arns) == 2 && length(local.break_glass_group_arns) == 1 && length(local.break_glass_user_arns) == 1
+    error_message = "この run の break-glass の組が、user 1・group 1・role 2 になっていません。"
+  }
+
+  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  assert {
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3)) == 3 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+  }
+
+  assert {
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : length(p.policy) <= 6144])
+    error_message = "統制の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
+  }
+}
+
+run "policy_length_governance_read_aws" {
+  command   = apply
+  state_key = "policy_length_governance_read_aws"
+
+  variables {
+    log_archive_account_id = format("%012d", 21)
+    env                    = "admin"
+    name_prefix            = "abcdefghijklmnopqrstuvwxyz0123456-log-archive"
+    bootstrap_read_role    = { name = format("b%063d", 5), path = format("/%064d/", 6) }
+    # 6つの env に別の ID を置く理由は policy_length と同じ。
+    bootstrap_member_account_ids       = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 1) }
+    identity_center_instance_arn       = format("arn:aws:sso:::instance/ssoins-%016d", 7)
+    identity_center_member_account_ids = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 11) }
+    state_bucket_arn                   = format("arn:aws:s3:::%063d", 1)
+    state_key_arn                      = "arn:aws:kms:ap-southeast-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn                     = "arn:aws:kms:ap-southeast-2:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn             = format("arn:aws:s3:::%063d", 2)
+    apply_output_bucket_arn            = format("arn:aws:s3:::%063d", 3)
+    # break-glass の組のうち、統制の読み取りの policy が最も長くなる組（user 1・group 1・role 2）。role は ARN と StackSet の
+    # ARN の2か所に現れるので、group を role に替えると長くなる。
+    break_glass_arns = [
+      format("arn:aws:iam::123456789012:user/break-glass/%064d", 1),
+      format("arn:aws:iam::123456789012:group/break-glass/%0128d", 2),
+      format("arn:aws:iam::123456789012:role/break-glass/r%063d", 3),
+      format("arn:aws:iam::123456789012:role/break-glass/r%063d", 4),
+    ]
+    # report の Bucket の名前は63文字、role と alias は project が13文字のときの名前（organization-baseline の internal/ec2-report）。
+    ec2_report = {
+      bucket_arn     = format("arn:aws:s3:::%063d", 4)
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/abcdefghijklm-ec2-report"
+      key_alias_name = "alias/abcdefghijklm-ec2-report"
+    }
+  }
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "ap-southeast-2" }
+  }
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  assert {
+    condition     = length(local.break_glass_role_arns) == 2 && length(local.break_glass_group_arns) == 1 && length(local.break_glass_user_arns) == 1
+    error_message = "この run の break-glass の組が、user 1・group 1・role 2 になっていません。"
+  }
+
+  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  assert {
+    condition     = length(concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3)) == 3 && alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
+  }
+
+  assert {
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : length(p.policy) <= 6144])
+    error_message = "統制の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 }
 
@@ -2440,6 +2565,12 @@ run "policy_length_aws" {
   assert {
     condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : length(p.policy) <= 6144])
     error_message = "統制かメンバーの role か統制の読み取りの3つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
+  }
+
+  # 統制の読み取りの3つの policy は、入力の境界で上限の 90%（5,529 文字）に収める（deployment-identity/ADR-0201 決定21）。
+  assert {
+    condition     = alltrue([for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : length(p.policy) <= 5529])
+    error_message = "統制の読み取りの policy が、上限の 90%（5,529 文字）を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_read_3) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -5947,6 +6078,31 @@ run "identity_center_policies" {
     identity_center_instance_arn = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
     # キーの順（log-archive, sandbox, security）と値の順が食い違い、管理アカウントと同じ ID を含む。
     identity_center_member_account_ids = { security = "111111111111", "log-archive" = "333333333333", sandbox = "123456789012" }
+  }
+
+  # 委任管理者の指定の読み取りの policy は、Identity Center の入力によらず同じ文を持つ（決定7・21）。
+  assert {
+    condition = jsondecode(aws_iam_policy.governance_read_3[0].policy).Statement == [
+      { Sid = "OrganizationsListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
+      {
+        Sid      = "ReadCloudTrailServiceLinkedRoles"
+        Effect   = "Allow"
+        Action   = "iam:GetRole"
+        Resource = ["arn:aws:iam::123456789012:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail", "arn:aws:iam::123456789012:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"]
+      },
+      { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
+      { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
+      { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
+      { Sid = "Macie2ListOrganizationAdminAccounts", Effect = "Allow", Action = "macie2:ListOrganizationAdminAccounts", Resource = "*" },
+      {
+        Sid       = "DenyDelegatedAdminOutsideRegions"
+        Effect    = "Deny"
+        Action    = ["guardduty:ListOrganizationAdminAccounts", "inspector2:ListDelegatedAdminAccounts", "macie2:ListOrganizationAdminAccounts", "securityhub:ListOrganizationAdminAccounts"]
+        Resource  = "*"
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }
+      },
+    ]
+    error_message = "Identity Center のインスタンスを受けたとき、委任管理者の指定の読み取りの policy の文が、委任管理者の一覧と CloudTrail の SLR と、GuardDuty・Inspector・Security Hub・Macie の委任管理者の読み取りと、その使うリージョンの外の拒否になっていません。"
   }
 
   # 付与の条件は Identity Center の入力によらず同じ ARN の集合を持つ（決定7・21）。

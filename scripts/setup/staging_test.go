@@ -110,6 +110,7 @@ const (
 			statements = [
 				{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"], Resource = "*" },
 				{ Sid = "DenyInspectorChange", Action = ["inspector2:UpdateFilter"], Resource = "*" },
+				{ Sid = "DenyMacieChange", Action = ["macie2:UpdateFindingsFilter"], Resource = "*" },
 				{ Sid = "DenySecurityHubChange", Action = ["securityhub:DeleteFindingAggregator"], Resource = "*" },
 				{ Sid = "DenyConfigAggregatorChange", Action = ["config:DeleteConfigurationAggregator"], Resource = "*" },
 				{ Sid = "DenyOrganizationTrailStop", Action = ["cloudtrail:StopLogging"], Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}" },
@@ -337,6 +338,8 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 			"detector " + stagingDetectorID + " が在る"},
 		"DenyInspectorChange": {"inspector2 list-filters --arns " + stagingFilterARN, ok(`{"filters":[{}]}`), ok(`{"filters":[]}`),
 			"Inspector の filter tabp-staging-probe が在る"},
+		"DenyMacieChange": {"macie2 get-findings-filter --id " + stagingFindingsFilterID, ok(`{}`),
+			notFound("ResourceNotFoundException", "GetFindingsFilter"), "Macie の findings filter " + stagingFindingsFilterID + " が在る"},
 		"DenySecurityHubChange": {"securityhub get-finding-aggregator --finding-aggregator-arn " + stagingAggregator, ok(`{}`),
 			notFound("ResourceNotFoundException", "GetFindingAggregator"), "Security Hub の集約 " + stagingAggregatorID + " が在る"},
 		"DenyConfigAggregatorChange": {"configservice describe-configuration-aggregators --configuration-aggregator-names tabp-staging-probe",
@@ -1425,6 +1428,163 @@ func Test_securityHubNotSubscribed(t *testing.T) {
 	})
 }
 
+func Test_macieNotEnabled(t *testing.T) {
+	t.Parallel()
+
+	line := "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."
+
+	t.Run("Macie が有効でない文とちょうど一致すれば true。aws CLI の前置きと前後の空白は許す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, macieNotEnabled(line))
+		assert.True(t, macieNotEnabled("aws: [ERROR]: "+line))
+		assert.True(t, macieNotEnabled(" "+line+"\n"))
+	})
+
+	t.Run("権限不足・別の operation・別の code・句点の欠け・後ろの続きは false", func(t *testing.T) {
+		t.Parallel()
+
+		for _, l := range []string{
+			"An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: arn:aws:sts::" + stagingAccount + ":assumed-role/x/y is not authorized to perform: macie2:GetFindingsFilter",
+			"An error occurred (AccessDeniedException) when calling the UpdateFindingsFilter operation: Macie is not enabled.",
+			"An error occurred (ValidationException) when calling the GetFindingsFilter operation: Macie is not enabled.",
+			"An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled",
+			line + " in this Region",
+			"x " + line,
+		} {
+			assert.False(t, macieNotEnabled(l), l)
+		}
+	})
+}
+
+func Test_findingsFilterPre(t *testing.T) {
+	t.Parallel()
+
+	get := "macie2 get-findings-filter --id " + stagingFindingsFilterID
+
+	pre := func(t *testing.T, r awsResult) (string, error) {
+		t.Helper()
+
+		return findingsFilterPre(testClient(newFakeAWS(t, map[string]awsResult{get: r})), stagingNamesOf(t))
+	}
+
+	t.Run("filter が在れば試さない", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, ok(`{}`))
+		require.NoError(t, err)
+		assert.Equal(t, "Macie の findings filter "+stagingFindingsFilterID+" が在る", skip)
+	})
+
+	t.Run("成功の応答が JSON の object でなければ errAWSResponse で、在るとは読まない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, out := range []string{"", "null", "[]", "{not json"} {
+			skip, err := pre(t, ok(out))
+			require.ErrorIs(t, err, errAWSResponse, out)
+			assert.Empty(t, skip, out)
+		}
+	})
+
+	// 実際の試しの宣言を runStagingProbe に渡し、前提の結果で更新の要求を打つか打たないかを見る。
+	t.Run("試しの宣言は、有効でない応答の後にだけ更新の要求を1回打つ", func(t *testing.T) {
+		t.Parallel()
+
+		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
+		require.GreaterOrEqual(t, j, 0)
+		probe := stagingProbes[j]
+		update := "macie2 update-findings-filter --id " + stagingFindingsFilterID
+
+		for name, tc := range map[string]struct {
+			read   awsResult
+			writes int
+		}{
+			"有効でない":        {fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."), 1},
+			"権限不足":         {fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"), 0},
+			"別の operation": {fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"), 0},
+			"起動の失敗":        {awsResult{err: xerrors.New("exec: aws: not found"), stderr: "Macie is not enabled."}, 0},
+		} {
+			f := newFakeAWS(t, map[string]awsResult{get: tc.read, update: fail(t, deniedBy(probe, "service control"))})
+
+			var out bytes.Buffer
+
+			_ = runStagingProbe(testClient(f, "macie2 update-findings-filter"), newReport(&out, "t"), probe, stagingNamesOf(t))
+
+			calls := f.joined()
+			updates := 0
+
+			for _, c := range calls {
+				if c == update {
+					updates++
+				}
+			}
+
+			assert.Equal(t, tc.writes, updates, name)
+			require.NotEmpty(t, calls, name)
+			assert.Equal(t, get, calls[0], name)
+		}
+	})
+
+	t.Run("ResourceNotFoundException なら試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingsFilter operation: x"))
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// sandbox の 2 つのリージョンで実際に返った文（2026-12-11）。
+	t.Run("Macie が有効でない文なら、filter は在りえないので試す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."))
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// code と operation の組の両方を見る。どちらか一方だけが合う失敗は、filter が無いことの根拠にならない。
+	t.Run("ResourceNotFoundException でも operation が違えば、試さずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindings operation: x"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	// 引数を1つの文字列に組み違えても、空白で繋いだ比較は通る。生の引数の列で見る。
+	t.Run("読み取りと要求の引数は、--id と ID を別の引数として渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{get: fail(t, "An error occurred (ResourceNotFoundException) when calling the GetFindingsFilter operation: x")})
+		_, err := findingsFilterPre(testClient(f), stagingNamesOf(t))
+		require.NoError(t, err)
+		require.Len(t, f.calls, 1)
+		i := slices.Index(f.calls[0], "--id")
+		require.GreaterOrEqual(t, i, 2)
+		assert.Equal(t, []string{"macie2", "get-findings-filter", "--id", stagingFindingsFilterID}, f.calls[0][i-2:i+2])
+
+		j := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyMacieChange" })
+		require.GreaterOrEqual(t, j, 0)
+		assert.Equal(t, []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}, stagingProbes[j].args(stagingNamesOf(t)))
+	})
+
+	t.Run("権限不足の AccessDeniedException は、試さずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: User: x is not authorized to perform: macie2:GetFindingsFilter"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("aws を起動できなければ、stderr が有効でない文でも起動の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, awsResult{err: xerrors.New("exec: aws: not found"), stderr: "An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled."})
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Empty(t, skip)
+	})
+}
+
 func Test_findingAggregatorPre(t *testing.T) {
 	t.Parallel()
 
@@ -1615,6 +1775,15 @@ func Test_stagingProbes(t *testing.T) {
 	n := stagingNamesOf(t)
 	pres := stagingPres(t)
 
+	// 前提の読み取りの無い要求は、runStagingProbe で nil の関数を呼ぶ。
+	t.Run("試しの要求のすべてが、前提の読み取りを持つ", func(t *testing.T) {
+		t.Parallel()
+
+		for _, p := range stagingProbes {
+			assert.NotNil(t, p.pre, p.sid)
+		}
+	})
+
 	t.Run("前提の表が、書き込みの試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
@@ -1787,6 +1956,7 @@ func Test_stagingProbes(t *testing.T) {
 		want := [][3]string{
 			{"DenyGuardDutyChange", "guardduty:UpdateFilter", "UpdateFilter"},
 			{"DenyInspectorChange", "inspector2:UpdateFilter", "UpdateFilter"},
+			{"DenyMacieChange", "macie2:UpdateFindingsFilter", "UpdateFindingsFilter"},
 			{"DenySecurityHubChange", "securityhub:DeleteFindingAggregator", "DeleteFindingAggregator"},
 			{"DenyConfigAggregatorChange", "config:DeleteConfigurationAggregator", "DeleteConfigurationAggregator"},
 			{"DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging"},
@@ -1887,6 +2057,7 @@ func Test_stagingProbes(t *testing.T) {
 		want := []string{
 			"guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe",
 			"inspector2 update-filter --filter-arn " + stagingFilterARN,
+			"macie2 update-findings-filter --id " + stagingFindingsFilterID,
 			"securityhub delete-finding-aggregator --finding-aggregator-arn " + stagingAggregator,
 			"configservice delete-configuration-aggregator --configuration-aggregator-name tabp-staging-probe",
 			"cloudtrail stop-logging --name " + stagingTrailARN,

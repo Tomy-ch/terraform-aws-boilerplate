@@ -25,6 +25,8 @@ AWS KMS API Reference の DescribeKey は「To specify a KMS key in a different 
 4. アクセスログの Log Group は、証跡の鍵と別の鍵で暗号化する。
 5. 証跡の鍵の Key Policy に、`writers.config_source_accounts` の各アカウントと、組織の trail を作るアカウント（`writers.cloudtrail_organization_trail.creator_account_id`）の root の ARN へ、`kms:DescribeKey` だけを、条件 `kms:RequestAlias` を鍵の alias の名前（`alias/<project>-<env>-audit`）に `StringEquals` で限って許す文を置く。鍵のアカウント自身は除く。Config の配信元のアカウントの root は delivery channel の `s3_kms_key_arn` に、trail を作るアカウントの root は trail の `kms_key_id` に渡す鍵の ARN を、固定の alias の ARN（`arn:<partition>:kms:<region>:<log-archive のアカウント>:alias/<project>-<env>-audit`）から引くためである。DescribeKey は鍵のメタデータを返すだけで、暗号操作と grant を含まない（repository-wide/ADR-0301 決定12 の対象外）。相手のアカウントの誰に許すかは、そのアカウントの IAM が決める。文は `modules/kms` の入力 `describe_key_accounts` が組む。`conftest/plan/decl.json` の `kms_key_policy.cross_account_describers` にこの Key Policy の address を宣言し、`PLAN-KMS-*` は、宣言した Key Policy の、他のアカウントの root だけを Principal に持ち、`kms:DescribeKey` だけを、`kms:RequestAlias` の条件だけで許す文の root を、アカウントへの委任の数え上げから除く。その形でない文は `PLAN-KMS-13` で落とす。alias の名前は公開契約であり、変えると Config の配信元の root が鍵を引けなくなる。鍵のアカウント自身は AccountKeyAdministration の root 委任が持つので、この文から除く。
 
+6. 証跡の鍵の Key Policy に、入力 `audit_reader_account_id` のアカウントの調査用の role（`<project>-security-sec-audit-reader`。security-tooling/ADR-0501）へ、`kms:Decrypt` だけを、条件 `kms:ViaService` を S3 に、`kms:EncryptionContext:aws:s3:arn` を保管庫の `AWSLogs/` の下に限って許す文を置く。文は `modules/kms` の `users.cross_account_s3_readers` が組む。その role の IAM policy は同じ Action と条件を持つ（repository-wide/ADR-0301 決定12 の但し書き）。`conftest/plan/decl.json` の `kms_key_policy.cross_account_readers` にこの Key Policy の address を宣言し、`PLAN-KMS-03` は、宣言した Key Policy の、別のアカウントの role 1つに S3 を経た `kms:Decrypt` だけを許す形の文に限って、委任の外のアカウントの主体を受ける。`PLAN-KMS-12` は、その文の暗号化コンテキストに、保管庫の空でない接頭辞の pattern を受ける。
+
 ## 検討した代替案
 
 ### 案A: SSE-S3 にする
@@ -57,13 +59,14 @@ Policy で、どの外のアカウントを受けてよいかを限ること。�
 
 ## 保証範囲
 
-- 保証すること: 証跡の鍵の Key Policy の CloudTrail の文と Config の文と GuardDuty の文が、入力の trail とアカウントと detector だけを要求元にすること。宣言の外の Key Policy と、宣言の外のサービスを並べた文が、鍵の外のアカウントを受けないこと。Bucket Policy と Key Policy が名指す trail と GuardDuty の detector が一致すること。DescribeKey を許すアカウントが、`config_source_accounts` と `cloudtrail_organization_trail.creator_account_id` の和から鍵のアカウントを除いたものと一致すること（Unit Test）。Config のアカウントをすべて含み、ほかは1つまでであること（`PLAN-AUDIT-05`）
+- 保証すること: 証跡の鍵の Key Policy の CloudTrail の文と Config の文と GuardDuty の文が、入力の trail とアカウントと detector だけを要求元にすること。鍵の外のアカウントの主体の暗号操作が、宣言した Key Policy の、調査用の role 1つの S3 を経た `kms:Decrypt` に限られ、保管庫の Bucket Policy が読み取りを許す role と一致すること（`PLAN-KMS-03`・`PLAN-KMS-12`・`PLAN-AUDIT-05`）。宣言の外の Key Policy と、宣言の外のサービスを並べた文が、鍵の外のアカウントを受けないこと。Bucket Policy と Key Policy が名指す trail と GuardDuty の detector が一致すること。DescribeKey を許すアカウントが、`config_source_accounts` と `cloudtrail_organization_trail.creator_account_id` の和から鍵のアカウントを除いたものと一致すること（Unit Test）。Config のアカウントをすべて含み、ほかは1つまでであること（`PLAN-AUDIT-05`）
 - 保証しないこと: 完全一致の暗号化コンテキストで組織の trail の配信が通ること。鍵の削除と無効化を防ぐこと（組織の SCP が持つ）
 
 ## 検証方法
 
 - Unit Test: `modules/kms/tests/policy.tftest.hcl` の `cloudtrail_service`・`config_service`・`guardduty_service` が文書の完全一致を、`validation.tftest.hcl` が値の形を確かめる
 - Policy Test: `PLAN-KMS-05` の `test_pass_declared_cross_account_sources`・`test_violation_cross_account_sources_not_declared`・`test_violation_declared_cross_account_sources_not_typed`・`test_violation_declared_cross_account_mixed_principal`、`PLAN-AUDIT-05`（trail と Config のアカウントと GuardDuty の detector の一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
+- Policy Test: `PLAN-KMS-03`（`cross_account_readers` の宣言と、読み手の文の形）、`PLAN-KMS-12`（読み手の文の object の接頭辞）
 - Policy Test: `PLAN-KMS-13`（宣言した Key Policy の外のアカウントの DescribeKey の文の形）、`PLAN-AUDIT-05`（trail と Config のアカウントと GuardDuty の detector の一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
 - 配信が通ることは実環境で確かめる。どのテストも見ない
 

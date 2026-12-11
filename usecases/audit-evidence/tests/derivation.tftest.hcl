@@ -334,3 +334,39 @@ run "both_landings_key_policy_wiring" {
     error_message = "Config と GuardDuty を併せて渡したとき、2つの受けの Bucket が置かれていません。"
   }
 }
+
+# 証跡を読む security の調査用の role（audit-evidence/ADR-0102 決定2・ADR-0201 決定6）。Bucket Policy と Key Policy が、アカウントの ID
+# と公開契約の名前から組んだ同じ role を名指す。
+run "audit_reader_wiring" {
+  command = plan
+
+  variables {
+    audit_reader_account_id = "222222222222"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.archive_key.key_policy).Statement : [s.Principal.AWS, s.Action, s.Condition] if startswith(s.Sid, "CrossAccountRolesViaS3Read")] == [[
+      ["arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"],
+      "kms:Decrypt",
+      {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["${module.archive.bucket_arn}/AWSLogs/*"] }
+      },
+    ]]
+    error_message = "証跡の鍵の読み手の文が、security の調査用の role 1つに、保管庫の AWSLogs/ の下の S3 を経た復号だけを許す形になっていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.archive.bucket_policy).Statement : s.Principal.AWS if startswith(s.Sid, "AuditReader")] == ["arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader", "arn:aws:iam::222222222222:role/tabp-security-sec-audit-reader"]
+    error_message = "保管庫の Bucket Policy の読み手の2文が、Key Policy と同じ security の調査用の role を名指していません。"
+  }
+}
+
+run "audit_reader_absent" {
+  command = plan
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if startswith(s.Sid, "CrossAccountRolesViaS3Read")]) == 0 && length([for s in jsondecode(module.archive.bucket_policy).Statement : s if startswith(s.Sid, "AuditReader")]) == 0
+    error_message = "audit_reader_account_id を渡さないのに、読み手の文が Key Policy か Bucket Policy に在ります。"
+  }
+}

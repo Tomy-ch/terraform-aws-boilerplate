@@ -11,7 +11,7 @@ permissions:
 jobs:
   tf-fmt-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -284,7 +284,7 @@ jobs:
 
   tf-validate-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -417,7 +417,7 @@ jobs:
 
   tf-policy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -550,7 +550,7 @@ jobs:
 
   infra-code-gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
