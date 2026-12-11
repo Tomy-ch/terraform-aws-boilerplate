@@ -34,13 +34,13 @@ POLICY_NAMESPACES_SECURITY_WORKLOAD := plan.stateful_protection plan.s3_bucket_n
 POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group plan.sns_sender_names
 POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_DEV_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.sns_sender_names
+POLICY_NAMESPACES_DEV_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust plan.sns_sender_names
 POLICY_NAMESPACES_STG_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_STG_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.sns_sender_names
+POLICY_NAMESPACES_STG_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust plan.sns_sender_names
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_PRD_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.sns_sender_names
+POLICY_NAMESPACES_PRD_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust plan.sns_sender_names
 POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
-POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.sns_sender_names
+POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.registry_scanning plan.kms_key_policy plan.resource_policy_exclusive plan.image_registry plan.image_registry_publisher plan.publisher_trust plan.sns_sender_names
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json

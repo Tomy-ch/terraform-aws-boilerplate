@@ -374,9 +374,11 @@ func policyTargets(orgc *client, policyType, name string) ([]policyTarget, error
 }
 
 // checkPolicyTargets は、policy name の付け先が、宣言の付け先に withStaging を当てた OU のそれぞれ（宣言の OU の path で
-// 解いた ID の OU）とちょうど一致することを1行で判定し、その OU の ID を返す（範囲の計算は、PolicyStaging に置いた
-// アカウントも含め、この ID の集合で行う）。同じ名前の別の OU やアカウントへの付け先は、名前が合っても一致としない。
-func checkPolicyTargets(orgc *client, r *report, org organization, policyType, name string, declared []string) ([]string, bool, error) {
+// 解いた ID の OU）と、accounts の直に付くアカウント（ID から表示の名前へ）とちょうど一致することを1行で判定し、その OU の
+// ID を返す（範囲の計算は、PolicyStaging に置いたアカウントも含め、この OU の ID の集合で行う。直に付くアカウントは含めない）。
+// 同じ名前の別の OU やアカウントへの付け先は、名前が合っても一致としない。OU は型 ORGANIZATIONAL_UNIT、直に付くアカウントは
+// 型 ACCOUNT のときだけ一致と数える。
+func checkPolicyTargets(orgc *client, r *report, org organization, policyType, name string, declared []string, accounts map[string]string) ([]string, bool, error) {
 	got, err := policyTargets(orgc, policyType, name)
 	if err != nil {
 		return nil, false, err
@@ -394,6 +396,24 @@ func checkPolicyTargets(orgc *client, r *report, org organization, policyType, n
 		ids = append(ids, id)
 	}
 
+	wantIDs := slices.Clone(ids)
+	accountIDs := make([]string, 0, len(accounts))
+
+	for id := range accounts {
+		accountIDs = append(accountIDs, id)
+	}
+
+	slices.Sort(accountIDs)
+
+	for _, id := range accountIDs {
+		want = append(want, accounts[id])
+		wantIDs = append(wantIDs, id)
+	}
+
+	expected := func(t policyTarget) bool {
+		return (t.Type == "ORGANIZATIONAL_UNIT" && slices.Contains(ids, t.ID)) || (t.Type == "ACCOUNT" && slices.Contains(accountIDs, t.ID))
+	}
+
 	gotIDs := make([]string, 0, len(got))
 	labels := make([]string, 0, len(got))
 
@@ -401,14 +421,14 @@ func checkPolicyTargets(orgc *client, r *report, org organization, policyType, n
 		gotIDs = append(gotIDs, t.ID)
 
 		label := t.Name
-		if t.Type != "ORGANIZATIONAL_UNIT" || !slices.Contains(ids, t.ID) {
+		if !expected(t) {
 			label += "（宣言の OU でない " + t.Type + "）"
 		}
 
 		labels = append(labels, label)
 	}
 
-	same := sameSet(gotIDs, ids) && !slices.ContainsFunc(got, func(t policyTarget) bool { return t.Type != "ORGANIZATIONAL_UNIT" })
+	same := sameSet(gotIDs, wantIDs) && !slices.ContainsFunc(got, func(t policyTarget) bool { return !expected(t) })
 	r.check(same, fmt.Sprintf("%s の付け先が、宣言の %s（今: %s）", name, joinOrNone(want), joinOrNone(labels)))
 
 	return ids, same, nil
