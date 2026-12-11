@@ -15,6 +15,8 @@ AWS Provider 6.73.0 の Macie の resource は、`aws_macie2_account`（作成 E
 
 SCP `deny-detection-stop` は、Macie を止める操作と設定を変える操作（メンバーの関連づけの解除と削除、session の更新を含む）を、security の CI の apply のほかに拒む（security-tooling/ADR-0201）。CreateMember は拒まない。
 
+自動の機微データ検出（UpdateAutomatedDiscoveryConfiguration）の `autoEnableOrganizationMembers` の既定は `ALL` で、"enable it for all existing accounts and new member accounts" と定義される（Amazon Macie API Reference）。AWS は、新しい Macie の管理者アカウントでは自動の検出が既定で有効になると書く（"For new Macie admin accounts, automated sensitive data discovery is turned on by default."、AWS Security Blog）。security を委任管理者に指定した後、使うリージョンの両方で、status は ENABLED、`autoEnableOrganizationMembers` は `ALL` だった（`make setup-security-tooling-macie-check`）。Macie User Guide は `ALL` の間、メンバーごとの状態を変えられないと書く（"Cannot modify account states while auto-enable is set to ALL."）。
+
 ## Decision
 
 1. このユースケースは、使うリージョンごとに、Macie の委任管理者の組織の設定を1つ持つ。委任管理者の指定は `organization-baseline` が持つ。
@@ -27,9 +29,9 @@ SCP `deny-detection-stop` は、Macie を止める操作と設定を変える操
    - 足した後にすべての組を読み直す。招待（CreateInvitations）は打たない。
    - メンバーの停止・関連づけの解除・削除の入口は置かない。
 5. 管理アカウントは Macie のメンバーにしない（「公式推奨からの逸脱」の2つ目）。
-6. 自動の機微データ検出、分類のジョブ、custom data identifier、findings filter、allow list、分類の結果の書き出し先、findings の発行の設定は、このユースケースに置かない。自動の機微データ検出は「公式推奨からの逸脱」の3つ目で、このユースケースはその状態を変えない。
+6. 自動の機微データ検出、分類のジョブ、custom data identifier、findings filter、allow list、分類の結果の書き出し先、findings の発行の設定は、このユースケースに置かない。自動の機微データ検出は、委任管理者の指定の後に在る状態（status が ENABLED、新しいメンバーとすべてのメンバーへの自動の有効化が `ALL`）を公式の既定として受け入れる。このユースケースは、状態も、分類の範囲（除外する Bucket）と感度の検査の template も変えない。状態は宣言に載らず、決定8 の入口が判定する。
 7. `modules/default-regions` の `used_by_partition` が持たない partition では、置くリージョンが決まらないので plan を止める。
-8. 実環境の状態は、所有者が security の資格情報で、読み取りだけの入口 `make setup-security-tooling-macie-check` で確かめる（repository-wide/ADR-0702 決定26）。使うリージョンごとに、session が ENABLED で、組織の設定の autoEnable が true で、決定4 の相手のすべてがメンバーとして Enabled であることを判定する。読めない項目は通さない。自動の機微データ検出の状態は判定せずに出す。メンバーの状態は state にも drift の検出にも載らないので、この入口が唯一の見張りである。
+8. 実環境の状態は、所有者が security の資格情報で、読み取りだけの入口 `make setup-security-tooling-macie-check` で確かめる（repository-wide/ADR-0702 決定26）。使うリージョンごとに、session が ENABLED で、組織の設定の autoEnable が true で、決定4 の相手のすべてがメンバーとして Enabled であることを判定する。自動の機微データ検出の status が ENABLED で、`autoEnableOrganizationMembers` が `ALL` であることも判定する。読めない項目は通さない。メンバーの状態と自動の機微データ検出の状態は state にも drift の検出にも載らないので、この入口が唯一の見張りである。
 
 ## 公式推奨からの逸脱
 
@@ -41,7 +43,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 - 影響
   - security: その object について Macie はメタデータだけを見る（"If Macie isn't allowed to use the applicable KMS key, Macie can only store and report metadata for the object."）
   - availability: 変わらない
-  - cost: 分類の料金が掛からない
+  - cost: その object の本文の検査の料金は掛からない。自動の機微データ検出の object の監視の料金は、object の数に掛かる
 - 代替案: すべての customer managed key に Macie の service-linked role を足す案。state と証跡の読み手の契約を崩すので採らない
 - 見直し条件: 対象の外のデータに分類の要件が立ち、所見の閲覧と保存の経路まで含めて範囲を限れると確かめたとき。Config の受けで、条件つきの復号による本文の検査が成り立たないとき（そのときは復号を置かず、メタデータの監視だけと書く）
 
@@ -52,15 +54,6 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
   - availability: 変わらない
   - cost: 管理アカウントの Macie の料金が掛からない
 - 見直し条件: 管理アカウントに分類の対象の S3 のデータが置かれたとき。本文を読まなくても Macie の Bucket の監視を要する統制が決まったとき
-
-- 外れる公式推奨: Security Hub の Macie.2（"Macie automated sensitive data discovery should be enabled"）、AWS SRA の自動の機微データ検出の有効化
-- 外れる理由: AWS Provider（固定の版と上流の最新の release）に自動の検出の resource が無い。awscc と CloudFormation にも型が無い。人の書き込みの入口は、SCP（deny-detection-stop）が人の UpdateAutomatedDiscoveryConfiguration を拒み、Terraform の state と drift の検出にも載らない。専用の Provider は保守の費用が見合わない
-- 影響
-  - security: このユースケースは自動の検出を有効にも無効にもしない。既定のままなら動かず、Macie.2 は FAILED になる。FAILED を抑止しない。Config の受けの分類は、この ADR の範囲の外で決める
-  - availability: 変わらない
-  - cost: 自動の検出の料金は、その状態に依る（このユースケースは掛けない）
-- 見張り: `make setup-security-tooling-macie-check` が委任管理者の自動の検出の status を読み、判定せずに出す。読めなければ ❌ になる
-- 見直し条件: 固定できる版の AWS Provider（または awscc）が、委任管理者とメンバーの自動の検出を読み取り・更新・import できるようになったとき
 
 ## 検討した代替案
 
@@ -88,9 +81,9 @@ state に載らず、session が止まったことが plan に現れない。採
 
 指定が既に有効にしているので、作成は既存の session と衝突する。CI の role は EnableMacie を持たない（deployment-identity/ADR-0201）。採らなかった。
 
-### 案F: 自動の機微データ検出を、人の書き込みの入口で有効にする
+### 案F: 自動の機微データ検出を、人の書き込みの入口で無効にするか、範囲を絞る
 
-SCP が人の UpdateAutomatedDiscoveryConfiguration を拒む。宣言と drift の検出にも載らない。採らなかった（逸脱の3つ目）。
+Security Hub の Macie.2 を FAILED にし、公式の既定（`ALL`）から外れる。書き込み（UpdateAutomatedDiscoveryConfiguration・BatchUpdateAutomatedDiscoveryAccounts・UpdateClassificationScope・UpdateSensitivityInspectionTemplate）は Provider に resource が無く、宣言にも drift の検出にも載らない。`deny-detection-stop` を Security へ広げた後は、break-glass を含めて拒まれる（security-tooling/ADR-0201 決定5）。逸脱の1つ目により、いまの Bucket の本文は検査されず、節約は object の監視の料金に限られる。採らなかった。
 
 ## 保証範囲
 
@@ -105,14 +98,15 @@ SCP が人の UpdateAutomatedDiscoveryConfiguration を拒む。宣言と drift 
     - Enabled の組を足さないこと
     - メールを引数と出力に載せないこと
     - 打ち込みが project の名前と違えば書かないこと
-  - 確かめの入口が、すべての組が Enabled のときだけ通ること（`scripts/setup` の Go のテスト）
+  - 確かめの入口が、すべての組が Enabled で、自動の機微データ検出が ENABLED かつ `ALL` のときだけ通ること（`scripts/setup` の Go のテスト）
 - 保証しないこと
   - 指定が security の Macie を有効にしていること（無ければ import が plan で落ちる）
   - `auto_enable` が新しいアカウントで実際に Macie を有効にすること
   - 足した後に、メンバーがメンバーであり続けること（確かめの入口を打ったときだけ分かる）
   - CreateMember が、組織のアカウントのメールの値を検証するか
   - `list-members --only-associated false` が、組織のアカウントのうちメンバーでないものをどの状態で返すか
-  - 自動の機微データ検出
+  - 自動の機微データ検出が ENABLED・`ALL` であり続けること（確かめの入口を打ったときだけ分かる）
+  - 自動の機微データ検出が、鍵の外の Bucket の object を実際に標本として検査すること
   - session に引数を書かないこと（検査は無い。書けば apply が権限の不足で落ちる）
   - Macie の料金
 
@@ -127,5 +121,7 @@ SCP が人の UpdateAutomatedDiscoveryConfiguration を拒む。宣言と drift 
 ## 見直し条件
 
 - AWS Provider が、組織のメンバーの `email` を読み戻さないか、無視できる形になったとき（決定4 を Terraform の宣言へ移す）
-- 逸脱の3つの見直し条件
+- 逸脱の2つの見直し条件
+- 固定できる版の AWS Provider（または awscc）が、委任管理者の自動の機微データ検出を読み取り・更新・import できるようになったとき（決定6・8 の状態を宣言へ移す）
+- ワークロードが鍵の外の Bucket を足し、自動の機微データ検出の検査の料金が見込みを超えたとき（範囲を絞るかを、要求の3択分類から決める）
 - 使うリージョンの集合が変わるとき（repository-wide/ADR-0209）
