@@ -91,8 +91,6 @@
       "macie2:EnableOrganizationAdminAccount",
       "macie2:GetMacieSession",
       "macie2:ListOrganizationAdminAccounts",
-      "macie2:UpdateMacieSession",
-      "macie2:UpdateMemberSession",
       "macie2:UpdateOrganizationConfiguration",
       "organizations:CreateAccount",
       "organizations:CreateOrganization",
@@ -615,6 +613,12 @@
             "DenyMacieOutsideUsedRegions"
           ]
         },
+        "regional_denies": [
+          "DenyBaselineOutsideRegions",
+          "DenyBaselineOutsideUsedRegions",
+          "DenyFindingExportOutsideUsedRegions",
+          "DenyMacieOutsideUsedRegions"
+        ],
         "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
         "image_registry": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
         "image_registry_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]"

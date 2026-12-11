@@ -229,6 +229,7 @@ decl := {
 		"sandbox_account_iam_writes": ["iam:CreateAccountAlias", "iam:DeleteAccountAlias"],
 		"apply_only_denies": ["DenyBoundaryRemoval"],
 		"env_only_apply_denies": {},
+		"regional_denies": [],
 	},
 	"env_only_policies": {
 		"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address],
@@ -351,6 +352,10 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": [""]}}],
 		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"": ["DenyRegion"]}}],
 		[{"op": "replace", "path": "/workload/env_only_apply_denies", "value": {"security": ["DenyBoundaryRemoval"]}}],
+		[{"op": "remove", "path": "/workload/regional_denies"}],
+		[{"op": "replace", "path": "/workload/regional_denies", "value": {}}],
+		[{"op": "replace", "path": "/workload/regional_denies", "value": [""]}],
+		[{"op": "replace", "path": "/workload/regional_denies", "value": ["DenyUndeclared"]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": "x"}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": [""]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": []}],
@@ -732,6 +737,29 @@ test_violation_env_apply_deny_in_canonical if {
 test_pass_env_apply_deny_absent_in_canonical if {
 	msgs := messages_for(valid_world, env_decl)
 	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
+}
+
+# リージョンを限る Deny（regional_denies）は、apply の role の partition がリージョンの集合を持つときだけ求める。
+regional_decl := json.patch(env_decl, [{"op": "replace", "path": "/workload/regional_denies", "value": ["DenyRegion"]}])
+
+# 入力の ARN をすべて、リージョンの集合（宣言 default_regions）を持たない partition に替える。
+gov_security_world := [json.unmarshal(strings.replace_n({"arn:aws:": "arn:aws-us-gov:"}, json.marshal(rc))) | some rc in valid_security_world]
+
+test_violation_regional_deny_missing_in_region_set_partition if {
+	msgs := messages_for(valid_security_world, regional_decl) with data.plan.lib.instance_env as "security"
+	fixture.has(env_deny_missing, msgs)
+}
+
+test_pass_regional_deny_absent_without_region_set if {
+	msgs := messages_for(gov_security_world, regional_decl) with data.plan.lib.instance_env as "security"
+	not fixture.has(env_deny_missing, msgs)
+	count([m | some m in msgs; contains(m, "PLAN-AWP-05")]) == 0
+}
+
+# 宣言 regional_denies に無い Deny は、集合を持たない partition でも求める。
+test_violation_env_deny_missing_without_region_set if {
+	msgs := messages_for(gov_security_world, env_decl) with data.plan.lib.instance_env as "security"
+	fixture.has(env_deny_missing, msgs)
 }
 
 test_violation_boundary_removal_deny_shape if {
