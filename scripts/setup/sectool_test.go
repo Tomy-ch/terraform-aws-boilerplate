@@ -1231,6 +1231,25 @@ func (k *usageClock) client(f *fakeAWS, delays map[string][]time.Duration, write
 	return c
 }
 
+// clockWriter は、trigger を含む出力を受けたときに、時計を delay だけ進める端末の出力。
+type clockWriter struct {
+	bytes.Buffer
+
+	k       *usageClock
+	trigger string
+	delay   time.Duration
+}
+
+func (w *clockWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.trigger) {
+		w.k.mu.Lock()
+		w.k.t = w.k.t.Add(w.delay)
+		w.k.mu.Unlock()
+	}
+
+	return w.Buffer.Write(p)
+}
+
 // usageOptions は、sleep で時計を進める options。
 func usageOptions(alarmTF string) options {
 	return (&usageClock{t: testNow}).options(alarmTF)
@@ -1423,6 +1442,7 @@ func Test_readUsageAlarms(t *testing.T) {
 		"filter の名前が別の形":           strings.Replace(usageAlarmTF, `name = "${var.name}-${each.key}"`, `name = "${var.name}_${each.key}"`, 1),
 		"alarm の for_each が別の値":    strings.Replace(usageAlarmTF, "for_each = aws_cloudwatch_log_metric_filter.this", "for_each = local.patterns", 1),
 		"alarm の名前が filter の名前でない": strings.Replace(usageAlarmTF, "alarm_name         = each.value.name", `alarm_name         = "x-${each.key}"`, 1),
+		"filter の宣言の名前が this でない":  strings.Replace(usageAlarmTF, `resource "aws_cloudwatch_log_metric_filter" "this"`, `resource "aws_cloudwatch_log_metric_filter" "other"`, 1),
 		"period が0":                strings.Replace(usageAlarmTF, "period             = 60", "period             = 0", 1),
 		"evaluation_periods が変数":   strings.Replace(usageAlarmTF, "evaluation_periods = 2", "evaluation_periods = var.n", 1),
 	} {
@@ -1494,9 +1514,20 @@ func Test_describeUsageAlarm(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, usageAlarmState{
-			AlarmName: usageAlarm, AlarmArn: usageAlarmARN, StateValue: "OK", StateUpdatedTimestamp: usageBefore, ActionsEnabled: true,
+			AlarmName: usageAlarm, AlarmArn: usageAlarmARN, StateValue: "OK", StateUpdatedTimestamp: json.RawMessage(`"` + usageBefore + `"`), ActionsEnabled: true,
 			AlarmActions: []string{findingTopic}, OKActions: []string{findingTopic}, InsufficientDataActions: []string{findingTopic},
+			updated: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
 		}, got)
+	})
+
+	t.Run("状態の時刻が秒の数でも、時刻に読む", func(t *testing.T) {
+		t.Parallel()
+
+		body := strings.Replace(string(usageState("OK", usageBefore).stdout), `"StateUpdatedTimestamp":"`+usageBefore+`"`, `"StateUpdatedTimestamp":1765411200`, 1)
+		f := newFakeAWS(t, map[string]awsResult{describeUsage: ok(body)})
+		got, _, err := describeUsageAlarm(testClient(f), usageAlarm)
+		require.NoError(t, err)
+		assert.True(t, got.updated.Equal(time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC)))
 	})
 
 	for _, state := range usageAlarmStates {
@@ -1525,7 +1556,9 @@ func Test_describeUsageAlarm(t *testing.T) {
 		"2つ返る":             usageResponse(usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":true`), usageAlarmJSON(usageAlarm, usageAlarmARN, "OK", usageBefore, `"ActionsEnabled":true`)),
 		"状態が空":             usageState("", usageBefore),
 		"状態が未知の値":          usageState("ok", usageBefore),
-		"状態の時刻が無い":         usageState("OK", ""),
+		"状態の時刻が空":          usageState("OK", ""),
+		"状態の時刻が時刻でない":      usageState("OK", "yesterday"),
+		"状態の時刻の欄が無い":       usageResponse(`{"AlarmName":"` + usageAlarm + `","AlarmArn":"` + usageAlarmARN + `","StateValue":"OK"}`),
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -1587,7 +1620,7 @@ func Test_requireUsageAlarmReady(t *testing.T) {
 		f := newFakeAWS(t, map[string]awsResult{describeUsage: usageState("OK", usageBefore)})
 		st, err := requireUsageAlarmReady(testOptions(), testClient(f), usageAlarm)
 		require.NoError(t, err)
-		assert.Equal(t, usageBefore, st.StateUpdatedTimestamp)
+		assert.True(t, st.updated.Equal(time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)))
 	})
 
 	other := "arn:aws:sns:ap-northeast-1:123456789012:other"
@@ -1662,7 +1695,7 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		t.Parallel()
 
 		// 打ち込みの前の OK(A) と後の OK(B) で時刻が違う。書いた後の OK(B) は戻ったと数えず、OK(C) で通す。
-		f := world(t, usageState("OK", "2026-12-11T00:00:00.000Z"), usageState("OK", usageBefore), usageState("OK", usageBefore), usageState("OK", usageAfter))
+		f := world(t, usageState("OK", "2026-12-10T23:59:00.000Z"), usageState("OK", usageBefore), usageState("OK", usageBefore), usageState("OK", usageAfter))
 		out, err := run(t, usageOptions(usageAlarmTF), f)
 		require.NoError(t, err)
 		assert.Equal(t, []string{setUsageAlarm}, f.writes())
@@ -1773,6 +1806,53 @@ func Test_checkUsageAlarmNotify(t *testing.T) {
 		term, _ := tty(testProject + "\n")
 		c := k.client(f, map[string][]time.Duration{"cloudwatch set-alarm-state": {100 * time.Second}}, usageAlarmWrite)
 		require.NoError(t, checkUsageAlarmNotify(k.options(usageAlarmTF), c, term))
+	})
+
+	t.Run("期限は、書き込みが返った時刻から数え、案内の表示にかかる時間を含める", func(t *testing.T) {
+		t.Parallel()
+
+		// 案内の表示に 100s かかると、34回目の読み直しが期限ちょうど（書き込みから 600s）になり、そこで NG にする。
+		k := &usageClock{t: testNow}
+		f := world(t, append(ready, alarms(34)...)...)
+		out := &clockWriter{k: k, trigger: "ALARM にしました", delay: 100 * time.Second}
+		term := newTerminal(strings.NewReader(testProject+"\n"), out, true)
+		require.ErrorIs(t, checkUsageAlarmNotify(k.options(usageAlarmTF), k.client(f, nil, usageAlarmWrite), term), errNG)
+		assert.Len(t, f.joined(), 3+1+34)
+	})
+
+	t.Run("書く直前と同じ時刻を別の表記で書いた OK は戻ったと数えない", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, ready...)
+		for range 40 {
+			f.seq[describeUsage] = append(f.seq[describeUsage], usageState("OK", "2026-12-11T09:00:00+09:00"))
+		}
+
+		_, err := run(t, usageOptions(usageAlarmTF), f)
+		require.ErrorIs(t, err, errNG)
+	})
+
+	t.Run("書く直前より古い時刻の OK は戻ったと数えない", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(t, ready...)
+		for range 40 {
+			f.seq[describeUsage] = append(f.seq[describeUsage], usageState("OK", "2026-12-10T00:00:00.000Z"))
+		}
+
+		_, err := run(t, usageOptions(usageAlarmTF), f)
+		require.ErrorIs(t, err, errNG)
+	})
+
+	t.Run("打ち込みの間に、ARN と3つの action が揃って別のアカウントに変われば errPrecondition で、書かない", func(t *testing.T) {
+		t.Parallel()
+
+		other := func(v string) string { return strings.ReplaceAll(v, "123456789012", "210987654321") }
+		moved := usageResponse(usageAlarmJSON(usageAlarm, other(usageAlarmARN), "OK", usageBefore, `"ActionsEnabled":true,`+other(okAlarmActions)))
+		f := world(t, usageState("OK", usageBefore), moved)
+		_, err := run(t, usageOptions(usageAlarmTF), f)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, f.writes())
 	})
 
 	t.Run("書く前と時刻が同じ OK は戻ったと数えない", func(t *testing.T) {

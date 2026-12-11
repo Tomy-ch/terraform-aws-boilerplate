@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"terraform-aws-boilerplate/scripts/lib/awstime"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -817,6 +818,11 @@ func readUsageAlarms(o options) (usageAlarms, error) {
 		}
 	}
 
+	// alarm の for_each が名指す filter の名前（this）が、読んだ filter の宣言の名前であること。
+	if blocks["aws_cloudwatch_log_metric_filter"].Labels[1] != "this" {
+		return usageAlarms{}, xerrors.Wrap(errDeclShape, "aws_cloudwatch_log_metric_filter の名前が、alarm の for_each が名指す this ではありません")
+	}
+
 	alarm := blocks["aws_cloudwatch_metric_alarm"]
 
 	period, err := positiveLiteral(alarm, "period")
@@ -848,18 +854,20 @@ func usageAlarmName(a usageAlarms, kind string) (string, error) {
 }
 
 type usageAlarmState struct {
-	AlarmName               string   `json:"AlarmName"`
-	AlarmArn                string   `json:"AlarmArn"`
-	StateValue              string   `json:"StateValue"`
-	StateUpdatedTimestamp   string   `json:"StateUpdatedTimestamp"`
-	ActionsEnabled          bool     `json:"ActionsEnabled"`
-	AlarmActions            []string `json:"AlarmActions"`
-	OKActions               []string `json:"OKActions"`
-	InsufficientDataActions []string `json:"InsufficientDataActions"`
+	AlarmName               string          `json:"AlarmName"`
+	AlarmArn                string          `json:"AlarmArn"`
+	StateValue              string          `json:"StateValue"`
+	StateUpdatedTimestamp   json.RawMessage `json:"StateUpdatedTimestamp"`
+	ActionsEnabled          bool            `json:"ActionsEnabled"`
+	AlarmActions            []string        `json:"AlarmActions"`
+	OKActions               []string        `json:"OKActions"`
+	InsufficientDataActions []string        `json:"InsufficientDataActions"`
+	// updated は、StateUpdatedTimestamp を時刻に読んだ値。
+	updated time.Time
 }
 
 // describeUsageAlarm は、name の alarm を読む。無ければ found が false。状態が usageAlarmStates のどれでもないか、状態の時刻が
-// 無ければ errAWSResponse。
+// 無いか時刻として読めなければ errAWSResponse。
 func describeUsageAlarm(c *client, name string) (usageAlarmState, bool, error) {
 	var resp struct {
 		MetricAlarms *[]usageAlarmState `json:"MetricAlarms"`
@@ -879,9 +887,13 @@ func describeUsageAlarm(c *client, name string) (usageAlarmState, bool, error) {
 	}
 
 	st := (*resp.MetricAlarms)[0]
-	if !slices.Contains(usageAlarmStates, st.StateValue) || st.StateUpdatedTimestamp == "" {
+
+	updated, err := awstime.Parse(st.StateUpdatedTimestamp)
+	if err != nil || updated.IsZero() || !slices.Contains(usageAlarmStates, st.StateValue) {
 		return usageAlarmState{}, false, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: alarm "+name+" の状態か、その時刻が読めません")
 	}
+
+	st.updated = updated
 
 	return st, true, nil
 }
@@ -930,8 +942,9 @@ func requireUsageAlarmReady(o options, c *client, name string) (usageAlarmState,
 
 // checkUsageAlarmNotify は、資格情報のアカウントが ACTIVE の <project>-security で、使用の alarm（o.kind、空なら宣言の先頭）が
 // 書き換えてよい形（requireUsageAlarmReady）のとき、project の名前の打ち込みを受け、もう一度その形を確かめてから、alarm の
-// 状態を ALARM にし、人に Slack の channel を見るよう促す。書く前と状態の時刻が違う OK が、書いてから1回の評価の長さの
-// usageAlarmWaitPeriods 倍の期限までに読めれば通し、読めなければ errNG。届いたことは、人が Slack で見る。
+// 状態を ALARM にし、人に Slack の channel を見るよう促す。alarm の ARN が打ち込みの前と違えば書かない。書く直前より状態の
+// 時刻が新しい OK が、書いてから1回の評価の長さの usageAlarmWaitPeriods 倍の期限までに読めれば通し、読めなければ errNG。
+// 届いたことは、人が Slack で見る。
 func checkUsageAlarmNotify(o options, c *client, t *terminal) error {
 	a, err := readUsageAlarms(o)
 	if err != nil {
@@ -947,7 +960,8 @@ func checkUsageAlarmNotify(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	if _, err := requireUsageAlarmReady(o, c, name); err != nil {
+	first, err := requireUsageAlarmReady(o, c, name)
+	if err != nil {
 		return err
 	}
 
@@ -965,13 +979,18 @@ func checkUsageAlarmNotify(o options, c *client, t *terminal) error {
 		return err
 	}
 
+	// profile の資格情報の参照先が打ち込みの間に変わると、別のアカウントの同じ名前の alarm を読みうる。
+	if before.AlarmArn != first.AlarmArn {
+		return xerrors.Wrap(errPrecondition, "alarm "+name+" の ARN が、打ち込みの前と違います")
+	}
+
 	if err := c.write("cloudwatch", "set-alarm-state", "--alarm-name", name, "--state-value", "ALARM", "--state-reason", usageAlarmReason); err != nil {
 		return err
 	}
 
-	fmt.Fprintln(t.out, "ALARM にしました。security の Slack の channel に、この alarm の名前の ALARM の通知が届くことを見てください")
-
 	deadline := o.now().Add(limit)
+
+	fmt.Fprintln(t.out, "ALARM にしました。security の Slack の channel に、この alarm の名前の ALARM の通知が届くことを見てください")
 
 	for {
 		wait := min(usageAlarmPoll, deadline.Sub(o.now()))
@@ -990,7 +1009,7 @@ func checkUsageAlarmNotify(o options, c *client, t *terminal) error {
 
 		late := o.now().After(deadline)
 
-		if !late && st.StateValue == "OK" && st.StateUpdatedTimestamp != before.StateUpdatedTimestamp {
+		if !late && st.StateValue == "OK" && st.updated.After(before.updated) {
 			fmt.Fprintln(t.out, "✅ alarm が OK に戻りました。security の Slack の channel に、この alarm の OK の通知も届くことを見てください")
 
 			return nil
