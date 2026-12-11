@@ -1,0 +1,267 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"strings"
+
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+const (
+	// macieFile は、Macie の module を呼ぶ usecase の root のファイル（-usecase からの相対パス）。
+	macieFile = "macie.tf"
+	// macieModule は、Macie の組織の設定を置く module の名前。macieResource をリージョンの集合の引数 macieRegionsVariable で置く。
+	macieModule          = "macie"
+	macieModuleMain      = "main.tf"
+	macieResource        = "aws_macie2_organization_configuration"
+	macieRegionsVariable = "regions"
+)
+
+// macieMembersHint は、メンバーが Enabled でない行に添える、メンバーを足す入口（docs/setup/security-tooling.md）。
+const macieMembersHint = "。メンバーでなければ make setup-security-tooling-macie-members で足す"
+
+// Macie の状態の値（Amazon Macie API Reference の GetMacieSession・GetMember・GetAutomatedDiscoveryConfiguration）。
+const (
+	macieSessionEnabled = "ENABLED"
+	macieMemberEnabled  = "Enabled"
+)
+
+// readMacieRegions は、-usecase の Terraform から、Macie の組織の設定を置くリージョンの集合（aws の partition）を、整列して
+// 読む。組織の設定の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ
+// 集合と違う宣言を、読めたものとして進めない）。
+func readMacieRegions(o options) ([]string, error) {
+	body, err := parseFile(o.readFile, path.Join(o.usecase, macieFile))
+	if err != nil {
+		return nil, err
+	}
+
+	module, err := singleModule(body, macieModule)
+	if err != nil {
+		return nil, err
+	}
+
+	// count や for_each を持つ module は、置かれないことがあり、読んだ集合が組織の設定を置くリージョンと限らない。
+	for _, meta := range []string{"count", "for_each"} {
+		if _, ok := module.Body.Attributes[meta]; ok {
+			return nil, xerrors.Wrap(errDeclShape, "module "+macieModule+" が "+meta+" を持ちます")
+		}
+	}
+
+	source, err := literalString(module.Body.Attributes["source"])
+	if err != nil {
+		return nil, err
+	}
+
+	main, err := parseFile(o.readFile, path.Join(o.usecase, source, macieModuleMain))
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := singleResource(main, macieResource)
+	if err != nil {
+		return nil, err
+	}
+
+	if !isVariableRef(res.Body.Attributes["for_each"], macieRegionsVariable) || !isEachKey(res.Body.Attributes["region"]) {
+		return nil, xerrors.Wrap(errDeclShape, macieResource+" の for_each が var."+macieRegionsVariable+" でないか、region が each.key ではありません")
+	}
+
+	regions, err := moduleRegions(o, body, module, macieRegionsVariable)
+	if err != nil {
+		return nil, err
+	}
+
+	out := slices.Clone(regions["aws"])
+	if len(out) == 0 {
+		return nil, xerrors.Wrap(errDeclShape, "module "+macieModule+" の "+macieRegionsVariable+" に aws の集合がありません")
+	}
+
+	slices.Sort(out)
+
+	return out, nil
+}
+
+// macieMembers は、共有のアカウントの ID の一覧から、Macie のメンバーにするアカウント（security のほかのすべて）の env から
+// ID への対応を返す。管理アカウントは一覧に無い（メンバーにしない。security-tooling/ADR-0403）。1つも無ければ errAWSResponse
+// （確かめる対象の無い確認を通さない）。
+func macieMembers(ids map[string]string) (map[string]string, error) {
+	members := map[string]string{}
+
+	for env, id := range ids {
+		if env != securityEnv {
+			members[env] = id
+		}
+	}
+
+	if len(members) == 0 {
+		return nil, xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に security のほかのアカウントがありません")
+	}
+
+	return members, nil
+}
+
+// readMacieSessionStatus は、region の、資格情報のアカウントの Macie の session の状態。応答に status が無ければ errAWSResponse。
+func readMacieSessionStatus(c *client, region string) (string, error) {
+	var res struct {
+		Status *string `json:"status"`
+	}
+
+	if err := c.readIn(region, &res, "macie2", "get-macie-session"); err != nil {
+		return "", err
+	}
+
+	if res.Status == nil {
+		return "", xerrors.Wrap(errAWSResponse, "macie2 get-macie-session（"+region+"）: status がありません")
+	}
+
+	return *res.Status, nil
+}
+
+// readMacieAutoEnable は、region の、委任管理者の組織の設定の autoEnable。応答に autoEnable が無ければ errAWSResponse。
+func readMacieAutoEnable(c *client, region string) (bool, error) {
+	var res struct {
+		AutoEnable *bool `json:"autoEnable"`
+	}
+
+	if err := c.readIn(region, &res, "macie2", "describe-organization-configuration"); err != nil {
+		return false, err
+	}
+
+	if res.AutoEnable == nil {
+		return false, xerrors.Wrap(errAWSResponse, "macie2 describe-organization-configuration（"+region+"）: autoEnable がありません")
+	}
+
+	return *res.AutoEnable, nil
+}
+
+// readMacieMemberStatus は、region の、委任管理者から見たメンバー id の関係の状態。応答に relationshipStatus が無ければ
+// errAWSResponse。
+func readMacieMemberStatus(c *client, region, id string) (string, error) {
+	var res struct {
+		RelationshipStatus *string `json:"relationshipStatus"`
+	}
+
+	if err := c.readIn(region, &res, "macie2", "get-member", "--id", id); err != nil {
+		return "", err
+	}
+
+	if res.RelationshipStatus == nil {
+		return "", xerrors.Wrap(errAWSResponse, "macie2 get-member（"+region+"）: relationshipStatus がありません")
+	}
+
+	return *res.RelationshipStatus, nil
+}
+
+// automatedDiscovery は、委任管理者の自動の機微データ検出の設定（GetAutomatedDiscoveryConfiguration）。
+type automatedDiscovery struct {
+	status     string
+	autoEnable string
+}
+
+// readAutomatedDiscovery は、region の自動の機微データ検出の設定。応答に status が無ければ errAWSResponse。
+// autoEnableOrganizationMembers は、無ければ空で返す（判定に使わない）。
+func readAutomatedDiscovery(c *client, region string) (automatedDiscovery, error) {
+	var res struct {
+		Status                        *string `json:"status"`
+		AutoEnableOrganizationMembers string  `json:"autoEnableOrganizationMembers"`
+	}
+
+	if err := c.readIn(region, &res, "macie2", "get-automated-discovery-configuration"); err != nil {
+		return automatedDiscovery{}, err
+	}
+
+	if res.Status == nil {
+		return automatedDiscovery{}, xerrors.Wrap(errAWSResponse, "macie2 get-automated-discovery-configuration（"+region+"）: status がありません")
+	}
+
+	return automatedDiscovery{status: *res.Status, autoEnable: res.AutoEnableOrganizationMembers}, nil
+}
+
+// describeAutomatedDiscovery は、自動の機微データ検出の判定しない行。
+func describeAutomatedDiscovery(region string, d automatedDiscovery) string {
+	return fmt.Sprintf("  判定しない: %s: 自動の機微データ検出は %s（新しいメンバーへの自動の有効化は %s。security-tooling/ADR-0403 の公式推奨からの逸脱）",
+		region, shown(statusWord, d.status), shown(statusWord, d.autoEnable))
+}
+
+// checkMacie は、使うリージョンの各リージョンで、security の Macie の session が ENABLED で、委任管理者の組織の設定の
+// autoEnable が true で、共有のアカウントの ID の一覧の security のほかのアカウントのそれぞれが Macie のメンバーとして
+// Enabled であることを、読み取りだけで確かめる（security-tooling/ADR-0403）。自動の機微データ検出の状態は、公式推奨からの
+// 逸脱として記録した状態なので、判定せずに出す。読めなければ ❌ にする。
+func checkMacie(o options, c *client, w io.Writer) error {
+	if err := requireSecurityAccount(o, c); err != nil {
+		return err
+	}
+
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return err
+	}
+
+	ids, err := readAccountIDsParameter(c, c.region, "aws", o.project, org.management)
+	if err != nil {
+		return err
+	}
+
+	members, err := macieMembers(ids)
+	if err != nil {
+		return err
+	}
+
+	regions, err := readMacieRegions(o)
+	if err != nil {
+		return err
+	}
+
+	envs := make([]string, 0, len(members))
+	for env := range members {
+		envs = append(envs, env)
+	}
+
+	slices.Sort(envs)
+
+	r := newReport(w, "Amazon Macie（security のアカウント、"+strings.Join(regions, "・")+"）")
+
+	for _, region := range regions {
+		if st, err := readMacieSessionStatus(c, region); err != nil {
+			r.ng(region + ": security の Macie の session を読めない（" + quietAWS("読み取り", err).Error() + "）")
+		} else {
+			r.check(st == macieSessionEnabled, region+": security の Macie の session が "+shown(statusWord, st))
+		}
+
+		if on, err := readMacieAutoEnable(c, region); err != nil {
+			r.ng(region + ": 組織の設定を読めない（" + quietAWS("読み取り", err).Error() + "）")
+		} else {
+			r.check(on, fmt.Sprintf("%s: 組織の設定の autoEnable が %t", region, on))
+		}
+
+		for _, env := range envs {
+			st, err := readMacieMemberStatus(c, region, members[env])
+			if err != nil {
+				r.ng(region + ": " + env + " のメンバーの状態を読めない（" + quietAWS("読み取り", err).Error() + "）" + macieMembersHint)
+
+				continue
+			}
+
+			line := region + ": " + env + " のメンバーの状態が " + shown(statusWord, st)
+			if st != macieMemberEnabled {
+				line += macieMembersHint
+			}
+
+			r.check(st == macieMemberEnabled, line)
+		}
+
+		d, err := readAutomatedDiscovery(c, region)
+		if err != nil {
+			r.ng(region + ": 自動の機微データ検出の設定を読めない（" + quietAWS("読み取り", err).Error() + "）")
+
+			continue
+		}
+
+		fmt.Fprintln(w, describeAutomatedDiscovery(region, d))
+	}
+
+	return r.result()
+}
