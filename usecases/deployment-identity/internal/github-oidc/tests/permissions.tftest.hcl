@@ -3880,8 +3880,8 @@ run "finding_notification_in_us_east_1" {
 
   assert {
     condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
-      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "ManageMacieMembers", "UpdateMacieConfiguration", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
-      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "ReadMacieMembers", "ReadMacieConfiguration", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue", "GuarddutyCreatePublishingDestination", "ManageFindingPublishingDestinations", "FindingExportDestinationLocation", "FindingExportDestinationWrite", "CreateMacieMembers", "Macie2UpdateOrganizationConfiguration", "PutConfigAggregator", "ListConfigDelegatedAdministrators", "PassConfigAggregatorRole"],
+      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue", "ReadFindingPublishingDestinations", "GetGuardDutyDetectors", "GuarddutyListDetectors", "ReadMacieMembers", "Macie2DescribeOrganizationConfiguration", "Macie2GetMacieSession", "ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"],
     ]
     error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
   }
@@ -3898,7 +3898,7 @@ run "finding_notification_in_us_east_1" {
   assert {
     condition = [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Effect, st.Action, st.Resource, st.Condition] if st.Sid == "DenyMacieOutsideUsedRegions"]] == [
       [["Deny", ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
-      [["Deny", ["macie2:CreateMember", "macie2:DeleteMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
+      [["Deny", ["macie2:CreateMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["us-east-1"] } }]],
     ]
     error_message = "provider の region が us-east-1 のとき、plan と apply の role の inline policy に、Macie の Action を使うリージョンの外で拒む Deny が1つずつありません。"
   }
@@ -4025,8 +4025,8 @@ run "security_tooling_in_security" {
       { Sid = "ManageFindingPublishingDestinations", Effect = "Allow", Action = ["guardduty:DeletePublishingDestination", "guardduty:UpdatePublishingDestination"], Resource = "arn:aws:guardduty:*:123456789012:detector/*/publishingdestination/*" },
       { Sid = "FindingExportDestinationLocation", Effect = "Allow", Action = "s3:GetBucketLocation", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an" },
       { Sid = "FindingExportDestinationWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::tabp-log-archive-audit-gd-333333333333-ap-northeast-1-an/AWSLogs/123456789012/GuardDuty/*" },
-      { Sid = "ManageMacieMembers", Effect = "Allow", Action = ["macie2:CreateMember", "macie2:DeleteMember"], Resource = "arn:aws:macie2:*:123456789012:member/*" },
-      { Sid = "UpdateMacieConfiguration", Effect = "Allow", Action = ["macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], Resource = "*" },
+      { Sid = "CreateMacieMembers", Effect = "Allow", Action = "macie2:CreateMember", Resource = "arn:aws:macie2:*:123456789012:member/*" },
+      { Sid = "Macie2UpdateOrganizationConfiguration", Effect = "Allow", Action = "macie2:UpdateOrganizationConfiguration", Resource = "*" },
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
       { Sid = "ListConfigDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       {
@@ -4050,7 +4050,8 @@ run "security_tooling_in_security" {
       { Sid = "GetGuardDutyDetectors", Effect = "Allow", Action = "guardduty:GetDetector", Resource = "arn:aws:guardduty:*:123456789012:detector/*" },
       { Sid = "GuarddutyListDetectors", Effect = "Allow", Action = "guardduty:ListDetectors", Resource = "*" },
       { Sid = "ReadMacieMembers", Effect = "Allow", Action = "macie2:GetMember", Resource = "arn:aws:macie2:*:123456789012:member/*" },
-      { Sid = "ReadMacieConfiguration", Effect = "Allow", Action = ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession"], Resource = "*" },
+      { Sid = "Macie2DescribeOrganizationConfiguration", Effect = "Allow", Action = "macie2:DescribeOrganizationConfiguration", Resource = "*" },
+      { Sid = "Macie2GetMacieSession", Effect = "Allow", Action = "macie2:GetMacieSession", Resource = "*" },
       { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
       { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
     ] && aws_iam_policy.security_tooling_read[0].name == "tabp-security-ci-apply-security-tooling-read"
@@ -4070,7 +4071,7 @@ run "security_tooling_in_security" {
   assert {
     condition = [for r in ["plan", "apply"] : [for st in jsondecode(aws_iam_role_policy.this[r].policy).Statement : [st.Effect, st.Action, st.Resource, st.Condition] if st.Sid == "DenyMacieOutsideUsedRegions"]] == [
       [["Deny", ["macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
-      [["Deny", ["macie2:CreateMember", "macie2:DeleteMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateMacieSession", "macie2:UpdateMemberSession", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
+      [["Deny", ["macie2:CreateMember", "macie2:DescribeOrganizationConfiguration", "macie2:GetMacieSession", "macie2:GetMember", "macie2:UpdateOrganizationConfiguration"], "*", { StringNotEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } }]],
     ]
     error_message = "plan と apply の role の inline policy に、Macie の Action を使うリージョンの外で拒む Deny が1つずつありません。"
   }
