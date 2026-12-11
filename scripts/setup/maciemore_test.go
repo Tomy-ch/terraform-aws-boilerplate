@@ -407,6 +407,32 @@ func checkMacieRegionalCases(t *testing.T) {
 		})
 	}
 
+	for name, tc := range map[string]struct {
+		bad, good string
+	}{
+		"先頭の ap-northeast-1 だけ": {"ap-northeast-1", "us-east-1"},
+		"後の us-east-1 だけ":       {"us-east-1", "ap-northeast-1"},
+	} {
+		t.Run(name+"の自動の有効化が NONE なら、自動の検出の行はリージョンごとに1行で、そこだけが ❌ になる", func(t *testing.T) {
+			t.Parallel()
+
+			f := macieWorld(t)
+			by := map[string]map[string][]awsResult{tc.bad: {getAutomatedDiscovery: {ok(`{"status":"ENABLED","autoEnableOrganizationMembers":"NONE"}`)}}}
+
+			var out bytes.Buffer
+
+			require.ErrorIs(t, checkMacie(macieOptions(), regionalClient(f, testRegion, by), &out), errNG)
+
+			lines := strings.Split(out.String(), "\n")
+			discovery := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, "自動の機微データ検出") })
+			assert.ElementsMatch(t, []string{
+				"❌ " + tc.bad + ": 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が NONE",
+				"✅ " + tc.good + ": 自動の機微データ検出が ENABLED で、メンバーへの自動の有効化が ALL",
+			}, discovery)
+			assert.Equal(t, 1, strings.Count(out.String(), "❌"))
+		})
+	}
+
 	t.Run("自動の検出が一覧に無い値なら、その値を出して ❌ にする", func(t *testing.T) {
 		t.Parallel()
 
