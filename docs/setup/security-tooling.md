@@ -21,7 +21,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - sample finding を作ると、security の Slack の channel に1通届く
 - 配送の alarm は、どれも ALARM でない
 - 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）。書き出しを外している間は、この項を除く（3.6）
-- 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` である（3.7・3.8）
+- 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` で、自動の機微データ検出の `status` が `ENABLED`、メンバーへの自動の有効化（`autoEnableOrganizationMembers`）が `ALL` である（3.7・3.8）
 
 ## 3. 手順
 

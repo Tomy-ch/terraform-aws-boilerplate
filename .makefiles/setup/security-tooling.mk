@@ -31,7 +31,7 @@ setup-security-tooling-dlq-read:
 setup-security-tooling-export-check:
 	$(call SETUP_SECTOOL_RUN,sectool-export-check)
 
-.PHONY: setup-security-tooling-macie-check ## 3.8: 使うリージョンの Macie の session・組織の設定・メンバーの状態を、読み取りで確かめ、自動の機微データ検出の状態を出す（PROFILE=<security の profile>）
+.PHONY: setup-security-tooling-macie-check ## 3.8: 使うリージョンのそれぞれで、Macie の session・組織の設定・メンバーの状態と、自動の機微データ検出が ENABLED かつ ALL であることを、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-macie-check:
 	$(call SETUP_SECTOOL_RUN,sectool-macie-check)
 
