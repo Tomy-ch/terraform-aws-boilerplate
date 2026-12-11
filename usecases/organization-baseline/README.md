@@ -143,7 +143,7 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08、使うリージョンの外への要求の拒否の項は 2026-12-09、Amazon Macie の委任管理者の項は 2026-12-11）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08、使うリージョンの外への要求の拒否の項は 2026-12-09、Amazon Macie の委任管理者の項は 2026-12-11、GuardDuty の service-linked role と管理アカウントへの GuardDuty の policy の付けの項は 2026-12-12）
 
 - AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
 - account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
@@ -175,9 +175,11 @@ unsupported:
 - 使うリージョンの外への要求を拒む SCP の形（`Effect: Deny`・`NotAction` で global のサービスを外す・`Resource: "*"`・`StringNotEquals aws:RequestedRegion`・`ArnNotLike aws:PrincipalARN` の例外）と `NotAction` の一覧（aws-samples/service-control-policy-examples の `Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json`、commit `d6e8a4312360`。42件を原文と照らして一致。AWS Organizations User Guide の SCP の例の頁は、この repository を案内する）。一覧は `config:*`・`kms:*`・`sts:*` を含む。それらを外す理由は原文に無い
 - AWS Control Tower の Region deny の control も、IAM・AWS Organizations などの global のサービスを外す（AWS Control Tower User Guide「Region deny」）
 - Amazon Macie の委任管理者を、管理アカウントからリージョンごとに、すべてのリージョンで同じアカウントへ指定する。指定が Organizations の信頼アクセスを有効にするので、人の手順を挟まない。指定は、委任管理者のアカウントのそのリージョンで Macie そのものも有効にする（どちらも Amazon Macie User Guide の、組織の委任管理者の指定の頁）。指定と解除は管理アカウントだけが行える（同）。AWS Provider v6.73.0 の `aws_macie2_organization_admin_account`（`admin_account_id`）で持つ
+- 管理アカウントで GuardDuty を有効にするのは、管理アカウントに `AWSServiceRoleForAmazonGuardDuty` が在るときだけである（Amazon GuardDuty User Guide「Considerations and limitations」）。そこで、管理アカウントへの GuardDuty の policy の付けを、同じ root で作る service-linked role への明示の依存の後に置く（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定14）。role 名と path（`aws-service-role/guardduty.amazonaws.com/`）は Amazon GuardDuty User Guide「Service-linked role permissions for GuardDuty」による。GuardDuty の policy は Root・OU・アカウントに付けられる（AWS Organizations User Guide「Amazon GuardDuty policies」）。AWS Provider v6.73.0 の `aws_iam_service_linked_role`（`aws_service_name`）と `aws_organizations_policy_attachment` で持つ
 
 採用しなかった知見と理由:
 
+- service-linked role の作成の権限の例の `StringLike`（Amazon GuardDuty User Guide「Service-linked role permissions for GuardDuty」）: 値に wildcard が無いので、CI の権限は `StringEquals` にした（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md)）。同じ例の `iam:PutRolePolicy`・`iam:DeleteRolePolicy`・`guardduty:*` は、Provider の作成・読み取りが呼ばないので与えない
 - 例外の違う Action を別の SCP に分ける形: 付け先ごとに直接付けられる SCP は10までで（AWS Organizations User Guide「Quotas and service limits for AWS Organizations」）、例外の違いは文を分ければ書ける（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 案C）
 - Config の検証の role の ARN のアカウントの欄を、CI の apply の role と同じ `*` にする形: その名前の role を持つすべてのメンバーで Config の Action の例外になる。sandbox のアカウントの ID に固定する（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定2）
 - EC2 API Reference の Bucket Policy の例の `aws:CalledViaLast` の Allow: 値が AWS Organizations User Guide の例と食い違い、同じアカウントの Bucket では Bucket Policy が要らない（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 案D）
