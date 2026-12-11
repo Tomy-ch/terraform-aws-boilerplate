@@ -905,7 +905,9 @@ test_violation_organization_analyzer_condition if {
 	oa_only(oa_msgs([cond], [read_st(oa_arns(regions))])) == {create_shape}
 }
 
-oa_unsupported_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の文 %v が、使うリージョンの集合を持たない partition aws-cn で、組織の analyzer tabp-organization-external の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
+oa_unsupported_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s で、使うリージョンの集合を持たない partition aws-cn に、組織の analyzer tabp-organization-external の宣言した Sid の文 %v が残っています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
+
+oa_unsupported_grant_msg(role, address, sid) := sprintf("[PLAN-REGION-09] p.json: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition aws-cn で、組織の analyzer tabp-organization-external の作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [role, address, sid])
 
 cn_workload := "arn:aws-cn:iam::123456789012:policy/tabp-security-ci-apply-workload"
 
@@ -936,4 +938,27 @@ test_violation_organization_analyzer_other_accounts_extra_grant if {
 test_violation_organization_analyzer_deny_sid_without_region_set if {
 	deny_st := object.union(create_st(["arn:aws-cn:access-analyzer:cn-north-1:123456789012:analyzer/tabp-organization-external"]), {"Effect": "Deny"})
 	oa_only(messages_for(oa_world_named([deny_st], [], "tabp-security-ci-apply-security-tooling", cn_workload), di_oa, regions)) == {oa_unsupported_msg("apply", st_address, "CreateOrganizationAnalyzers")}
+}
+
+# アカウントの欄は、12桁の数字に当たりうるときだけ候補にする。? 1文字は当たらず、2??????????? は当たる。
+test_pass_organization_analyzer_single_question_account if {
+	extra := {"Sid": "Q", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": "arn:aws:access-analyzer:us-east-1:?:analyzer/tabp-organization-external"}
+	oa_only(oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])) == set()
+}
+
+test_violation_organization_analyzer_question_account_pattern if {
+	extra := {"Sid": "Q", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": "arn:aws:access-analyzer:us-east-1:2???????????:analyzer/tabp-organization-external"}
+	oa_only(oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])) == {oa_extra_msg("apply", st_address, "Q")}
+}
+
+# 別の partition の同名 analyzer だけを名指す Allow も、この名前の analyzer の作成か読み取りに当たる。
+test_violation_organization_analyzer_other_partition_only if {
+	extra := {"Sid": "Gov", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": "arn:aws-us-gov:access-analyzer:us-east-1:123456789012:analyzer/tabp-organization-external"}
+	oa_only(oa_msgs([create_st(oa_arns(regions)), extra], [read_st(oa_arns(regions))])) == {oa_extra_msg("apply", st_address, "Gov")}
+}
+
+# 集合の無い partition で、宣言の Sid でない Allow が同名 analyzer に当たれば、作成か読み取りを許すと報告する。
+test_violation_organization_analyzer_grant_without_region_set if {
+	extra := {"Sid": "Wide", "Effect": "Allow", "Action": "access-analyzer:GetAnalyzer", "Resource": "*"}
+	oa_only(messages_for(oa_world_named([extra], [], "tabp-security-ci-apply-security-tooling", cn_workload), di_oa, regions)) == {oa_unsupported_grant_msg("apply", st_address, "Wide")}
 }
