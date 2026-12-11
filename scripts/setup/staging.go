@@ -61,6 +61,9 @@ func untested(list []stagingUntested, name string) bool {
 type stagingPlan struct {
 	probes                         []stagingProbe
 	untestedSids, untestedPolicies []stagingUntested
+	// values と exceptions は、試す文の値の照合の理由（valueProblems）。
+	values     []valueReason
+	exceptions []exceptionReason
 }
 
 // stagingProbePlan は、staging-probe が使う一覧。
@@ -73,14 +76,34 @@ var stagingProbePlan = stagingPlan{
 		{"DenyGuardDutyNotificationAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
 	},
+	exceptions: []exceptionReason{{
+		sids: []string{
+			"DenyGuardDutyChange", "DenyInspectorChange", "DenyMacieChange", "DenySecurityHubChange", "DenyConfigAggregatorChange",
+			"DenyOrganizationTrailChange", "DenyTrailLogChange", "DenyTrailAlarmChange", "DenyTrailRoleChange", "DenyGuardDutyNotificationChange",
+		},
+		operator: "ArnNotLike", value: "arn:aws:iam::${account:security}:role/" + projectMark + "-security-ci-apply",
+		reason: "例外の主体（security の CI の apply の role。security-tooling/ADR-0201 決定2）の資格情報では打たないので、その主体が拒まれないことは試さない",
+	}},
 }
 
-// stagingStatement は、policies.tf の SCP の1つの文。actions と notActions はちょうど一方を持つ。resources は glob の形のまま持つ。
+// stagingStatement は、policies.tf の SCP の1つの文。actions と notActions、resources と notResources はそれぞれちょうど一方を
+// 持つ。resources と notResources は glob の形のまま持つ。values は Resource・NotResource・Condition の値のすべて。
 type stagingStatement struct {
-	policy     string
-	actions    []string
-	notActions []string
-	resources  []string
+	policy       string
+	actions      []string
+	notActions   []string
+	resources    []string
+	notResources []string
+	values       []valueUnit
+}
+
+// appliesTo は、文が resource を名指す要求に当たるか。NotResource の文は、一覧に当たらない名前に当たる。
+func (s stagingStatement) appliesTo(resource string) bool {
+	if len(s.notResources) > 0 {
+		return !slices.ContainsFunc(s.notResources, func(r string) bool { return iamGlob(r, resource, false) })
+	}
+
+	return slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, resource, false) })
 }
 
 // covers は、文が action を拒む Action に含むか。NotAction の文は、一覧に当たらない Action を拒む。
@@ -104,7 +127,8 @@ type stagingDecl struct {
 	// sids は、SCP の key ごとの文の Sid。
 	sids map[string][]string
 
-	breakGlassRole string
+	project                        string
+	breakGlassPath, breakGlassRole string
 	// trailName は組織の trail の名前、detectionPrefix は trail の CloudWatch Logs への配送の構成物の名前の接頭辞、
 	// guardDutyNotification は GuardDuty の通知の構成物の名前の接頭辞（security-tooling/ADR-0201）。
 	trailName, detectionPrefix, guardDutyNotification string
@@ -136,10 +160,27 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		"bootstrap_read_role_name": roles["bootstrap_read_role_name"],
 	}
 
-	detection, ctx, err := evalLocals(policies, []string{
-		"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix",
-		"organization_trail_name", "detection_prefix", "guardduty_notification",
-	}, vars)
+	detection, _, err := evalLocals(policies, []string{"organization_trail_name", "detection_prefix", "guardduty_notification"}, vars)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	ou, err := parseFile(readFile, path.Join(dir, ouFile))
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	accounts, err := parseFile(readFile, path.Join(dir, accountsFile))
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	scpVars := map[string]cty.Value{"used_regions": cty.ListVal([]cty.Value{cty.StringVal("${var.used_regions}")})}
+	for k, v := range vars {
+		scpVars[k] = cty.StringVal(v)
+	}
+
+	sc, err := newSCPContext(policies, ou, accounts, scpVars)
 	if err != nil {
 		return stagingDecl{}, err
 	}
@@ -158,15 +199,15 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		return stagingDecl{}, xerrors.Wrap(errDeclShape, "PolicyStaging で試している policy が、最終の付け先にも広げてあります: "+strings.Join(both, "、"))
 	}
 
-	statements, sids, err := readSCPStatements(policies, ctx)
+	statements, sids, err := readSCPStatements(policies, sc)
 	if err != nil {
 		return stagingDecl{}, err
 	}
 
 	return stagingDecl{
-		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
-		breakGlassRole: roles["break_glass_role_name"],
-		trailName:      detection["organization_trail_name"], detectionPrefix: detection["detection_prefix"],
+		staged: staged, mirrored: mirrored, statements: statements, sids: sids, project: project,
+		breakGlassPath: roles["break_glass_path"], breakGlassRole: roles["break_glass_role_name"],
+		trailName: detection["organization_trail_name"], detectionPrefix: detection["detection_prefix"],
 		guardDutyNotification: detection["guardduty_notification"],
 	}, nil
 }
@@ -349,9 +390,8 @@ func keyEndsWith(e hclsyntax.Expression, suffix string) bool {
 	return ok && lit.Val.Type() == cty.String && lit.Val.AsString() == suffix
 }
 
-// readSCPStatements は、locals の service_control_policies の各 policy の statements の Sid・Action・Resource を読む。
-// Action は literal、Resource は ctx（var と前の local）で評価する。
-func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]stagingStatement, map[string][]string, error) {
+// readSCPStatements は、locals の service_control_policies の各 policy の statements を読む（readStatement）。
+func readSCPStatements(body *hclsyntax.Body, sc *scpContext) (map[string]stagingStatement, map[string][]string, error) {
 	attr, err := singleLocal(body, "service_control_policies")
 	if err != nil {
 		return nil, nil, err
@@ -384,7 +424,7 @@ func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]s
 		}
 
 		for _, e := range tuple.Exprs {
-			sid, s, err := readStatement(e, ctx)
+			sid, s, err := readStatement(e, sc)
 			if err != nil {
 				return nil, nil, xerrors.Wrap(err, policy)
 			}
@@ -406,12 +446,30 @@ func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]s
 	return statements, sids, nil
 }
 
-func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagingStatement, error) {
+// statementKeys は、readStatement が読む文の key。ほかの key（Principal など）を持つ文は、読まない値で拒否の範囲が変わるので読まない。
+var statementKeys = []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"}
+
+// readStatement は、文の Sid・Action か NotAction・Resource か NotResource・Condition を読む。Sid と Action は literal、
+// Resource・NotResource・Condition は sc で評価する。Effect は書くなら Deny に限る。
+func readStatement(e hclsyntax.Expression, sc *scpContext) (string, stagingStatement, error) {
 	var s stagingStatement
 
-	sid, err := objectItemStrings(e, "Sid", nil)
+	sid, err := objectItemStrings(e, "Sid")
 	if err != nil || len(sid) != 1 || sid[0] == "" {
 		return "", s, xerrors.Wrap(errDeclShape, "文の Sid が空でない文字列の literal ではありません")
+	}
+
+	for _, item := range e.(*hclsyntax.ObjectConsExpr).Items {
+		k, d := item.KeyExpr.Value(nil)
+		if d.HasErrors() || k.Type() != cty.String || k.IsNull() || !slices.Contains(statementKeys, k.AsString()) {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が読まない key を持ちます")
+		}
+	}
+
+	if objectItemCount(e, "Effect") > 0 {
+		if effect, err := objectItemStrings(e, "Effect"); err != nil || len(effect) != 1 || effect[0] != "Deny" {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Effect が Deny ではありません")
+		}
 	}
 
 	actions, notActions := objectItemCount(e, "Action"), objectItemCount(e, "NotAction")
@@ -420,17 +478,60 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 	case actions+notActions != 1:
 		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action か NotAction のちょうど一方を1つ持ちません")
 	case notActions == 1:
-		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 || slices.Contains(s.notActions, "") {
+		if s.notActions, err = objectItemStrings(e, "NotAction"); err != nil || len(s.notActions) == 0 || slices.Contains(s.notActions, "") {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の NotAction が文字列の literal ではありません")
 		}
 	default:
-		if s.actions, err = objectItemStrings(e, "Action", nil); err != nil || len(s.actions) == 0 {
+		if s.actions, err = objectItemStrings(e, "Action"); err != nil || len(s.actions) == 0 {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Action が文字列の literal ではありません")
 		}
 	}
 
-	if s.resources, err = objectItemStrings(e, "Resource", ctx); err != nil || len(s.resources) == 0 {
-		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Resource が var と local だけを使う文字列の式ではありません")
+	if objectItemCount(e, "Resource")+objectItemCount(e, "NotResource") != 1 {
+		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Resource か NotResource のちょうど一方を1つ持ちません")
+	}
+
+	for _, el := range []struct {
+		key  string
+		dest *[]string
+	}{{elemResource, &s.resources}, {elemNotResource, &s.notResources}} {
+		if objectItemCount(e, el.key) == 0 {
+			continue
+		}
+
+		item, _ := objectItem(e, el.key)
+
+		v, err := sc.value(item)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0]+" の "+el.key)
+		}
+
+		if *el.dest, err = stringList(v); err != nil || len(*el.dest) == 0 || slices.Contains(*el.dest, "") {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の "+el.key+" が、空でない文字列か、その並びではありません")
+		}
+
+		for _, r := range *el.dest {
+			s.values = append(s.values, valueUnit{element: el.key, value: r})
+		}
+	}
+
+	if objectItemCount(e, elemCondition) > 0 {
+		item, err := objectItem(e, elemCondition)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0])
+		}
+
+		v, err := sc.value(item)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0]+" の Condition")
+		}
+
+		units, err := conditionUnits(v)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0])
+		}
+
+		s.values = append(s.values, units...)
 	}
 
 	return sid[0], s, nil
@@ -478,14 +579,14 @@ func objectItem(e hclsyntax.Expression, key string) (hclsyntax.Expression, error
 	return found[0], nil
 }
 
-// objectItemStrings は、object の式 e の key の項目を ctx で評価した、文字列か文字列の並び。
-func objectItemStrings(e hclsyntax.Expression, key string, ctx *hcl.EvalContext) ([]string, error) {
+// objectItemStrings は、object の式 e の key の項目の、literal の文字列か文字列の並び。
+func objectItemStrings(e hclsyntax.Expression, key string) ([]string, error) {
 	item, err := objectItem(e, key)
 	if err != nil {
 		return nil, err
 	}
 
-	v, d := item.Value(ctx)
+	v, d := item.Value(nil)
 	if d.HasErrors() {
 		return nil, xerrors.Wrap(errDeclShape, key+" を評価できません")
 	}
@@ -535,6 +636,11 @@ func (n stagingNames) probeName() string {
 	return n.project + stagingSuffix
 }
 
+// probeContext は、試しの要求を打つ主体（sandbox のアカウントの break-glass の role）。
+func (n stagingNames) probeContext() probeContext {
+	return probeContext{principal: "arn:" + n.partition + ":iam::" + n.account + ":role" + n.decl.breakGlassPath + n.decl.breakGlassRole, account: n.account}
+}
+
 // detectionName は、trail の CloudWatch Logs への配送の構成物の名前の形をした、存在しないはずの名前。
 func (n stagingNames) detectionName() string {
 	return n.decl.detectionPrefix + stagingSuffix
@@ -543,6 +649,12 @@ func (n stagingNames) detectionName() string {
 // notificationName は、GuardDuty の通知の構成物の名前の形をした、存在しないはずの名前。
 func (n stagingNames) notificationName() string {
 	return n.decl.guardDutyNotification + stagingSuffix
+}
+
+// configRoleName は、security の Config の組織の集約が引き受ける role の名前（security-tooling/ADR-0302）。sandbox には無い
+// はずである。DenyTrailRoleChange の Resource がこの名前を完全一致で持つことは、値の照合が見る。
+func (n stagingNames) configRoleName() string {
+	return n.project + "-security-sec-config-org"
 }
 
 // trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
@@ -832,7 +944,22 @@ var stagingProbes = []stagingProbe{
 	},
 	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
+	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.configRoleName() }),
 	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
+	ruleProbe(func(n stagingNames) string { return n.decl.guardDutyNotification }),
+	ruleProbe(func(n stagingNames) string { return n.notificationName() }),
+}
+
+// ruleProbe は、DenyGuardDutyNotificationChange を試す、default の event bus の、存在しない rule の削除。その名前の rule が
+// 在れば試さない。
+func ruleProbe(name func(n stagingNames) string) stagingProbe {
+	return absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange", action: "events:DeleteRule", operation: "DeleteRule",
+		resource: func(n stagingNames) string { return n.arn("events", n.region, "rule/"+name(n)) },
+		args:     func(n stagingNames) []string { return []string{"events", "delete-rule", "--name", name(n)} },
+	}, "ResourceNotFoundException", "DescribeRule", func(n stagingNames) []string {
+		return []string{"events", "describe-rule", "--name", name(n)}
+	}, func(n stagingNames) string { return "EventBridge の rule " + name(n) })
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
@@ -877,8 +1004,8 @@ func stagingProbeWrites(named []string, probes []stagingProbe, n stagingNames) [
 }
 
 // checkStagingCoverage は、試しの一覧が宣言と合うかを確かめる。PolicyStaging に付く SCP の文のそれぞれが試すか試さない
-// 理由を持つこと、試す要求の Sid と Action と名前が宣言の文に当たること、試さない理由がどれも宣言の文か policy を
-// 名指すこと。合わなければ errDeclShape。合っていて試す要求が0件なら errNothingStaged。
+// 理由を持つこと、試す要求の Sid と Action と名前が宣言の文に当たること、試す文の値が試しの要求か理由で覆われること
+// （valueProblems）、試さない理由がどれも宣言の文か policy を名指すこと。合わなければ errDeclShape。合っていて試す要求が0件なら errNothingStaged。
 func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error {
 	var problems []string
 
@@ -896,11 +1023,18 @@ func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error
 			problems = append(problems, "試す文 "+p.sid+" の "+p.policy+" が PolicyStaging に付かない")
 		case !s.covers(p.action):
 			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が当たらない")
-		case !slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }):
+		case !s.appliesTo(p.resource(n)):
 			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
 		}
 
 		probed[p.sid] = true
+	}
+
+	var scope []string
+
+	claims := make([]valueClaim, 0, len(plan.probes))
+	for _, p := range plan.probes {
+		claims = append(claims, valueClaim{sid: p.sid, label: p.action + "（" + p.resource(n) + "）", resource: p.resource(n)})
 	}
 
 	for _, policy := range d.staged {
@@ -920,8 +1054,14 @@ func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error
 			if probed[sid] == skip {
 				problems = append(problems, policy+" の文 "+sid+" が、試す要求と試さない理由のちょうど一方を持たない")
 			}
+
+			if !skip {
+				scope = append(scope, sid)
+			}
 		}
 	}
+
+	problems = append(problems, valueProblems(d.statements, scope, claims, plan.values, plan.exceptions, n.probeContext(), d.project)...)
 
 	for _, u := range plan.untestedSids {
 		if s, ok := d.statements[u.name]; !ok || !slices.Contains(d.staged, s.policy) {
