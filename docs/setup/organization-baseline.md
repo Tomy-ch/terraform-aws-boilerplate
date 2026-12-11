@@ -482,7 +482,7 @@ GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の 
 
 確かめる対象のアカウントは、付け先の OU の下に置く宣言のメンバー（広げた後は security・log-archive・dev・stg・prd・sandbox）と、管理アカウントである。Sandbox に先に付ける変更では、sandbox だけである。
 
-1. 付ける変更を昇格する前に、基準を観測する。付け先の不足は、組織の側の `guardduty-check` の付け先の行で確かめる（付けていない付け先は `❌` になる）。アカウントの側の `guardduty-member-check` の結果は、`✅` でも `❌` でも昇格の前の基準として記録する（GuardDuty が既に有効なアカウントでは、付ける前から `✅` になりうる）。出力を、付ける変更の Pull Request に貼る
+1. 付ける変更を昇格する前に、基準を観測する。組織の側の `guardduty-check` は、Root で `GUARDDUTY_POLICY` が有効でなければ Root の行で終わり、policy が無ければ 0 件の誤りで止まる。初めて付けるときは、その出力をそのまま基準として記録する。型が有効で policy が在るときは、付け先の行で付け先の不足を確かめる（付けていない付け先は `❌` になる）。アカウントの側の `guardduty-member-check` の結果は、`✅` でも `❌` でも昇格の前の基準として記録する（GuardDuty が既に有効なアカウントでは、付ける前から `✅` になりうる）。出力を、付ける変更の Pull Request に貼る
 
    ```sh
    make setup-organization-baseline-guardduty-check PROFILE=<管理アカウントの profile>
@@ -493,8 +493,8 @@ GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の 
 3. 付けた後に、1 の入口を対象のアカウントのそれぞれで打ち直す。`❌` なら時間を置いて打ち直す
    - `guardduty-check` は、資格情報が組織の管理アカウントでなければ、何も判定せずに止まる。付け先の行が `❌` なら、覆うアカウントと実効の policy の行は判定せずに終える。宣言（`policies.tf` の `guardduty_features`・`guardduty_runtime_agents`・`final_targets` と、委任管理者の指定のリージョンの集合）を literal として読めなければ、AWS を1つも呼ばずに止まる。管理アカウントへの直の付けは、宣言の付け先に常に足す（organization-baseline/ADR-0101 決定14）
    - `guardduty-check` の `✅` の条件: Root で `GUARDDUTY_POLICY` が ENABLED、policy の付け先が宣言（最終の付け先に Sandbox を含むときは PolicyStaging を足す）の OU と ID と型（ORGANIZATIONAL_UNIT）で、管理アカウントと ID と型（ACCOUNT）で一致、OU の付け先が覆うアカウントが宣言のメンバーと一致、範囲のメンバーのそれぞれが宣言の OU の直下に在る、範囲のメンバーと管理アカウントの実効の policy が、使うリージョンのブロックだけを持ち、どのブロックも宣言の保護プランと agent の管理をすべて `enabled` で持つ、範囲の外のメンバーに実効の GuardDuty の policy が無い
-   - `guardduty-member-check` は、メンバーでは資格情報のアカウントの ID が、組織へ共有したアカウントの ID の parameter の `MEMBER_ENV` の ID と違うか、`MEMBER_ENV=admin` では資格情報のアカウントが組織の管理アカウントでないか、その管理アカウントに組織へ共有するアカウントの ID の parameter が無いか、アカウントが ACTIVE でなければ、GuardDuty を読まずに止まる。`guardduty-check` も、アカウントを名前でなく同じ parameter の ID で env に対応づける。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる。管理アカウントでは、宣言したリージョンだけを読む）
-   - `guardduty-member-check` の `✅` の条件: 使うリージョンのそれぞれで detector がちょうど1つ在って ENABLED、基礎の検知（`CLOUD_TRAIL`・`DNS_LOGS`・`FLOW_LOGS`）と宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED、`AWSServiceRoleForAmazonGuardDuty` が在る（role の path は見ない）。policy の保護プランの key と、detector が返す feature の名前の対応は、AWS の文書に書かれていない。入口は名前の対応表を持ち、外れていれば、その保護プランの行が `❌` になり、読んだ名前が出る。そのときは対応表を直す変更を足す
+   - `guardduty-member-check` は、メンバーでは資格情報のアカウントの ID が、組織へ共有したアカウントの ID の parameter の `MEMBER_ENV` の ID と違うか、`MEMBER_ENV=admin` では資格情報のアカウントが組織の管理アカウントでないか、その管理アカウントに組織へ共有するアカウントの ID の parameter が無いか、その parameter に宣言のメンバーの env がすべては無いか、アカウントが ACTIVE でなければ、GuardDuty を読まずに止まる。`guardduty-check` も、アカウントを名前でなく同じ parameter の ID で env に対応づける。使うリージョンだけを読み、ほかのリージョンは読まない（メンバーの人の主体は、使うリージョンの外への要求を SCP に拒まれる。管理アカウントでは、宣言したリージョンだけを読む）
+   - `guardduty-member-check` の `✅` の条件: 使うリージョンのそれぞれで detector がちょうど1つ在って ENABLED、基礎の検知（`CLOUD_TRAIL`・`DNS_LOGS`・`FLOW_LOGS`）と宣言の保護プランと Runtime Monitoring の agent の管理が ENABLED、`AWSServiceRoleForAmazonGuardDuty` が在る（role の path は見ない）。`MEMBER_ENV=admin` の確かめは、同じ project の名前と構成の parameter を持つ別の組織の管理アカウントを、メンバーの確かめと同じく区別しない。policy の保護プランの key と、detector が返す feature の名前の対応は、AWS の文書に書かれていない。入口は名前の対応表を持ち、外れていれば、その保護プランの行が `❌` になり、読んだ名前が出る。そのときは対応表を直す変更を足す
    - 判定せずに出すもの: feature ごとの `ManagedBy` と、宣言に無い feature（`AI_ANALYST` など）
 4. 待つ上限は、付ける変更の apply の終わりから **24 時間**とする（3.16 の 5 と同じ考え。GuardDuty でこの組織が測った値は無い）。新しい組織の経路では、上の経路の説明のとおりアカウントごとに数える。上限を過ぎても `✅` にならないアカウントとリージョンがあれば、それを書いて次の付け先へ広げる変更を保留し、そのアカウントの CloudTrail で GuardDuty と IAM の service-linked role の操作を読む。付けは外さない。外しても GuardDuty は有効のまま残る（GuardDuty User Guide）
 5. 付け先を変える Pull Request に書くもの: 1 と 3 の出力（行を落とさずに）、apply の終わりの時刻と、アカウントごとに初めて `✅` になった時刻。Sandbox に先に付けた回の記録と、残りの付け先へ広げた回の記録は分けて書く
