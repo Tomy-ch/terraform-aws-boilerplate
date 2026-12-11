@@ -31,13 +31,13 @@ variable "publishers" {
   }
 }
 
-variable "alarm_name_prefix" {
-  description = "Topic へ通知できる CloudWatch の alarm の名前の接頭辞（例: `<project>-`）。publishers に cloudwatch を含むときだけ渡す。名前がこの接頭辞で始まらない alarm からの publish を Topic Policy の Deny が拒む。"
+variable "publisher_name_prefix" {
+  description = "Topic へ通知できる送り手（CloudWatch の alarm、EventBridge の rule、Budgets の budget）の名前の接頭辞（例: `<project>-`）。publishers に budgets・cloudwatch・events のどれかを含むときだけ渡す。名前がこの接頭辞で始まらない送り手からの publish を、送り手ごとの Topic Policy の Deny が拒む。costalerts は名前で限らない。"
   type        = string
   default     = null
 
   validation {
-    condition     = var.alarm_name_prefix == null || can(regex("^[A-Za-z0-9_-]{0,254}-$", var.alarm_name_prefix))
-    error_message = "alarm_name_prefix は英数字・_・- だけで、- で終わる 255 文字以下にしてください。"
+    condition     = var.publisher_name_prefix == null || can(regex("^[A-Za-z0-9_-]{0,62}-$", var.publisher_name_prefix))
+    error_message = "publisher_name_prefix は英数字・_・- だけで、- で終わる 63 文字以下にしてください。"
   }
 }

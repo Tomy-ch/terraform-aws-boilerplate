@@ -28,10 +28,11 @@ usecase_names := {
 	"private-aws-access": {},
 	"image-registry": {},
 	"ops-notification": {},
+	"security-tooling": {},
 }
 
-# 決定24 の audit-evidence の項と private-aws-access の項と image-registry の項と ops-notification の項、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
-uncleaned := {"audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification"}
+# deployment-identity/ADR-0201 決定24・25を参照。
+uncleaned := {"audit-evidence", "account-baseline", "private-aws-access", "image-registry", "ops-notification", "security-tooling"}
 
 in_module(a) if {
 	is_string(a)
@@ -312,13 +313,41 @@ schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [partition, accoun
 
 chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
 
+events_resident := [sprintf("arn:%s:events:*:%s:rule/%s-*", [partition, account, project])]
+
+sqs_resident := [sprintf("arn:%s:sqs:*:%s:%s-*", [partition, account, project])]
+
 resident_denied(kind) if {
-	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": sns_resident, "schedule": schedule_resident, "chat": chat_resident}
+	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": sns_resident, "schedule": schedule_resident, "chat": chat_resident, "rule": events_resident, "queue": sqs_resident}
 	k == kind
 	some s in denials
 	unconditioned(s)
-	covers(s, "*")
+	integration.all_actions(s)
 	has_resources(s, required)
+}
+
+# inline policy の Deny は、検証の role と共有する常駐の Deny の一覧（決定24 の Deny）のどれかと、文の中身で同じでなければ
+# ならない。検証の role にだけ置く Deny（custom event bus の rule と、鍵の lockout の迂回）は、ここに置かない。
+expected_denial_shapes := {integration.denial_shape(x) | some x in integration.resident_denials_in(partition, account, project)} if {
+	names_known
+	is_object(tags)
+	is_string(object.get(tags, "usecase", null))
+}
+
+deny contains msg if {
+	is_set(expected_denial_shapes)
+	some i, s in statements
+	object.get(s, "Effect", null) != "Allow"
+	not integration.denial_shape(s) in expected_denial_shapes
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy の Deny（%s）が、決定24 の Deny の一覧のどの文とも、Effect・Action・NotAction・Resource・NotResource・Condition で同じではありません（検証の role にだけ置く Deny を含む）", [cfg.policy, integration.denial_label(i, s)])
+}
+
+deny contains msg if {
+	is_set(expected_denial_shapes)
+	present := {integration.denial_shape(s) | some s in statements; object.get(s, "Effect", null) != "Allow"}
+	some e in expected_denial_shapes
+	not e in present
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role で、inline policy に、決定24 の Deny（Action %v、NotAction %v、Resource %v、Condition %v）がありません", [cfg.policy, sort([a | some a in e.action]), sort([a | some a in e.notaction]), sort([r | some r in e.resource]), e.condition])
 }
 
 # EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
@@ -356,6 +385,8 @@ resident_shapes := {
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),
 	"schedule": sprintf("常駐の schedule group と schedule（%v）へのすべての Action の、すべての region での条件の無い Deny", [schedule_resident]),
 	"chat": sprintf("常駐の Slack の channel の構成（%v）へのすべての Action の、条件の無い Deny", [chat_resident]),
+	"rule": sprintf("常駐の EventBridge の rule（%v）へのすべての Action の、すべての region での条件の無い Deny", [events_resident]),
+	"queue": sprintf("常駐の SQS の queue（%v）へのすべての Action の、すべての region での条件の無い Deny", [sqs_resident]),
 	"S3": sprintf("常駐の Bucket とその object（%v）へのすべての Action の、条件の無い Deny", [s3_resident]),
 	"IAM": sprintf("常駐の role と policy（%v）へのすべての Action の、条件の無い Deny", [iam_resident]),
 	"alias": sprintf("常駐の alias（alias/%s-*）の %v の、すべての region での条件の無い Deny", [project, alias_actions]),
