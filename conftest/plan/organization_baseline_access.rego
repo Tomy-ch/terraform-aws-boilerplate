@@ -84,11 +84,10 @@ assume_role := object.get(access, "assume_role", {})
 
 assume_role_shape if {
 	is_object(assume_role)
-	object.keys(assume_role) == {"inline_policy", "permission_set", "role_name_suffix", "account"}
+	object.keys(assume_role) == {"inline_policy", "permission_set", "role_name_suffix"}
 	non_empty_string(assume_role.inline_policy)
 	non_empty_string(assume_role.permission_set)
 	assume_role.permission_set in object.keys(declared_sets)
-	non_empty_string(assume_role.account)
 	regex.match(`^[a-z][a-z0-9-]*$`, assume_role.role_name_suffix)
 }
 
@@ -546,25 +545,40 @@ assume_role_assignments := [rc |
 
 assume_role_targets := {rc.change.after.target_id | some rc in assume_role_assignments}
 
-# role を置くアカウントの ID。割当とは独立に、宣言のアカウント（organization_baseline.accounts）の resource から読む。
+# 調査用の role は security のアカウントにだけ在る（organization-baseline/ADR-0204 決定12）。その ID は、割当とは独立に、
+# 宣言 organization_baseline.accounts の security の address の aws_organizations_account から読む。
+assume_role_account_env := "security"
+
+assume_role_account_changes := [c |
+	address := object.get(object.get(object.get(ob, "accounts", {}), assume_role_account_env, {}), "address", "")
+	some c in lib.changes
+	c.rc.address == address
+	c.rc.type == "aws_organizations_account"
+]
+
 assume_role_account_id := id if {
 	declaration_shape
-	address := object.get(object.get(object.get(ob, "accounts", {}), assume_role.account, {}), "address", "")
-	ch := change_at(address)
-	known_in(ch, "id")
-	id := ch.after.id
+	count(assume_role_account_changes) == 1
+	some c in assume_role_account_changes
+	known_in(c.rc.change, "id")
+	id := c.rc.change.after.id
 	regex.match(`^[0-9]{12}$`, id)
 }
 
 deny contains msg if {
 	declaration_shape
 	not assume_role_account_id
-	msg := sprintf("[PLAN-IDC-06] 宣言 organization_baseline.accounts の %s のアカウントの ID が plan で決まりません", [assume_role.account])
+	msg := sprintf("[PLAN-IDC-06] 宣言 organization_baseline.accounts の %s のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", [assume_role_account_env])
 }
 
+# 件数は入力のファイルごとに数える。rc の集合にすると、別のファイルの同じ変更が1件にまとまる。
 deny contains msg if {
 	declaration_shape
-	count(assume_role_inline) != 1
+	count([c |
+		some c in lib.changes
+		c.rc.address == assume_role.inline_policy
+		c.rc.type == "aws_ssoadmin_permission_set_inline_policy"
+	]) != 1
 	msg := sprintf("[PLAN-IDC-06] 宣言した %s が、IAM Identity Center の inline policy として入力にちょうど1つありません", [assume_role.inline_policy])
 }
 

@@ -60,7 +60,7 @@ decl := {"deployment_identity": ci_decl, "organization_baseline": {
 			some k, v in sets
 		},
 		"inline_policy": inline_address,
-		"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader", "account": "security"},
+		"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader"},
 		"protected_resources": protected_resources,
 	},
 	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": region_not_actions},
@@ -893,7 +893,8 @@ test_violation_assume_role_group_on_management if {
 }
 
 test_pass_assume_role_two_groups_on_security if {
-	a := assignment("security/audit_reader/operators", "audit_reader", "GROUP", "222222222222")
+	base := assignment("security/audit_reader/operators", "audit_reader", "GROUP", "222222222222")
+	a := object.union(base, {"change": object.union(base.change, {"after": object.union(base.change.after, {"principal_id": "00000000-0000-0000-0000-000000000002"})})})
 	msgs := messages(idc06_rcs(audit_statements, array.concat(valid_assignments, [a])))
 	not any_prefix(msgs, "[PLAN-IDC-06]")
 }
@@ -911,23 +912,23 @@ test_violation_assume_role_account_id_unknown if {
 	unknown := {"address": security_account_address, "type": "aws_organizations_account", "change": {"actions": ["create"], "after": {}, "after_unknown": {"id": true}}}
 	rs := array.concat([r | some r in valid_rcs; r.address != security_account_address], [unknown])
 	msgs := messages(rs)
-	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が plan で決まりません", msgs)
+	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", msgs)
 	fixture.has(idc06_message, msgs)
 }
 
 test_violation_assume_role_account_missing if {
 	rs := [r | some r in valid_rcs; r.address != security_account_address]
-	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が plan で決まりません", messages(rs))
+	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", messages(rs))
 }
 
 test_violation_assume_role_non_string_action if {
-	s := [object.union(audit_statements[0], {"Action": [1]})]
+	s := [object.union(audit_statements[0], {"Action": ["sts:AssumeRole", 1]})]
 	fixture.has(idc06_message, messages(idc06_rcs(s, valid_assignments)))
 }
 
 # 宣言の address が別の型の resource（permission set 本体）を指しても、00 の存在の検査だけで通さない。
 test_violation_assume_role_decl_points_to_other_type if {
-	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": ps_address("audit_reader"), "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader", "account": "security"}})
+	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": ps_address("audit_reader"), "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader"}})
 	d := object.union(object.remove(decl, ["organization_baseline"]), {"organization_baseline": object.union(object.remove(decl.organization_baseline, ["access"]), {"access": a})})
 	fixture.has(sprintf("[PLAN-IDC-06] 宣言した %s が、IAM Identity Center の inline policy として入力にちょうど1つありません", [ps_address("audit_reader")]), p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
 }
@@ -954,11 +955,22 @@ test_violation_decl_assume_role_missing if {
 }
 
 test_violation_decl_assume_role_unknown_set if {
-	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "power_user", "role_name_suffix": "security-sec-audit-reader", "account": "security"}})
+	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "power_user", "role_name_suffix": "security-sec-audit-reader"}})
 	fixture.has(shape_message, p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as with_access(a)
 }
 
 test_violation_decl_assume_role_extra_key if {
-	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader", "account": "security", "x": 1}})
+	a := object.union(object.remove(decl.organization_baseline.access, ["assume_role"]), {"assume_role": {"inline_policy": audit_inline_address, "permission_set": "audit_reader", "role_name_suffix": "security-sec-audit-reader", "x": 1}})
 	fixture.has(shape_message, p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as with_access(a)
+}
+
+test_violation_assume_role_account_other_type if {
+	other := change(security_account_address, "aws_organizations_organizational_unit", {"id": "222222222222"})
+	rs := array.concat([r | some r in valid_rcs; r.address != security_account_address], [other])
+	fixture.has("[PLAN-IDC-06] 宣言 organization_baseline.accounts の security のアカウントの ID が、aws_organizations_account の1つとして plan で決まりません", messages(rs))
+}
+
+test_violation_assume_role_inline_in_two_inputs if {
+	inp := array.concat(fixture.plan(valid_rcs), [{"path": "q.json", "contents": {"resource_changes": [audit_inline(audit_statements)]}}])
+	fixture.has(sprintf("[PLAN-IDC-06] 宣言した %s が、IAM Identity Center の inline policy として入力にちょうど1つありません", [audit_inline_address]), p.deny) with input as inp with data.policy_plan as decl
 }
