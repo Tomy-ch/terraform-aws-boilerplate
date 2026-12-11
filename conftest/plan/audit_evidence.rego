@@ -170,18 +170,251 @@ source_limited(s) if {
 }
 
 # 書き手はサービスだけで、各 Allow は要求元を wildcard と policy 変数の無い値で限る（confused deputy。ADR-0301 決定18）。
+# サービスのほかの Allow は、security の調査用の role の読み取りの2文だけ（audit-evidence/ADR-0102 決定2）。
 deny contains msg if {
 	some s in statements
 	s.Effect == "Allow"
 	not service_only(s)
-	msg := sprintf("[PLAN-AUDIT-02] %s の Allow %v が、サービス principal だけを名指していません", [address("bucket_policy"), object.get(s, "Sid", "")])
+	not reader_statement(s)
+	msg := sprintf("[PLAN-AUDIT-02] %s の Allow %v が、サービス principal だけを名指す文でも、調査用の role の読み取りの文でもありません", [address("bucket_policy"), object.get(s, "Sid", "")])
 }
 
 deny contains msg if {
 	some s in statements
 	s.Effect == "Allow"
+	not reader_statement(s)
 	not source_limited(s)
 	msg := sprintf("[PLAN-AUDIT-02] %s の Allow %v が、aws:SourceArn か aws:SourceAccount で要求元を wildcard と policy 変数の無い値に限っていません", [address("bucket_policy"), object.get(s, "Sid", "")])
+}
+
+# 調査用の role の読み取りの文。Principal は、Bucket のアカウントの外の、<project>-security-sec-audit-reader の role 1つ。
+# Condition と Not* を持たず、一覧の文は Bucket に、読み取りの文は AWSLogs/ の下に限る。
+reader_shapes := {
+	"AuditReaderListBucket": {"actions": {"s3:listbucket", "s3:listbucketversions"}, "resource": bucket_arn},
+	"AuditReaderGetObjects": {"actions": {"s3:getobject", "s3:getobjectversion"}, "resource": sprintf("%s/AWSLogs/*", [bucket_arn])},
+}
+
+bucket_account := m[1] if {
+	some m in regex.find_all_string_submatch_n(`-([0-9]{12})-[a-z0-9-]+-an$`, bucket_arn, 1)
+}
+
+reader_role(s) := a if {
+	is_object(s.Principal)
+	object.keys(s.Principal) == {"AWS"}
+	xs := lib.as_array(s.Principal.AWS)
+	count(xs) == 1
+	a := xs[0]
+	is_string(a)
+	m := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):role/[a-z0-9]{1,35}-security-sec-audit-reader$`, a, 1)
+	count(m) == 1
+	m[0][1] != bucket_account
+}
+
+reader_statement(s) if {
+	shape := reader_shapes[object.get(s, "Sid", "")]
+	object.keys(s) == {"Sid", "Effect", "Principal", "Action", "Resource"}
+	s.Effect == "Allow"
+	reader_role(s)
+	{a | some a in lib.lower_all(s.Action)} == shape.actions
+	count(lib.as_array(s.Action)) == count(shape.actions)
+	lib.as_array(s.Resource) == [shape.resource]
+}
+
+bucket_readers := {reader_role(s) | some s in statements; reader_statement(s)}
+
+reader_sids := {s.Sid | some s in statements; reader_statement(s)}
+
+# 読み手の2文は揃って在り、同じ role を名指し、証跡の鍵の Key Policy の読み手の文と同じ role である（audit-evidence/ADR-0201
+# 決定6）。Key Policy の読み手の文は Sid でなく形で拾う: Bucket のアカウントの外の role を名指す Allow（Codex の推奨。#925）。
+key_reader_statements := [s |
+	some s in lib.statements(key_policy)
+	s.Effect == "Allow"
+	some a in lib.as_array(object.get(object.get(s, "Principal", {}), "AWS", []))
+	foreign_role(a)
+]
+
+foreign_role(a) if {
+	is_string(a)
+	m := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):role/`, a, 1)
+	count(m) == 1
+	m[0][1] != bucket_account
+}
+
+key_readers := {a |
+	some s in key_reader_statements
+	some a in lib.as_array(s.Principal.AWS)
+}
+
+# 期待の読み手は、保管庫の Bucket の名前（<project>-<env>-audit-<account>-<region>-an）から project と region を、Key Policy の
+# DescribeKey の文から組織のアカウントを取って組む（audit-evidence/ADR-0201 決定5・6）。
+bucket_parts := m[0] if {
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):s3:::([a-z0-9]+)-[a-z-]+-audit-[0-9]{12}-([a-z0-9-]+)-an$`, bucket_arn, 1)
+	count(m) == 1
+}
+
+expected_reader_name := sprintf("%s-security-sec-audit-reader", [bucket_parts[2]])
+
+expected_key_reader(arn) := {
+	"Effect": "Allow",
+	"Principal": {"AWS": [arn]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:ViaService": sprintf("s3.%s.amazonaws.com", [bucket_parts[3]])},
+		"StringLike": {"kms:EncryptionContext:aws:s3:arn": [sprintf("%s/AWSLogs/*", [bucket_arn])]},
+	},
+}
+
+key_reader_ok(s) if {
+	ps := lib.as_array(s.Principal.AWS)
+	count(ps) == 1
+	ps[0] == expected_reader_arn
+	normalized := object.union(object.remove(s, ["Sid", "Principal", "Action", "Condition"]), {
+		"Principal": {"AWS": ps},
+		"Action": one_action(s),
+		"Condition": object.union(s.Condition, {
+			"StringEquals": {"kms:ViaService": one_value(s.Condition.StringEquals["kms:ViaService"])},
+			"StringLike": {"kms:EncryptionContext:aws:s3:arn": lib.as_array(s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"])},
+		}),
+	})
+	normalized == expected_key_reader(ps[0])
+}
+
+one_action(s) := xs[0] if {
+	xs := lib.as_array(s.Action)
+	count(xs) == 1
+}
+
+one_value(v) := xs[0] if {
+	xs := lib.as_array(v)
+	count(xs) == 1
+}
+
+deny contains msg if {
+	some s in key_reader_statements
+	not key_reader_ok(s)
+	msg := sprintf("[PLAN-AUDIT-05] %s の別のアカウントの role の文 %v が、DescribeKey を許す組織のアカウントの、Bucket の名前の project の <project>-security-sec-audit-reader の1つに、Bucket の region の S3 を経た保管庫の AWSLogs/* の kms:Decrypt だけを許す形ではありません", [address("key_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	count(key_reader_statements) > 1
+	msg := sprintf("[PLAN-AUDIT-05] %s の別のアカウントの role の文が %d 件です（1件まで）", [address("key_policy"), count(key_reader_statements)])
+}
+
+deny contains msg if {
+	some s in statements
+	reader_statement(s)
+	not reader_role(s) == expected_reader_arn
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %v の role が、期待の読み手の role ではありません", [address("bucket_policy"), s.Sid])
+}
+
+# 期待の読み手のアカウントは、照らす policy と独立した値から取る（Codex の推奨。#925）。root ごとの固定の宣言
+# （audit_evidence_reader.fixed。reference の root）か、同じ root の plan が読んだ共有のアカウントの一覧の data source の値
+# （audit_evidence_reader.shared。env の root）。どちらも読めなければ、読み手の文を受けない。
+reader_decl := object.get(data.policy_plan, "audit_evidence_reader", null)
+
+reader_decl_ok if {
+	is_object(reader_decl)
+	object.keys(reader_decl) == {"fixed", "shared", "optional_roots"}
+	is_object(reader_decl.fixed)
+	every _, v in reader_decl.fixed {
+		is_string(v)
+		regex.match(`^[0-9]{12}$`, v)
+	}
+	is_object(reader_decl.shared)
+	object.keys(reader_decl.shared) == {"address", "key", "roots"}
+	is_string(reader_decl.shared.address)
+	is_string(reader_decl.shared.key)
+	is_array(reader_decl.shared.roots)
+	every r in reader_decl.shared.roots { is_string(r) }
+	is_array(reader_decl.optional_roots)
+	every r in reader_decl.optional_roots { is_string(r) }
+}
+
+# 宣言が無いことも形の誤りとして落とす。保管庫を持つ root は、既定で読み手を必ず置く（宣言を縮めると検査が強まる向き）。
+deny contains msg if {
+	after("bucket_policy")
+	not reader_decl_ok
+	msg := "[PLAN-AUDIT-02] 宣言 audit_evidence_reader が無いか、root の名前から 12 桁のアカウントの ID への fixed と、address・key・roots を持つ shared と、root の名前の配列の optional_roots だけを持つ object ではありません"
+}
+
+# 照らす Bucket Policy の入力のファイル（パスそのもの）と、その root の名前。
+policy_path := c.path if {
+	some c in lib.changes
+	c.rc.address == address("bucket_policy")
+}
+
+policy_root := lib.root_name(policy_path)
+
+expected_reader_account := v if {
+	reader_decl_ok
+	v := reader_decl.fixed[policy_root]
+}
+
+# 共有のアカウントの一覧は、宣言した root の、照らす policy と同じ plan のファイルの prior_state の data だけから、ちょうど1件を読む
+# （ADR-0402 決定11 の保管庫の読み手の例外）。ほかの plan の値へは寄らない。
+shared_records := [r |
+	some f in input
+	f.path == policy_path
+	some r in object.get(object.get(object.get(object.get(f.contents, "prior_state", {}), "values", {}), "root_module", {}), "resources", [])
+	r.address == reader_decl.shared.address
+	object.get(r, "mode", "") == "data"
+]
+
+expected_reader_account := v if {
+	reader_decl_ok
+	not reader_decl.fixed[policy_root]
+	policy_root in reader_decl.shared.roots
+	count(shared_records) == 1
+	r := shared_records[0]
+	is_string(object.get(object.get(r, "values", {}), "insecure_value", null))
+	json.is_valid(r.values.insecure_value)
+	v := json.unmarshal(r.values.insecure_value)[reader_decl.shared.key]
+	is_string(v)
+	regex.match(`^[0-9]{12}$`, v)
+}
+
+expected_reader_arn := sprintf("arn:%s:iam::%s:role/%s", [bucket_parts[1], expected_reader_account, expected_reader_name]) if {
+	expected_reader_account != bucket_account
+}
+
+# 保管庫を持つ root は、宣言 audit_evidence_reader.optional_roots に名指さない限り、読み手を必ず置く。読み手を外す退行を落とす。
+deny contains msg if {
+	reader_decl_ok
+	not policy_root in reader_decl.optional_roots
+	count([s | some s in statements; reader_statement(s)]) + count(key_reader_statements) == 0
+	msg := sprintf("[PLAN-AUDIT-02] root %s は optional_roots に無い、読み手を必ず置く root ですが、%s と %s に読み手の文がありません", [policy_root, address("bucket_policy"), address("key_policy")])
+}
+
+deny contains msg if {
+	count(bucket_readers) + count(key_reader_statements) > 0
+	not expected_reader_arn
+	msg := sprintf("[PLAN-AUDIT-02] %s と %s が読み手を名指しますが、期待の読み手のアカウント（宣言 audit_evidence_reader の、その root の固定値か、共有のアカウントの一覧の値）を読めないか、保管庫のアカウントと同じです", [address("bucket_policy"), address("key_policy")])
+}
+
+deny contains msg if {
+	some sid, _ in reader_shapes
+	n := count([s | some s in statements; reader_statement(s); s.Sid == sid])
+	n > 1
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文 %s が %d 件です（1件まで）", [address("bucket_policy"), sid, n])
+}
+
+deny contains msg if {
+	count(reader_sids) > 0
+	reader_sids != {sid | some sid, _ in reader_shapes}
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文が %v だけで、一覧と読み取りの2文が揃っていません", [address("bucket_policy"), sort(reader_sids)])
+}
+
+deny contains msg if {
+	count(bucket_readers) > 1
+	msg := sprintf("[PLAN-AUDIT-02] %s の調査用の role の読み取りの文が、別々の role %v を名指しています", [address("bucket_policy"), sort(bucket_readers)])
+}
+
+deny contains msg if {
+	bucket_policy
+	key_policy
+	bucket_readers != key_readers
+	msg := sprintf("[PLAN-AUDIT-05] %s が読み取りを許す調査用の role %v と、%s が復号を許す別のアカウントの role %v が一致しません", [address("bucket_policy"), sort(bucket_readers), address("key_policy"), sort(key_readers)])
 }
 
 # Deny は principal の例外を持たない。9文の形は Bucket の ARN と既定の保持から決まる（audit-evidence/ADR-0102 決定1）。
