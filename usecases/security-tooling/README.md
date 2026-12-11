@@ -67,6 +67,7 @@ Access Analyzer（組織）と Security Hub は、このユースケースが持
 
 - ログの所在: 組織のすべてのアカウントの管理イベントは、`log_group_arn` の Log Group と、`audit-evidence` の Bucket が持つ
 - 基盤系アラームの通知先 Topic ARN: `notify_topic_arn` で受ける
+- `ops-notification` の Topic Policy は、名前が `<project>-` で始まらない alarm と EventBridge の rule からの通知を拒む。alarm と rule の名前はその接頭辞で始まる（`conftest/plan` の `PLAN-ALARM-02` と `PLAN-SNSNAME-02` が同じ plan で見る）
 - `dlq_reader_permission_set_name` に渡す permission set の名前を変える変更は、渡す側（`env/security`）を同じ変更で直す。直さなければ、読み手が誰にも当たらない（organization-baseline/ADR-0204 決定7）
 - `audit_reader_permission_set_name` に渡す permission set の名前は、`organization-baseline` の permission set `audit_reader` の名前と同じにする。違えば、調査用の role を誰も引き受けられない
 
