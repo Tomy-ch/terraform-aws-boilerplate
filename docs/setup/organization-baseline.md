@@ -325,7 +325,7 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 | `<project>-terraform-plan-temp` | `<project>-terraform-plan` | 手順9 の `PROFILE`、「plan と apply の全文を読む」 |
 | `<project>-org-admin-temp-sso` | `<project>-organization-admin` | 管理アカウントの手順9 の `DENY_PROFILES` だけ |
 
-`make` の入口は `AWS_CONFIG_FILE`・`AWS_SHARED_CREDENTIALS_FILE` を外して動くので、別の設定ファイルには置けない。
+`make` の入口は `AWS_CONFIG_FILE`・`AWS_SHARED_CREDENTIALS_FILE` を外して動くので、別の設定ファイルには置けない。下の手順は、その2つの環境変数を外したシェルで打つ（外さないと、`aws configure set` と確かめが入口と違うファイルを見る）。
 
 1. 同じ名前の節が `~/.aws/config` と `~/.aws/credentials` に無いことを確かめる。在れば、前の後始末の残りなので先に消す
 2. `aws sso login` 済みの端末で、名前・role ごとに次を打つ。`<アカウントID>` は、そのアカウントの `<project>-read-only` の profile の `aws configure get sso_account_id --profile <その profile>` の値である。管理アカウントの `<project>-org-admin-temp-sso` は、`<アカウントID>` に管理アカウントを入れる
@@ -339,7 +339,7 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 
    別のアカウントへ移るときは、`sso_account_id` だけを打ち直す
 3. 終えたら、`~/.aws/config` から `[profile <名前>]` の節を消す（`aws` に節を消すコマンドは無い）。SSO から取った role の資格情報は `~/.aws/cli/cache` に残り、permission set のセッションの長さが過ぎるまで使えるので、`~/.aws/cli/cache` の file もすべて消す（ほかの profile の分は、次の呼び出しで取り直す）
-4. `aws configure list-profiles | grep -E 'terraform-plan-temp|org-admin-temp'` が何も出さないことを確かめる
+4. `aws configure list-profiles | grep -E '^[0-9]{12}_|terraform-plan-temp|org-admin-temp'` が何も出さないことを確かめる。ポータルの既定の名前（`<アカウント ID>_<permission set>`）の節が出たら、前の Access keys の写しの残りなので消す
 
 ### 3.13 Identity Center の user が MFA を失ったとき
 
