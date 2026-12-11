@@ -1321,7 +1321,7 @@ run "member_accounts" {
       dev           = ["tabp-dev", "dev@example.com", "ou-exam-nonprodx"]
       stg           = ["tabp-stg", "stg@example.com", "ou-exam-nonprodx"]
       prd           = ["tabp-prd", "prd@example.com", "ou-exam-prodprod"]
-      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-stagingx"]
+      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-sandboxx"]
     }
     error_message = "メンバーアカウントの名前・メール・所属の OU が、対応表と parameter から組まれていません。"
   }
