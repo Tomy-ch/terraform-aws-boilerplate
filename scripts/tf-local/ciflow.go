@@ -67,7 +67,6 @@ const (
 	stepCIPermissions = "bootstrap-check-plan-permissions"
 	// bootstrapCheckBin は、make が build する bootstrap-check の置き場（リポジトリ直下からの相対パス）。
 	bootstrapCheckBin = "tmp/bin/bootstrap-check"
-	// permissionsDetail は、bootstrap-check が aws の error の文そのものを書く、作業ディレクトリの中のファイル。
 	permissionsDetail = "detail.txt"
 	// permissionsEnv は、権限の段が要る env。bootstrap-check の名前は <project>-admin を前提にし、admin を表す共有の宣言は無い。
 	permissionsEnv = "admin"
@@ -91,17 +90,18 @@ const (
 )
 
 var (
-	errCIState          = xerrors.New("❌ CI の入口の state を読めません")
-	errCIInit           = xerrors.New("❌ init が失敗しました。全文はランナーの外に出しません")
-	errCIHeader         = xerrors.New("❌ plan した commit の行を読めません")
-	errCIPolicy         = xerrors.New("❌ Policy を通りません（理由は上の行）")
-	errCIUpload         = xerrors.New("❌ 全文を出力の Bucket に置けません")
-	errCIUnfinish       = xerrors.New("❌ 終わっていない段があります")
-	errCINotEstablished = xerrors.New("❌ 失敗した段が判定まで届いていません（道具を起動できない、値を決められないなど）")
-	errCIFailed         = xerrors.New("❌ 全文は上の key にあります")
-	errCIPermissions    = xerrors.New("❌ CI の role の権限が表と一致しません（理由は上の行）")
-	errCIPermissionsRun = xerrors.New("❌ CI の role の権限を評価できません（理由は上の行）")
-	errCIOutput         = xerrors.New("❌ job summary か GITHUB_OUTPUT に書けません")
+	errCIState           = xerrors.New("❌ CI の入口の state を読めません")
+	errCIInit            = xerrors.New("❌ init が失敗しました。全文はランナーの外に出しません")
+	errCIHeader          = xerrors.New("❌ plan した commit の行を読めません")
+	errCIPolicy          = xerrors.New("❌ Policy を通りません（理由は上の行）")
+	errCIUpload          = xerrors.New("❌ 全文を出力の Bucket に置けません")
+	errCIUnfinish        = xerrors.New("❌ 終わっていない段があります")
+	errCINotEstablished  = xerrors.New("❌ 失敗した段が判定まで届いていません（道具を起動できない、値を決められないなど）")
+	errCIFailed          = xerrors.New("❌ 全文は上の key にあります")
+	errCIPermissions     = xerrors.New("❌ CI の role の権限が表と一致しません（理由は上の行）")
+	errCIPermissionsRun  = xerrors.New("❌ CI の role の権限を評価できません（理由は上の行）")
+	errPermissionsDetail = xerrors.New("bootstrap-check の aws の error の文を全文へ足せません")
+	errCIOutput          = xerrors.New("❌ job summary か GITHUB_OUTPUT に書けません")
 )
 
 // ciState は、段の間で運ぶ値です。アカウント ID を含むので、所有者だけが読める権限で書きます。
@@ -893,9 +893,10 @@ func ciPermissionsStep(args []string, d deps, stdout io.Writer) (string, error) 
 
 // ciRunPermissions は、plan の JSON と Policy Test の宣言（出力の鍵の作成の宣言を bootstrap-check が読む）を作業ディレクトリへ
 // 写し、bootstrap-check を project と region の operand で
-// 1回だけ起動します。bootstrap-check の出力（区分ごとの件数と NG の行だけ）は、12桁の数字を伏せてから stdout と stderr へ
+// 1回だけ起動します。bootstrap-check の出力は、12桁の数字を伏せてから stdout と stderr へ
 // 出します（bootstrap-check も伏せる。二重の守り）。bootstrap-check が書いた aws の error の文は全文へ足し、ログには
-// 在ることだけを出します（ADR-0602 決定13）。起動できない・シグナルで終わったときは評価できなかったとします。
+// 在ることだけを出します（ADR-0602 決定13）。起動できない・シグナルで終わったときは評価できなかったとし、その文を
+// 全文へ足せないときは、一致なら評価できなかった、不一致ならその判定に足します。
 func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) error {
 	if !tokenPattern.MatchString(s.Project) {
 		return xerrors.Wrapf(errToken, "project %q", s.Project)
@@ -923,19 +924,20 @@ func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) 
 	if _, werr := io.WriteString(d.stderr, maskDigits(errOut.String())); werr != nil {
 		return werr
 	}
-	if derr := appendPermissionsDetail(s, filepath.Join(work, permissionsDetail), stdout); derr != nil {
-		return errors.Join(errCIPermissionsRun, derr)
-	}
+	derr := appendPermissionsDetail(s, filepath.Join(work, permissionsDetail), stdout)
 	if err != nil {
-		return errors.Join(errCIPermissionsRun, xerrors.Wrap(err, "bootstrap-check"))
+		return errors.Join(errCIPermissionsRun, xerrors.Wrap(err, "bootstrap-check"), derr)
 	}
 	switch code {
 	case 0:
+		if derr != nil {
+			return errors.Join(errCIPermissionsRun, derr)
+		}
 		return nil
 	case 1:
-		return errCIPermissions
+		return errors.Join(errCIPermissions, derr)
 	default:
-		return xerrors.Wrapf(errCIPermissionsRun, "bootstrap-check の終了コード %d", code)
+		return errors.Join(xerrors.Wrapf(errCIPermissionsRun, "bootstrap-check の終了コード %d", code), derr)
 	}
 }
 

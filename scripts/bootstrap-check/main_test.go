@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -314,14 +316,15 @@ func Test_finish(t *testing.T) {
 		err  error
 		want string
 	}{
-		"実 plan の一致は何も足さない":      {false, nil, ""},
-		"実 plan の差分は何も足さない":      {false, errMismatch, ""},
-		"実 plan の検証不能は理由だけを足す":   {false, errPlanJSON, errPlanJSON.Error() + "\n"},
-		"mock の一致は ✅ を足す":        {true, nil, mockMatched + "\n"},
-		"mock の差分は ❌ の差分の行を足す":   {true, errMismatch, mockMismatch + "\n"},
-		"mock の検証不能は理由の後に ❌ を足す": {true, errPlanJSON, errPlanJSON.Error() + "\n" + mockUnverifiable + "\n"},
-		"読むだけでない操作は理由を足す":        {false, errNotReadOnly, errNotReadOnly.Error() + "\n"},
-		"表の誤りは理由を足す":             {false, errBadStep, errBadStep.Error() + "\n"},
+		"実 plan の一致は何も足さない":                {false, nil, ""},
+		"実 plan の差分は何も足さない":                {false, errMismatch, ""},
+		"実 plan の検証不能は理由だけを足す":             {false, errPlanJSON, errPlanJSON.Error() + "\n"},
+		"mock の一致は ✅ を足す":                  {true, nil, mockMatched + "\n"},
+		"mock の差分は ❌ の差分の行を足す":             {true, errMismatch, mockMismatch + "\n"},
+		"mock の検証不能は理由の後に ❌ を足す":           {true, errPlanJSON, errPlanJSON.Error() + "\n" + mockUnverifiable + "\n"},
+		"読むだけでない操作は理由を足す":                  {false, errNotReadOnly, errNotReadOnly.Error() + "\n"},
+		"表の誤りは理由を足す":                       {false, errBadStep, errBadStep.Error() + "\n"},
+		"差分に -detail の書き込みの失敗が伴えば、その失敗を足す": {false, errors.Join(errMismatch, errPlanPermDetail), errPlanPermDetail.Error() + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -333,6 +336,52 @@ func Test_finish(t *testing.T) {
 			assert.Equal(t, tc.want, out.String())
 		})
 	}
+}
+
+func Test_writeNew(t *testing.T) {
+	t.Parallel()
+
+	t.Run("新しいファイルを perm で作って書く", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "detail.txt")
+
+		require.NoError(t, writeNew(path, []byte("x\n"), 0o600))
+
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "x\n", string(raw))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("既に在るファイルには書かず、中身を変えない", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "detail.txt")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+
+		require.ErrorIs(t, writeNew(path, []byte("new"), 0o600), os.ErrExist)
+
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "old", string(raw))
+	})
+
+	t.Run("symlink を辿って書かない", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target")
+		link := filepath.Join(dir, "detail.txt")
+		require.NoError(t, os.Symlink(target, link))
+
+		require.ErrorIs(t, writeNew(link, []byte("new"), 0o600), os.ErrExist)
+
+		_, err := os.Stat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }
 
 // executeSetup は、実 plan の引数と、期待値を差し込んだ依存を返す。

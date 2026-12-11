@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"terraform-aws-boilerplate/scripts/lib/anomaly"
@@ -107,7 +108,7 @@ func parseAccountArgs(args []string) (accountOptions, error) {
 
 // query は、aws の呼び出しに --output と --region を付けて起動し、同じ引数の結果を使い回す。terse なら、失敗の理由に
 // stderr の文を使わず、許可の文法に当たる欄だけを使う（公開されるログに出す経路で使う。ADR-0602 決定13）。detail が
-// 在れば、terse で使わなかった stderr の文を、同じ文を1度だけ書く。
+// 在れば、terse の失敗の stderr の文全体（前後の空白を除く）を、同じ文は1度だけ書く。
 type query struct {
 	aws    awsFunc
 	region string
@@ -166,9 +167,8 @@ func (q *query) object(args ...string) (map[string]any, string, error) {
 	return v, "", nil
 }
 
-// failure は、aws の失敗の stderr から理由に使う文。terse なら、aws CLI の error の文の固定の位置から取った欄
-// （publicdiag.CLI）のうち許可の文法に当たるものだけを、診断の行の接頭辞を外して返す。読めなければ、文を出さないことを
-// 述べる。stderr の文そのものは detail へ書く。
+// failure は、aws の失敗の stderr から理由に使う文で、terse でなければ最初の空でない行。terse なら許可の文法に当たる
+// 欄と伏せた欄の数だけを返し、欄を取れなくても stderr の文へは戻らない。
 func (q *query) failure(stderr string) string {
 	if !q.terse {
 		return firstLine(stderr)
@@ -176,20 +176,23 @@ func (q *query) failure(stderr string) string {
 
 	q.keep(stderr)
 
-	fields, ok := publicdiag.CLI(stderr)
-	if !ok {
-		return "エラーの文は出さない"
+	if strings.TrimSpace(stderr) == "" {
+		return "stderr は空"
 	}
 
-	line, _ := publicdiag.Format(fields...)
-	if line == "" {
-		return "エラーの文は出さない"
+	fields, ok := publicdiag.CLI(stderr)
+	if !ok {
+		fields = []publicdiag.Field{{Name: "kind", Value: "cli"}, {Name: "masked", Value: "1"}}
+	}
+
+	line, masked := publicdiag.Format(fields...)
+	if masked > 0 {
+		line, _ = publicdiag.Format(append(fields, publicdiag.Field{Name: "masked", Value: strconv.Itoa(masked)})...)
 	}
 
 	return strings.TrimPrefix(line, publicdiag.Prefix)
 }
 
-// keep は、stderr の文を detail へ書く。detail が無いか、空白だけか、同じ文を書いた後なら書かない。
 func (q *query) keep(stderr string) {
 	text := strings.TrimSpace(stderr)
 	if q.detail == nil || text == "" || q.kept[text] {

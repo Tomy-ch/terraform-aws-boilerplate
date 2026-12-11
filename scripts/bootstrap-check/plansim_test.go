@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (
@@ -1890,7 +1892,9 @@ func Test_checkPlanPermissions(t *testing.T) {
 
 		f, d := setup(t, identityPlanChanges(), nil)
 		deniedSimulate(f)
-		d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+		d.writeFile = func(string, []byte, os.FileMode) error {
+			return xerrors.Wrap(os.ErrPermission, "open /secret/ops@example.test/detail.txt")
+		}
 		o := opts
 		o.detail = "detail.txt"
 
@@ -1899,6 +1903,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		require.ErrorIs(t, err, errPlanPermDetail)
 		require.ErrorIs(t, err, errMismatch)
 		assert.Equal(t, 1, exitCode(err))
+		assert.NotContains(t, err.Error(), "/secret")
 	})
 
 	t.Run("sts の Account が12桁の数字でなければ errNoAccount で、その値を出さない", func(t *testing.T) {

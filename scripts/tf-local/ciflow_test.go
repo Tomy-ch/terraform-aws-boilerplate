@@ -1267,15 +1267,28 @@ func Test_ciRunPermissions(t *testing.T) {
 		assert.NotContains(t, out.String(), "arn:")
 	})
 
-	t.Run("子が書いた aws の error の文を全文へ足せなければ、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {
+	t.Run("子が一致で終わり、aws の error の文を全文へ足せなければ、評価できなかったとして終了コード 2 で、パスを出さない", func(t *testing.T) {
 		t.Parallel()
 		tool, _ := fakeFlow(t, map[string]string{"permissions.detail": "x\n"})
 		s := state(t)
 		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
 		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissionsRun)
-		require.ErrorIs(t, err, os.ErrNotExist)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotContains(t, err.Error(), "none")
 		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("子が不一致で終わり、aws の error の文を全文へ足せなければ、不一致の判定を残して終了コード 1", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": "1", "permissions.detail": "x\n"})
+		s := state(t)
+		s.Out = filepath.Join(t.TempDir(), "none", "o.txt")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
+		require.ErrorIs(t, err, errCIPermissions)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotErrorIs(t, err, errCIPermissionsRun)
+		assert.Equal(t, 1, exitCode(err))
 	})
 
 	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {

@@ -575,7 +575,7 @@ func Test_appendPermissionsDetail(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "detail.txt")
 		require.NoError(t, os.Mkdir(dir, 0o700))
 
-		require.Error(t, appendPermissionsDetail(ciState{Out: fileWith(t, "")}, dir, &bytes.Buffer{}))
+		require.ErrorIs(t, appendPermissionsDetail(ciState{Out: fileWith(t, "")}, dir, &bytes.Buffer{}), errPermissionsDetail)
 	})
 
 	t.Run("全文を開けなければ失敗し、ログに出さない", func(t *testing.T) {
@@ -583,7 +583,9 @@ func Test_appendPermissionsDetail(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, appendPermissionsDetail(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, fileWith(t, detail), &out), os.ErrNotExist)
+		err := appendPermissionsDetail(ciState{Out: filepath.Join(t.TempDir(), "none", "o.txt")}, fileWith(t, detail), &out)
+		require.ErrorIs(t, err, errPermissionsDetail)
+		assert.NotContains(t, err.Error(), "none")
 		assert.Empty(t, out.String())
 	})
 

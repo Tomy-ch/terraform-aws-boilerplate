@@ -21,9 +21,9 @@
 //	    Bucket Policy の文書の出所（既定は live）。何も作らず、何も変えない
 //	bootstrap-check plan-permissions -plan <terraform show -json の出力> -decl <conftest/plan/decl.json> -project <project> -region <region> [-detail <file>]
 //	    identity root の plan の CI の role の policy の文書を、permissions と同じ表で simulate-custom-policy にかける。
-//	    CI の plan の job（tf-local ci-permissions）が plan の role の資格情報で起動する。出力は区分ごとの件数と NG の行だけで、
-//	    resource の ARN と context の値を出さない。aws の失敗は許可の文法に当たる欄だけを出し、error の文そのものは
-//	    -detail のファイルへ書く。何も作らず、何も変えない
+//	    CI の plan の job（tf-local ci-permissions）が plan の role の資格情報で起動する。AWS の resource は変えない。
+//	    出力に resource の ARN と context の値を出さない。aws の失敗は許可の文法に当たる欄だけを出し、error の文そのものは
+//	    -detail を渡したときだけそのファイルへ書く
 //
 // 終了コードは、0 が一致、1 が差分あり、2 が検証できない（引数の誤りを含む）。出力は標準出力にまとめ、
 // 12桁の数字（アカウント ID）は伏せる。出すのは resource address と変更の種類だけで、属性の値は出さない。
@@ -31,10 +31,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -76,8 +78,25 @@ type deps struct {
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now, writeFile: os.WriteFile,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now, writeFile: writeNew,
 	}))
+}
+
+// writeNew は、path を新しく作って data を書く。既に在るファイルと symlink には書かない（中身と権限を引き継がない）。
+func writeNew(path string, data []byte, perm os.FileMode) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+
+	f, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return errors.Join(err, root.Close())
+	}
+
+	_, werr := f.Write(data)
+
+	return errors.Join(werr, f.Close(), root.Close())
 }
 
 // execute は、判定の出力を伏せてから stdout へ書き、終了コードを返す。出力を書けなかったときは、
@@ -253,6 +272,10 @@ func finish(out io.Writer, mock bool, err error) error {
 			fmt.Fprintln(out, mockMatched)
 		}
 	case xerrors.Is(err, errMismatch):
+		if xerrors.Is(err, errPlanPermDetail) {
+			fmt.Fprintln(out, errPlanPermDetail)
+		}
+
 		if mock {
 			fmt.Fprintln(out, mockMismatch)
 		}

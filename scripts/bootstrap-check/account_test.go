@@ -502,11 +502,13 @@ func Test_query_failure(t *testing.T) {
 		"terse で、context の entry・ARN・12桁の数字を含む本文を出さない": {true, validation, "kind=cli; operation=SimulateCustomPolicy; code=ValidationError"},
 		"terse の AccessDenied は、拒否された Action と理由の種類を足す": {true, denied,
 			"kind=cli; operation=SimulateCustomPolicy; code=AccessDenied; action=iam:SimulateCustomPolicy; reason=implicit:identity-based"},
-		"terse で operation の文が無ければ、文を出さないことを述べる": {true, "An error occurred (Throttling)", "エラーの文は出さない"},
-		"terse でエラーコードが無ければ、文を出さないことを述べる":        {true, "arn:aws:iam::123456789012:role/x", "エラーの文は出さない"},
-		"terse で code が許可の文法に当たらなければ、文を出さないことを述べる": {true,
-			"An error occurred (" + strings.Repeat("A", 65) + ") when calling the X operation: y", "エラーの文は出さない"},
-		"terse で stderr が空": {true, "", "エラーの文は出さない"},
+		"terse で operation の文が無ければ、本文を出さずに伏せた欄を1と数える": {true, "An error occurred (Throttling)", "kind=cli; masked=1"},
+		"terse でエラーコードが無ければ、本文を出さずに伏せた欄を1と数える":        {true, "arn:aws:iam::123456789012:role/x", "kind=cli; masked=1"},
+		"terse で code が文法の長さを超えれば、文の形に当たらないとして伏せた欄を1と数える": {true,
+			"An error occurred (" + strings.Repeat("A", 65) + ") when calling the X operation: y", "kind=cli; masked=1"},
+		"terse で code が12桁の数字を含めば、その欄を伏せて数を足す": {true,
+			"An error occurred (Error123456789012) when calling the X operation: y", "kind=cli; operation=X; masked=1"},
+		"terse で stderr が空白だけなら、空と述べる": {true, " \n", "stderr は空"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -523,7 +525,7 @@ func Test_query_failure(t *testing.T) {
 					assert.NotContains(t, got, v)
 				}
 
-				if got != "エラーの文は出さない" {
+				if got != "stderr は空" {
 					assert.True(t, publicdiag.Valid(publicdiag.Prefix+got), got)
 				}
 			}

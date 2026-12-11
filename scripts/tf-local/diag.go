@@ -364,12 +364,8 @@ func appendPermissionsDetail(s ciState, path string, stdout io.Writer) error {
 	if errors.Is(err, os.ErrNotExist) || (err == nil && len(raw) == 0) {
 		return nil
 	}
-	if err != nil {
-		return xerrors.Wrap(err, "bootstrap-check の aws の error の文")
-	}
-
-	if err := appendHidden(s, "bootstrap-check の aws の error の文:\n"+string(raw)); err != nil {
-		return err
+	if err != nil || appendHidden(s, "bootstrap-check の aws の error の文:\n"+string(raw)) != nil {
+		return errPermissionsDetail
 	}
 
 	_, err = io.WriteString(stdout, "bootstrap-check の aws の error の文は全文にあります\n")
