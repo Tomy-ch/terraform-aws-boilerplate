@@ -19,3 +19,14 @@ variable "heartbeat_role_arn" {
     error_message = "heartbeat_role_arn は role の ARN（arn:<partition>:iam::<account>:role/<name>）にしてください。"
   }
 }
+
+variable "alarm_name_prefix" {
+  description = "Topic へ通知できる CloudWatch の alarm の名前の接頭辞（`<project>-`）。名前がこの接頭辞で始まらない alarm からの publish を Topic Policy の Deny が拒む。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{0,254}-$", var.alarm_name_prefix))
+    error_message = "alarm_name_prefix は英数字・_・- だけで、- で終わる 255 文字以下にしてください。"
+  }
+}
