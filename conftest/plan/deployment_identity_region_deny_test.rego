@@ -885,7 +885,12 @@ test_violation_organization_analyzer_account_unreadable if {
 # 作成と読み取りの ARN が、そろって別のアカウントを指せば落ちる。
 test_violation_organization_analyzer_other_account if {
 	other := [sprintf("arn:aws:access-analyzer:%s:210987654321:analyzer/tabp-organization-external", [r]) | some r in regions]
-	oa_only(oa_msgs([create_st(other)], [read_st(other)])) == {create_shape, read_shape}
+	oa_only(oa_msgs([create_st(other)], [read_st(other)])) == {
+		create_shape, read_shape,
+		oa_extra_msg("apply", st_address, "CreateOrganizationAnalyzers"),
+		oa_extra_msg("plan", st_read_address, "ReadOrganizationAnalyzers"),
+		oa_extra_msg("apply", st_read_address, "ReadOrganizationAnalyzers"),
+	}
 }
 
 # policy 変数は任意の文字列と読む。region が * でこの名前に当たりうる Allow は落ちる。

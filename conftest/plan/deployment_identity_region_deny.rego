@@ -334,11 +334,22 @@ oa_grants(s) if {
 	oa_resource_matches(res)
 }
 
+# 候補は service と analyzer の名前で拾う。partition とアカウントは、ここで限らず oa_resources_ok が見る（別のアカウントの同名
+# analyzer を名指す Allow も拾う）。
 oa_resource_matches(res) if {
 	is_string(res)
 	pattern := lib.policy_variable_as_wildcard(res)
+	parts := split(pattern, ":")
 	some region in oa_candidate_regions(pattern)
-	lib.iam_match(pattern, sprintf("arn:%s:access-analyzer:%s:%s:analyzer/%s", [oa_partition, region, oa_account, oa_name]))
+	some partition in oa_candidate_fields(parts, 1, oa_partition)
+	some account in oa_candidate_fields(parts, 4, oa_account)
+	lib.iam_match(pattern, sprintf("arn:%s:access-analyzer:%s:%s:analyzer/%s", [partition, region, account, oa_name]))
+}
+
+# ARN の欄 i の候補: この instance の値と、Resource がその欄に書いた値。
+oa_candidate_fields(parts, i, own) := {own} | {parts[i] |
+	count(parts) > i
+	parts[i] != ""
 }
 
 # 同じ文が2つ在っても数え分けるよう、文の位置を持つ。
@@ -381,7 +392,7 @@ deny contains msg if {
 		object.get(t.statement, "Sid", null) == x.sid
 	]
 	not oa_statement_ok(found, x.action)
-	msg := sprintf("[PLAN-REGION-09] %s: %s に、Sid %s の Allow がちょうど1つ在り、Action が %s だけで、Resource が使うリージョン %v の analyzer %s の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [c.path, c.rc.address, x.sid, x.action, sort(declared_used_regions), oa_name])
+	msg := sprintf("[PLAN-REGION-09] %s: %s に、Sid %s の Allow がちょうど1つ在り、Condition を持たず、Action が %s だけで、Resource が使うリージョン %v の analyzer %s の ARN のちょうどの集合である形になっていません（security-tooling/ADR-0303 決定3、repository-wide/ADR-0209 決定4）", [c.path, c.rc.address, x.sid, x.action, sort(declared_used_regions), oa_name])
 }
 
 # Condition は、使うリージョンのどれかを外しうるので持たない。
@@ -416,16 +427,18 @@ oa_unsupported_hit(t) if {
 	p.rc.address == t.address
 }
 
-oa_unsupported_hit(t) if oa_grants(t.statement)
+oa_unsupported_hit(t) if {
+	t.statement.Effect == "Allow"
+	oa_grants(t.statement)
+}
 
 deny contains msg if {
 	well_formed_oa
 	oa_readable
 	not oa_supported
 	some t in oa_role_statements
-	t.statement.Effect == "Allow"
 	oa_unsupported_hit(t)
-	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の Allow %v が、使うリージョンの集合を持たない partition %s で、組織の analyzer %s の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_partition, oa_name])
+	msg := sprintf("[PLAN-REGION-09] %s: %s の role の %s の文 %v が、使うリージョンの集合を持たない partition %s で、組織の analyzer %s の文か、その作成か読み取りを許しています（Terraform はこの partition で文を置かない。security-tooling/ADR-0303 決定2・3）", [t.path, t.role, t.address, object.get(t.statement, "Sid", null), oa_partition, oa_name])
 }
 
 deny contains msg if {
