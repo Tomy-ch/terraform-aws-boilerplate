@@ -10,6 +10,8 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 | break-glass を使える人 | sample finding による到達の確かめ（3.2） |
 | `terraform_plan` の permission set を持つ人 | dead-letter queue の message の読み取り（3.3） |
 | security のアカウントを読める人と、log-archive のアカウントを読める人 | finding の書き出し先の状態と、保管庫の object の確かめ（3.6） |
+| security の break-glass を使える人と、管理アカウントを読める人 | 既に在るメンバーアカウントを Macie のメンバーに足す（3.7） |
+| security のアカウントを読める人 | Macie の session・組織の設定・メンバーの状態と、自動の機微データ検出の状態の確かめ（3.8） |
 
 この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
 
@@ -19,6 +21,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - sample finding を作ると、security の Slack の channel に1通届く
 - 配送の alarm は、どれも ALARM でない
 - 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）。書き出しを外している間は、この項を除く（3.6）
+- 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` である（3.7・3.8）
 
 ## 3. 手順
 
@@ -141,6 +144,44 @@ make setup-security-tooling-export-check PROFILE=<security の profile>
 - 使うリージョン（provider の region と us-east-1）ごとに、detector と書き出し先がちょうど1つずつ在り、書き出し先の状態が `PUBLISHING` で、宛先がその保管庫の ARN と一致することを読む。外れたリージョンは `❌` で、宛先と状態と、書き出せなくなった時刻を出す
 - 状態が `PUBLISHING` でも、保管庫に object が書かれたことにはならない。log-archive のアカウントの資格情報で、保管庫の `AWSLogs/<security のアカウント>/GuardDuty/<リージョン>/` の下に、書き出し先を置いた（作り直した）時刻より後の object が在ることを人が読む。それより前の object は、いまの書き出し先からの配送の証拠にならない。その時刻より後に生まれたか更新された finding が無い間は object も無いので、配送は未確認と記録する（sample finding は作らない。保管庫の既定の保持の間、消せないため）
 - 状態が `UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY` のときは、保管庫の Bucket Policy と証跡の鍵の Key Policy に、そのリージョンの detector の ARN が在るか（log-archive の `writers.guardduty`）を確かめる。在っても書けないときは、Object Lock の保管庫へ書けない見込みとして、Config と同じ受けの Bucket と複製の形（audit-evidence/ADR-0106）へ移す変更を所有者へ上げる。保管庫の Bucket Policy は弱めない（security-tooling/ADR-0104 の見直し条件）
+
+### 3.7 既に在るメンバーアカウントを Macie のメンバーに足す
+
+security の workload root へ Macie を当てる昇格の apply の後に、1回行う（security-tooling/ADR-0403）。組織の設定の `autoEnable` は、組織に新しく加わるアカウントだけを有効にし、既に在るアカウントはメンバーにしない（Macie User Guide）。Terraform はメンバーを持たない（[security-tooling の README](../../usecases/security-tooling/README.md#macie-のメンバーを入口で足す理由)）。
+
+前提:
+
+- 管理アカウントの identity root で、使うリージョンのそれぞれに Macie の委任管理者を security に指定し、その昇格の apply が終わっている
+- security の workload root の、Macie の組織の設定と session の取り込みの昇格の apply が終わっている（入口は、使うリージョンのそれぞれで組織の設定の `autoEnable` が `true` であることを読み、そうでなければ書かずに止まる）
+
+```sh
+make setup-security-tooling-macie-members PROFILE=<security の break-glass の role の profile> ORG_PROFILE=<管理アカウントの profile>
+```
+
+- 入口は、`PROFILE` の資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる。主体とアカウントを出す。資格情報のアカウントの ID が、共有のアカウントの ID の一覧の security の ID と違っても止まる
+- `ORG_PROFILE` の資格情報が組織の管理アカウントのもので、partition が `aws` でなければ止まる
+- 足す相手は、管理アカウントが共有するアカウントの ID の一覧の、security のほかのすべてのアカウントと、`usecases/security-tooling` の Macie の module の宣言から読む使うリージョンの組である。相手もリージョンも、打ち込みでは受けない
+- メールは、管理アカウントの資格情報で組織のアカウントの一覧から読む。相手が一覧に無いか、名前が `<project>-<env>` でないか、ACTIVE でないか、メールが無ければ止まる。メールは画面にも引数にも出さず、所有者だけが読める一時ファイルで aws へ渡し、起動の後に消す
+- リージョンごとに、Macie の委任管理者がちょうど ENABLED の security であること（管理アカウントの資格情報）と、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` であることを読む。崩れているか読めなければ書かずに止まる
+- メンバーの一覧（関係の無くなったものを含む）を読み、組ごとに `済み`（`Enabled`）と `足す`（一覧に無い）を出す。期待する相手がほかの状態（`Paused`・`Removed`・`Invited` など）か、宣言の外のアカウントが関係の終わった状態（`Removed`・`Resigned`・`EmailVerificationFailed`）のほかなら `❌` を出し、何も書かずに止まる。関係の終わった宣言の外のアカウントは `判定しない:` の行に出す。その状態を読んでから、どうするかを決める
+- すべて `Enabled` なら、何も書かずに `✅` で終わる。足すものが在れば、project の名前の打ち込みを受けてから、`足す` の組だけを `CreateMember` で足す（招待はしない）。書き込みの操作はこれだけである
+- 足し終えたら、すべての組を読み直し、`Enabled` でない組を `❌` で出す
+- 途中で失敗したら、そこで止め、足した組と `残り:` の組を出す。打ち直すと、読み取りからやり直し、足した組は `済み` になる
+- 足したメンバーを外す入口は無い。`DisassociateMember`・`DeleteMember` は `deny-detection-stop` が拒む（security-tooling/ADR-0201）
+
+### 3.8 Macie を確かめる
+
+3.7 の後と、監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0403）。読み取りだけである。
+
+```sh
+make setup-security-tooling-macie-check PROFILE=<security の profile>
+```
+
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
+- 組織の読み取りと、管理アカウントが共有するアカウントの ID の一覧から、security のほかのアカウントを Macie のメンバーとして期待する。資格情報のアカウントの ID が一覧の security の ID と違えば、Macie を読まずに止まる。一覧に security のほかのアカウントが無ければ、Macie を読まずに止まる
+- 使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の Macie の module の宣言から読む。宣言が読めなければ、Macie を読まずに止まる
+- 使うリージョンごとに、security の Macie の session が `ENABLED` で、組織の設定の `autoEnable` が `true` で、期待するメンバーのそれぞれの関係の状態が `Enabled` であることを読む。外れた項目と、読めなかった項目は `❌` で、ほかの項目とリージョンへ進む。メンバーの行の `❌` には、3.7 の入口を添える
+- 自動の機微データ検出の状態（`ENABLED`・`DISABLED`）と、新しいメンバーへの自動の有効化の値は、合否に数えずに `判定しない:` の行で出す。自動の機微データ検出は、公式推奨からの逸脱として記録した状態である（security-tooling/ADR-0403）。状態が読めなければ `❌` になる
 
 ## 4. 確かめていないこと
 
