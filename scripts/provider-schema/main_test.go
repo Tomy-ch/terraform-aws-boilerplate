@@ -90,6 +90,7 @@ func Test_exitCode(t *testing.T) {
 		"版を取れない":               {err: xerrors.Wrap(errVersion, "x"), want: 1},
 		"lock の一覧を解釈できない":      {err: xerrors.Wrap(errLockList, "x"), want: 1},
 		"lock の集合の不一致":         {err: xerrors.Wrap(errCountMismatch, "x"), want: 1},
+		"無視の照会の失敗":             {err: xerrors.Wrap(errIgnoreQuery, "x"), want: 1},
 		"版が1つも無い":              {err: xerrors.Wrap(errNoVersions, "x"), want: 1},
 		"版の一覧を解釈できない":          {err: xerrors.Wrap(errVersionList, "x"), want: 1},
 		"schema が無い":           {err: xerrors.Wrap(errSchemaMissing, "x"), want: 1},

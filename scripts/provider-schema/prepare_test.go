@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"terraform-aws-boilerplate/scripts/lib/testenv"
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const randomBlock = "provider \"registry.terraform.io/hashicorp/random\" {\n  version = \"3.6.0\"\n}\n"
@@ -223,6 +224,98 @@ func Test_gitLocks(t *testing.T) {
 	})
 }
 
+// noIgnore は、どのパスも無視されないと答える照会である。
+var noIgnore ignoreChecker = func(string, []string) (map[string]bool, error) { return map[string]bool{}, nil }
+
+// ignoreRepo は、lock の .gitignore の形（root でない lock を無視し、reference の lock を戻す）を持つ git のリポジトリを作る。
+func ignoreRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	writeFile(t, repo, ".gitignore", "usecases/**/.terraform.lock.hcl\n!usecases/*/reference/.terraform.lock.hcl\n")
+	gitIn(t, repo, "init", "-q")
+
+	return repo
+}
+
+func Test_gitIgnored(t *testing.T) {
+	t.Parallel()
+
+	t.Run("直下の .gitignore の肯定の規則が無視するパスだけを返す", func(t *testing.T) {
+		t.Parallel()
+		repo := ignoreRepo(t)
+		for _, rel := range []string{"usecases/a/m/.terraform.lock.hcl", "usecases/a/reference/.terraform.lock.hcl", "usecases/a/t/.terraform.lock.hcl", "env/x/.terraform.lock.hcl", "env/p/.terraform.lock.hcl"} {
+			writeFile(t, repo, rel, "")
+		}
+		// 追跡しているファイルは、ignore の規則に当たっても無視の対象として答えられない（--no-index を付けない）。
+		gitIn(t, repo, "add", "-f", "usecases/a/t/.terraform.lock.hcl")
+		// 個人の除外（.git/info/exclude）だけに当たるパスは採らない。
+		writeFile(t, repo, ".git/info/exclude", "env/p/.terraform.lock.hcl\n")
+		got, err := gitIgnored(repo, []string{
+			"usecases/a/m/.terraform.lock.hcl", "usecases/a/reference/.terraform.lock.hcl", "usecases/a/t/.terraform.lock.hcl",
+			"env/x/.terraform.lock.hcl", "env/p/.terraform.lock.hcl",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"usecases/a/m/.terraform.lock.hcl": true}, got)
+	})
+
+	t.Run("どれも無視されなければ空で、照会は失敗しない", func(t *testing.T) {
+		t.Parallel()
+		repo := ignoreRepo(t)
+		writeFile(t, repo, "env/x/.terraform.lock.hcl", "")
+		got, err := gitIgnored(repo, []string{"env/x/.terraform.lock.hcl"})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("照会するパスが無ければ git を起動せずに空を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := gitIgnored(filepath.Join(t.TempDir(), "none"), nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("git のリポジトリでなければ errIgnoreQuery", func(t *testing.T) {
+		t.Parallel()
+		_, err := gitIgnored(filepath.Join(t.TempDir(), "none"), []string{"usecases/a/m/.terraform.lock.hcl"})
+		require.ErrorIs(t, err, errIgnoreQuery)
+	})
+}
+
+func Test_parseIgnored(t *testing.T) {
+	t.Parallel()
+
+	asked := []string{"a/l", "b/l", "c/l", "d/l"}
+	t.Run("出所が直下の .gitignore で、否定でない規則の行だけを採る", func(t *testing.T) {
+		t.Parallel()
+		raw := ".gitignore\x001\x00a/**\x00a/l\x00" +
+			".gitignore\x002\x00!b/l\x00b/l\x00" +
+			".git/info/exclude\x001\x00c/l\x00c/l\x00" +
+			"sub/.gitignore\x001\x00d/l\x00d/l\x00"
+		got, err := parseIgnored([]byte(raw), asked)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"a/l": true}, got)
+	})
+
+	t.Run("出力が空なら空", func(t *testing.T) {
+		t.Parallel()
+		got, err := parseIgnored(nil, asked)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, raw := range map[string]string{
+		"4つずつに割り切れない":    ".gitignore\x001\x00a/**\x00",
+		"照会していないパスを返す":   ".gitignore\x001\x00a/**\x00z/l\x00",
+		"NUL で終わらず欠けている": ".gitignore\x001\x00a/**",
+	} {
+		t.Run(name+"なら errIgnoreQuery", func(t *testing.T) {
+			t.Parallel()
+			_, err := parseIgnored([]byte(raw), asked)
+			require.ErrorIs(t, err, errIgnoreQuery)
+		})
+	}
+}
+
 func Test_reconcile(t *testing.T) {
 	t.Parallel()
 
@@ -239,7 +332,7 @@ func Test_reconcile(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := reconcile(tt.args, tt.listed)
+			err := reconcile(tt.args, tt.listed, "/base", noIgnore)
 			if tt.want == "" {
 				require.NoError(t, err)
 
@@ -249,6 +342,54 @@ func Test_reconcile(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.want)
 		})
 	}
+
+	t.Run("独立の走査にだけある lock のうち、無視されるものだけを数えない", func(t *testing.T) {
+		t.Parallel()
+		var asked []string
+		ignored := func(base string, paths []string) (map[string]bool, error) {
+			assert.Equal(t, "/base", base)
+			asked = paths
+
+			return map[string]bool{"c": true}, nil
+		}
+		err := reconcile([]string{"a", "b"}, []string{"a", "c", "d"}, "/base", ignored)
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "git の追跡にだけある: [b]、独立の走査にだけある: [d]")
+		assert.Equal(t, []string{"c", "d"}, asked)
+	})
+
+	t.Run("無視される lock だけが独立の走査にあれば一致", func(t *testing.T) {
+		t.Parallel()
+		ignored := func(string, []string) (map[string]bool, error) { return map[string]bool{"c": true}, nil }
+		require.NoError(t, reconcile([]string{"a"}, []string{"a", "c"}, "/base", ignored))
+	})
+
+	t.Run("無視の照会は git の追跡にだけある lock を外さない", func(t *testing.T) {
+		t.Parallel()
+		ignored := func(string, []string) (map[string]bool, error) { return map[string]bool{"b": true}, nil }
+		err := reconcile([]string{"a", "b"}, []string{"a"}, "/base", ignored)
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "git の追跡にだけある: [b]")
+	})
+
+	t.Run("独立の走査にだけある lock が無ければ照会しない", func(t *testing.T) {
+		t.Parallel()
+		ignored := func(string, []string) (map[string]bool, error) {
+			t.Error("照会してはならない")
+
+			return nil, nil
+		}
+		require.NoError(t, reconcile([]string{"a"}, []string{"a"}, "/base", ignored))
+		require.ErrorIs(t, reconcile([]string{"a", "b"}, []string{"a"}, "/base", ignored), errCountMismatch)
+	})
+
+	t.Run("照会に失敗すれば、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+		boom := xerrors.Wrap(errIgnoreQuery, "boom")
+		err := reconcile([]string{"a"}, []string{"a", "c"}, "/base", func(string, []string) (map[string]bool, error) { return nil, boom })
+		require.ErrorIs(t, err, errIgnoreQuery)
+		assert.NotErrorIs(t, err, errCountMismatch)
+	})
 }
 
 func Test_versionsTF(t *testing.T) {
@@ -346,7 +487,7 @@ func Test_prepare(t *testing.T) {
 		}, []string{"a/.terraform.lock.hcl", "b/.terraform.lock.hcl", "c/.terraform.lock.hcl", "d/.terraform.lock.hcl"})
 		dir := filepath.Join(base, "schema")
 		var stderr bytes.Buffer
-		require.NoError(t, prepare(append([]string{"-provider", awsProvider, "-out", dir}, args...), &stderr, ls))
+		require.NoError(t, prepare(append([]string{"-provider", awsProvider, "-out", dir}, args...), &stderr, ls, noIgnore))
 
 		assert.Equal(t, filepath.Join(dir, "6.2.0")+"\n"+filepath.Join(dir, "5.9.0")+"\n", readFile(t, filepath.Join(dir, fetchName)))
 		assert.Equal(t, "6.2.0\n5.9.0\n", readFile(t, filepath.Join(dir, versionsName)))
@@ -363,16 +504,16 @@ func Test_prepare(t *testing.T) {
 		rest, ls := lockFixture(t, base, locks, []string{"a/.terraform.lock.hcl", "b/.terraform.lock.hcl"})
 		dir := filepath.Join(base, "schema")
 		args := append([]string{"-provider", awsProvider, "-out", dir}, rest...)
-		require.NoError(t, prepare(args, &bytes.Buffer{}, ls))
+		require.NoError(t, prepare(args, &bytes.Buffer{}, ls, noIgnore))
 		writeFile(t, dir, "6.2.0/raw.json", "{}")
 		writeFile(t, dir, "5.9.0/raw.json", "{}")
 
-		require.NoError(t, prepare(args, &bytes.Buffer{}, ls))
+		require.NoError(t, prepare(args, &bytes.Buffer{}, ls, noIgnore))
 		assert.Empty(t, readFile(t, filepath.Join(dir, fetchName)))
 		assert.FileExists(t, filepath.Join(dir, "6.2.0", rawName))
 
 		writeFile(t, base, "a/.terraform.lock.hcl", awsLock("6.2.0", "h1:changed="))
-		require.NoError(t, prepare(args, &bytes.Buffer{}, ls))
+		require.NoError(t, prepare(args, &bytes.Buffer{}, ls, noIgnore))
 		assert.Equal(t, filepath.Join(dir, "6.2.0")+"\n", readFile(t, filepath.Join(dir, fetchName)))
 		assert.NoFileExists(t, filepath.Join(dir, "6.2.0", rawName))
 		assert.Equal(t, awsBlock("6.2.0", "h1:changed="), readFile(t, filepath.Join(dir, "6.2.0", lockName)))
@@ -392,7 +533,7 @@ func Test_prepare(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				require.ErrorIs(t, prepare(args, &bytes.Buffer{}, func(string, []string) ([]string, error) { return []string{"x"}, nil }), errUsage)
+				require.ErrorIs(t, prepare(args, &bytes.Buffer{}, func(string, []string) ([]string, error) { return []string{"x"}, nil }, noIgnore), errUsage)
 			})
 		}
 	})
@@ -425,7 +566,7 @@ func Test_prepare(t *testing.T) {
 				}
 				rest, ls := lockFixture(t, base, locks, tracked)
 				dir := filepath.Join(base, "schema")
-				err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls)
+				err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls, noIgnore)
 				require.ErrorIs(t, err, tt.want)
 				assert.NoDirExists(t, dir)
 			})
@@ -438,7 +579,7 @@ func Test_prepare(t *testing.T) {
 		rest, _ := lockFixture(t, base, map[string]string{"a/.terraform.lock.hcl": awsLock("6.2.0", "h1:a=")}, nil)
 		dir := filepath.Join(base, "schema")
 		boom := errors.New("git が無い")
-		err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, func(string, []string) ([]string, error) { return nil, boom })
+		err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, func(string, []string) ([]string, error) { return nil, boom }, noIgnore)
 		require.ErrorIs(t, err, boom)
 		assert.NoDirExists(t, dir)
 	})
@@ -449,7 +590,7 @@ func Test_prepare(t *testing.T) {
 		found := writeFile(t, base, "found.txt", "a/.terraform.lock.hcl\n")
 		dir := filepath.Join(base, "schema")
 		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", base, "-listed", found, "a"}, &bytes.Buffer{},
-			func(string, []string) ([]string, error) { return []string{"a/.terraform.lock.hcl"}, nil })
+			func(string, []string) ([]string, error) { return []string{"a/.terraform.lock.hcl"}, nil }, noIgnore)
 		require.ErrorIs(t, err, fs.ErrNotExist)
 		assert.NoDirExists(t, dir)
 	})
@@ -459,7 +600,7 @@ func Test_prepare(t *testing.T) {
 		base := t.TempDir()
 		_, ls := lockFixture(t, base, map[string]string{"a/.terraform.lock.hcl": awsLock("6.2.0", "h1:a=")}, nil)
 		dir := filepath.Join(base, "schema")
-		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", base, "-listed", filepath.Join(base, "missing.txt"), "a"}, &bytes.Buffer{}, ls)
+		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", base, "-listed", filepath.Join(base, "missing.txt"), "a"}, &bytes.Buffer{}, ls, noIgnore)
 		require.ErrorIs(t, err, fs.ErrNotExist)
 		assert.NoDirExists(t, dir)
 	})
@@ -483,11 +624,51 @@ func Test_prepare(t *testing.T) {
 					"b/.terraform.lock.hcl": awsLock("5.9.0", "h1:b="),
 				}, tt.tracked)
 				dir := filepath.Join(base, "schema")
-				err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls)
+				err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls, noIgnore)
 				require.ErrorIs(t, err, tt.want)
 				assert.NoDirExists(t, dir)
 			})
 		}
+	})
+
+	t.Run("git が無視する lock が作業ツリーに残っていても、追跡している lock から版を取り出す", func(t *testing.T) {
+		t.Parallel()
+		repo := ignoreRepo(t)
+		writeFile(t, repo, "usecases/a/reference/.terraform.lock.hcl", awsLock("6.2.0", "h1:a="))
+		writeFile(t, repo, "usecases/a/internal/m/.terraform.lock.hcl", awsLock("5.9.0", "h1:m="))
+		gitIn(t, repo, "add", ".gitignore", "usecases/a/reference/.terraform.lock.hcl")
+		found := writeFile(t, t.TempDir(), "found.txt", "usecases/a/internal/m/.terraform.lock.hcl\nusecases/a/reference/.terraform.lock.hcl\n")
+		dir := filepath.Join(t.TempDir(), "schema")
+		require.NoError(t, prepare([]string{"-provider", awsProvider, "-out", dir, "-base", repo, "-listed", found, "usecases"}, &bytes.Buffer{}, gitLocks, gitIgnored))
+		assert.Equal(t, "6.2.0\n", readFile(t, filepath.Join(dir, versionsName)))
+	})
+
+	t.Run("否定の規則が戻す lock が追跡されていなければ、無視の照会を経ても errCountMismatch", func(t *testing.T) {
+		t.Parallel()
+		repo := ignoreRepo(t)
+		writeFile(t, repo, "usecases/a/reference/.terraform.lock.hcl", awsLock("6.2.0", "h1:a="))
+		writeFile(t, repo, "usecases/b/reference/.terraform.lock.hcl", awsLock("6.2.0", "h1:b="))
+		gitIn(t, repo, "add", ".gitignore", "usecases/a/reference/.terraform.lock.hcl")
+		found := writeFile(t, t.TempDir(), "found.txt", "usecases/a/reference/.terraform.lock.hcl\nusecases/b/reference/.terraform.lock.hcl\n")
+		dir := filepath.Join(t.TempDir(), "schema")
+		err := prepare([]string{"-provider", awsProvider, "-out", dir, "-base", repo, "-listed", found, "usecases"}, &bytes.Buffer{}, gitLocks, gitIgnored)
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "独立の走査にだけある: [usecases/b/reference/.terraform.lock.hcl]")
+		assert.NoDirExists(t, dir)
+	})
+
+	t.Run("無視の照会に失敗すれば失敗し、何も書かない", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		rest, ls := lockFixture(t, base, map[string]string{
+			"a/.terraform.lock.hcl": awsLock("6.2.0", "h1:a="),
+			"b/.terraform.lock.hcl": awsLock("5.9.0", "h1:b="),
+		}, []string{"a/.terraform.lock.hcl"})
+		dir := filepath.Join(base, "schema")
+		err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls,
+			func(string, []string) (map[string]bool, error) { return nil, xerrors.Wrap(errIgnoreQuery, "boom") })
+		require.ErrorIs(t, err, errIgnoreQuery)
+		assert.NoDirExists(t, dir)
 	})
 
 	t.Run("書き込めなければ失敗し、取り直す版を書かない", func(t *testing.T) {
@@ -499,7 +680,7 @@ func Test_prepare(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "6.2.0"), 0o750))
 		require.NoError(t, os.Chmod(dir, 0o500))
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
-		err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls)
+		err := prepare(append([]string{"-provider", awsProvider, "-out", dir}, rest...), &bytes.Buffer{}, ls, noIgnore)
 		require.ErrorIs(t, err, fs.ErrPermission)
 		assert.NoFileExists(t, filepath.Join(dir, versionsName))
 		assert.NoFileExists(t, filepath.Join(dir, fetchName))
