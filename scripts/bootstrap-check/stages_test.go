@@ -471,7 +471,7 @@ func Test_withKeyARN(t *testing.T) {
 
 	aliasARN := "arn:aws:kms:" + testRegion + ":" + testAccount + ":" + testAlias
 
-	for op := range kmsKeyIDOnly {
+	for _, op := range []string{"get-key-policy", "get-key-rotation-status", "list-key-policies", "list-grants", "list-resource-tags"} {
 		for form, id := range map[string]string{"alias の名前": testAlias, "alias の ARN": aliasARN} {
 			t.Run(op+" に"+form+"を渡すと、応答の表に置いても KMS と同じ InvalidArnException で通らない", func(t *testing.T) {
 				t.Parallel()
