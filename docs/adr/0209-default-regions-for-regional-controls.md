@@ -89,14 +89,14 @@ Config.1（"Config.1 requires that AWS Config is enabled in all Regions in which
 ## 保証範囲
 
 - 保証しないこと: 使うリージョンの写し（`decl.json` の `organization_baseline.unused_regions.used_regions`）が実環境の provider のリージョンと一致すること。Policy Test は、reference の plan（provider のリージョンは東京）の SCP の条件とだけ照らす
-- 保証すること: module を呼ぶ Terraform の消費者が同じ集合を使うこと（同じ module の出力）。写しが Terraform の集合とずれないこと（`decl.json` は Policy Test、`region_set` は集合に置く root を実行する job があるときの `make egress-check`）。CI の role の、ARN のリージョンを `*` にした Allow の Action が、同じ role の inline policy か、同じ role に付く customer managed policy の、集合（使うリージョンに置く resource の Action は、使うリージョン）の外を拒む Deny に含まれ、その Deny の集合が宣言と一致すること（Policy Test）。resource-level 権限を持たないリージョンごとの Action が Deny に含まれること（Unit Test）。`region = each.key` の集合を解けない構成が、CI の root と reference の root で落ちること
+- 保証すること: module を呼ぶ Terraform の消費者が同じ集合を使うこと（同じ module の出力）。写しが Terraform の集合とずれないこと（`decl.json` は Policy Test、`region_set` は集合に置く root を実行する job があるときの `make egress-check`）。CI の role の、ARN のリージョンを `*` にした Allow の Action が、同じ role の inline policy か、同じ role に付く customer managed policy の、集合（使うリージョンに置く resource の Action は、使うリージョン）の外を拒む Deny に含まれ、その Deny の集合が宣言と一致すること（Policy Test）。CI の role の Allow が名指すリージョン（ARN のリージョンが `*` でも `?` を含むものでもないもの）が、使うリージョンに限られること（Policy Test）。決定4 の但し書きの、Deny を置かずに Resource で使うリージョンに限る Allow は、これで限る。resource-level 権限を持たないリージョンごとの Action が Deny に含まれること（Unit Test）。`region = each.key` の集合を解けない構成が、CI の root と reference の root で落ちること
 - 保証しないこと: 消費者が module を呼ばずに同じ集合を literal で書くことを拒むこと。レビューだけが見る
 - 保証しないこと: 実際の AWS で Deny が集合の外の要求を拒むこと（sandbox の Integration Test の経路が無い間は確かめない）。集合のすべてのリージョンでサービスが提供されること（決定7 は、置く usecase が着手のときに確かめる）
 
 ## 検証方法
 
 - Unit Test: `modules/default-regions/tests/`（件数と代表の要素）、権限を持つ usecase の文書の完全一致と長さ、Deny の Action とリージョンごとの Allow の Action の一致
-- Policy Test（`make tf-policy`）: 置く usecase の reference の plan のリージョンが `decl.json` の `default_regions` に過不足なく在ること、CI の role の Deny と Allow の対応と Deny の集合、対象の policy が入力に在ること（`PLAN-REGION-*`）
+- Policy Test（`make tf-policy`）: 置く usecase の reference の plan のリージョンが `decl.json` の `default_regions` に過不足なく在ること、CI の role の Deny と Allow の対応と Deny の集合、CI の role の Allow が名指すリージョンが使うリージョンに限られること、対象の policy が入力に在ること（`PLAN-REGION-*`）
 - `make egress-check`、`scripts/egress` の Go のテスト
 
 ## 影響
