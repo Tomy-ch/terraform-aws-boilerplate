@@ -6,6 +6,7 @@ SETUP_SECTOOL_USECASE = usecases/security-tooling
 # region は security の workload root（env/security）の provider の region。
 setup-security-tooling-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
 setup-security-tooling-%: export SETUP_ORG_PROFILE = $(call literal_value,ORG_PROFILE)
+setup-security-tooling-%: export SETUP_KIND = $(call literal_value,KIND)
 
 define SETUP_SECTOOL_RUN
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/security")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" -usecase "$(SETUP_SECTOOL_USECASE)"$(2)
@@ -22,6 +23,10 @@ setup-security-tooling-aggregator-check:
 .PHONY: setup-security-tooling-sample-findings ## 3.2: sample finding を1つ作り、Slack に届くことを人が見る（PROFILE=<security の break-glass の role の profile>）
 setup-security-tooling-sample-findings:
 	$(call SETUP_SECTOOL_RUN,sectool-sample-findings)
+
+.PHONY: setup-security-tooling-alarm-notify ## 3.9: 使用の alarm を1つ ALARM にし、Slack に届くことを人が見て、OK に戻ったことを確かめる（PROFILE=<security の break-glass の role の profile>、種類を選ぶなら KIND=<種類>）
+setup-security-tooling-alarm-notify:
+	$(call SETUP_SECTOOL_RUN,sectool-alarm-notify, -kind "$$SETUP_KIND")
 
 .PHONY: setup-security-tooling-dlq-read ## 3.3: dead-letter queue の message を受け取り、失敗の理由と finding の ID を出す。消さない（PROFILE=<読み手の permission set の profile>）
 setup-security-tooling-dlq-read:
