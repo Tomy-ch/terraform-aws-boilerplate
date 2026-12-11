@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -222,6 +224,26 @@ func Test_runEach(t *testing.T) {
 	})
 }
 
+// signalWriter は、書き込みを貯め、sub を含む書き込みを受けたら ch を閉じる。
+type signalWriter struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	sub  string
+	ch   chan struct{}
+	done bool
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if !w.done && strings.Contains(string(p), w.sub) {
+		w.done = true
+		close(w.ch)
+	}
+	return n, err
+}
+
 // failOn は、sub を含む書き込みだけを失敗させる。
 type failOn string
 
@@ -269,15 +291,10 @@ func Test_runEachN(t *testing.T) {
 
 	t.Run("並列でも、出力は targets の順に対象ごとにまとまり、混ざらない", func(t *testing.T) {
 		t.Parallel()
-		done := filepath.Join(t.TempDir(), "c-done")
-		targets, cmdOf := shTargets(t, map[string]string{
-			// a は c が終わるまで待つので、後の対象が先に終わる。
-			"a": "while [ ! -e '" + done + "' ]; do sleep 0.01; done; echo a1; echo a2",
-			"b": "echo b1; echo b2 >&2",
-			"c": "echo c1; echo c2; touch '" + done + "'",
-		}, "a", "b", "c")
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a1; echo a2", "b": "echo b1; echo b2 >&2", "c": "echo c1; echo c2"}, "a", "b", "c")
 		var out bytes.Buffer
-		require.NoError(t, runEachN("tf-x", targets, &out, nil, 3, cmdOf))
+		// jobs 2 で c が配られるのは b が結果を受け終えた後なので、a は b より後に終わる。
+		require.NoError(t, runEachN("tf-x", targets, &out, nil, 2, after(cmdOf, "a", "c")))
 		assert.Equal(t, "a1\na2\nb1\nb2\nc1\nc2\n", out.String())
 	})
 
@@ -313,6 +330,41 @@ func Test_runEachN(t *testing.T) {
 		require.ErrorIs(t, err, errToolFailed)
 		assert.Contains(t, err.Error(), "tf-x: "+targets[0].path+" で打ち切りました")
 		assert.Equal(t, "a の診断\nb の診断\n", out.String())
+	})
+
+	t.Run("並列で打ち切ったら、新しい対象を配らない", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "echo a の診断; exit 1", "b": "echo b", "c": "echo c"}, "a", "b", "c")
+		// b は、a の打ち切りの出力が流れるまで待つ。a は止めを配る側へ伝えてから出力するので、b が枠を返す時には
+		// 止めが記録されている。
+		w := &signalWriter{sub: "a の診断", ch: make(chan struct{})}
+		var cCalled atomic.Bool
+		err := runEachN("tf-x", targets, w, detectLint, 2, func(tg target) *exec.Cmd {
+			switch tg.rel {
+			case "b":
+				<-w.ch
+			case "c":
+				cCalled.Store(true)
+			}
+			return cmdOf(tg)
+		})
+		require.ErrorIs(t, err, errToolFailed)
+		assert.False(t, cCalled.Load(), "打ち切った後の対象を配らない")
+		assert.Equal(t, "a の診断\nb\n", w.buf.String())
+	})
+
+	t.Run("終了コードの行を流せなければ、次の対象を起動しない", func(t *testing.T) {
+		t.Parallel()
+		targets, cmdOf := shTargets(t, map[string]string{"a": "exit 1", "b": "exit 0"}, "a", "b")
+		var bCalled atomic.Bool
+		err := runEachN("tf-x", targets, failOn("exit status"), nil, 1, func(tg target) *exec.Cmd {
+			if tg.rel == "b" {
+				bCalled.Store(true)
+			}
+			return cmdOf(tg)
+		})
+		require.ErrorIs(t, err, errTool)
+		assert.False(t, bCalled.Load())
 	})
 
 	t.Run("並列で、別の対象が走っている間にシグナルで終われば、その対象の出力も流して errTool", func(t *testing.T) {
