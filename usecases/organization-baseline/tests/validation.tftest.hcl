@@ -286,6 +286,34 @@ run "rejects_organization_admin_to_member" {
   expect_failures = [var.identity_center]
 }
 
+run "rejects_audit_reader_to_other_member" {
+  command = plan
+
+  variables {
+    identity_center = {
+      management_assignments = [{ permission_set = "organization_admin", user = "owner" }]
+      member_assignments     = [{ account = "log-archive", permission_set = "audit_reader", group = "auditors" }]
+    }
+  }
+
+  expect_failures = [var.identity_center]
+}
+
+run "rejects_audit_reader_to_management" {
+  command = plan
+
+  variables {
+    identity_center = {
+      management_assignments = [
+        { permission_set = "organization_admin", user = "owner" },
+        { permission_set = "audit_reader", user = "owner" },
+      ]
+    }
+  }
+
+  expect_failures = [var.identity_center]
+}
+
 run "rejects_no_organization_admin" {
   command = plan
 
