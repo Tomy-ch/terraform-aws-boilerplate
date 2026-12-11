@@ -189,8 +189,16 @@ func Test_numstat(t *testing.T) {
 	for name, mode := range map[string]scanMode{"範囲": modeRange, "線": modeLine} {
 		t.Run(name+": sha でない rev は git を起動せずに落ちる", func(t *testing.T) {
 			t.Parallel()
-			_, err := numstat(gitRunner(), os.Environ(), f.dir, mode, "HEAD~1")
+			var started []string
+			r := runner{git: func(d string, env []string, st, rev string) *exec.Cmd {
+				c := command(d, env, st, rev)
+				started = append(started, c.Args[0])
+
+				return c
+			}}
+			_, err := numstat(r, os.Environ(), f.dir, mode, "HEAD~1")
 			require.ErrorIs(t, err, errInput)
+			assert.Equal(t, []string{"false"}, started, "git の代わりに false を起動する")
 		})
 	}
 }
