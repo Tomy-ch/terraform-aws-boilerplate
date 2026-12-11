@@ -451,6 +451,8 @@ func Test_checkMacie(t *testing.T) {
 		require.ErrorIs(t, checkMacie(o, testClient(f), &out), errDeclShape)
 		assert.Empty(t, calledRegionsOf(f, getMacieSession))
 	})
+
+	checkMacieRegionalCases(t)
 }
 
 func Test_requireSecurityCaller(t *testing.T) {

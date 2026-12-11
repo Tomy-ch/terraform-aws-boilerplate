@@ -46,6 +46,24 @@ run "single_region" {
   }
 }
 
+run "three_regions" {
+  command = plan
+
+  variables {
+    regions = ["ap-south-1", "eu-west-1", "us-east-1"]
+  }
+
+  assert {
+    condition     = { for r, c in aws_macie2_organization_configuration.this : r => c.region } == { "ap-south-1" = "ap-south-1", "eu-west-1" = "eu-west-1", "us-east-1" = "us-east-1" }
+    error_message = "組織の設定が、regions の3つのリージョンにちょうど1つずつ、そのリージョンで置かれていません。"
+  }
+
+  assert {
+    condition     = { for r, a in aws_macie2_account.this : r => a.region } == { "ap-south-1" = "ap-south-1", "eu-west-1" = "eu-west-1", "us-east-1" = "us-east-1" }
+    error_message = "session が、regions の3つのリージョンにちょうど1つずつ、そのリージョンで置かれていません。"
+  }
+}
+
 run "empty_regions" {
   command = plan
 

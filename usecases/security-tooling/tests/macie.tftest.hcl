@@ -29,7 +29,7 @@ run "used_regions" {
   }
 
   assert {
-    condition     = toset(keys(module.macie.organization_configurations)) == output.macie_regions && toset(keys(module.macie.accounts)) == output.macie_regions
+    condition     = module.macie.organization_configurations == { "ap-northeast-1" = true, "us-east-1" = true } && module.macie.accounts == { "ap-northeast-1" = "ap-northeast-1", "us-east-1" = "us-east-1" }
     error_message = "組織の設定と session が、出力 macie_regions のリージョンにちょうど1つずつ置かれていません。"
   }
 }
@@ -46,6 +46,26 @@ run "home_us_east_1" {
   assert {
     condition     = output.macie_regions == toset(["us-east-1"])
     error_message = "provider の region が us-east-1 のとき、出力 macie_regions が us-east-1 だけになっていません。"
+  }
+}
+
+# provider の region が東京でも us-east-1 でもないときも、使うリージョンはその region と us-east-1 になる。
+run "home_eu_west_1" {
+  command = plan
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "eu-west-1" }
+  }
+
+  assert {
+    condition     = output.macie_regions == toset(["eu-west-1", "us-east-1"])
+    error_message = "provider の region が eu-west-1 のとき、出力 macie_regions が eu-west-1 と us-east-1 になっていません。"
+  }
+
+  assert {
+    condition     = module.macie.organization_configurations == { "eu-west-1" = true, "us-east-1" = true } && module.macie.accounts == { "eu-west-1" = "eu-west-1", "us-east-1" = "us-east-1" }
+    error_message = "provider の region が eu-west-1 のとき、組織の設定と session が eu-west-1 と us-east-1 にちょうど1つずつ、そのリージョンで置かれていません。"
   }
 }
 

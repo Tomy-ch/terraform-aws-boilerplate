@@ -390,6 +390,8 @@ func Test_addMacieMembers(t *testing.T) {
 		assert.Empty(t, g.joined())
 		assert.Empty(t, f.writes())
 	})
+
+	addMacieMembersRegionalCases(t)
 }
 
 func Test_applyMacieMembers(t *testing.T) {
