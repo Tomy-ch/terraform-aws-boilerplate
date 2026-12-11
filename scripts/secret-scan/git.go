@@ -57,12 +57,29 @@ func resolveFrom(r runner, env []string, dir, from string) (string, error) {
 	return sha, nil
 }
 
-// numstat は、dir のリポジトリの範囲 rev..HEAD（rev が空なら HEAD の全履歴）の、runCount が読む numstat を返します。
-func numstat(r runner, env []string, dir, rev string) ([]byte, error) {
-	step := stepNumstatHead
-	if rev != "" {
-		step = stepNumstatRange
+// resolveScanRev は、走査の範囲 mode が走査器へ渡す完全な sha を、root のリポジトリで解決します。modeRange は起点
+// from、modeLine は HEAD（push した commit）を解決し、modeHistory は空を返します。HEAD を解決できない（commit の
+// 無いリポジトリ、壊れた HEAD）なら errFromUnresolved で、走査器を起動しません（ADR-0302 決定6）。
+func resolveScanRev(r runner, env []string, mode scanMode, from *string) (string, error) {
+	switch mode {
+	case modeRange:
+		return resolveFrom(r, env, r.root, *from)
+	case modeLine:
+		sha, err := resolveFrom(r, env, r.root, "HEAD")
+		if errors.Is(err, errFromUnresolved) {
+			return "", xerrors.Wrap(errFromUnresolved, "push した commit（HEAD）が解決できません")
+		}
+
+		return sha, err
+	default:
+		return "", nil
 	}
+}
+
+// numstat は、dir のリポジトリの、runCount が読む numstat を返します。範囲は mode が決めます: modeRange は
+// rev..HEAD、modeLine は rev から届く履歴、modeHistory は HEAD の全履歴（rev を読まない）です。
+func numstat(r runner, env []string, dir string, mode scanMode, rev string) ([]byte, error) {
+	step := map[scanMode]string{modeRange: stepNumstatRange, modeLine: stepNumstatLine, modeHistory: stepNumstatHead}[mode]
 	out, err := gitOutput(r, env, dir, step, rev, "")
 
 	return []byte(out), err

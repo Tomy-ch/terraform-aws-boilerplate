@@ -20,7 +20,7 @@ import (
 // はその作業ディレクトリでだけ段の既定に勝つ。起動ごとに「作業ディレクトリの名前|段|rev|GIT_DIR」を calls.log へ
 // 控え、作業ディレクトリに次のものがあれば制御用のディレクトリへ写す。
 //
-//	tmp/secret-scan/trufflehog-{range,history}/exclude-paths.txt  ->  exclude-<段>@<名前>
+//	tmp/secret-scan/trufflehog-{range,line,history}/exclude-paths.txt  ->  exclude-<段>@<名前>
 //	.gitleaks.toml と .gitleaksignore を連結したもの               ->  config-<段>@<名前>
 //	作業ディレクトリの下のファイルの一覧（filesystem の段だけ）    ->  files-<段>@<名前>
 //	tmp/secret-scan/trivy が在るか（yes / no）                     ->  trivy-work-<段>
@@ -40,7 +40,7 @@ step="$1"
 name=$(basename "$(pwd -P)")
 echo "$name|$step|${FAKE_REV:-}|${GIT_DIR:-}" >> "$ctl/calls.log"
 if [ -e "$ctl/$step.kill" ] || [ -e "$ctl/$step@$name.kill" ]; then kill -9 $$; fi
-for x in tmp/secret-scan/trufflehog-range/exclude-paths.txt tmp/secret-scan/trufflehog-history/exclude-paths.txt; do
+for x in tmp/secret-scan/trufflehog-range/exclude-paths.txt tmp/secret-scan/trufflehog-line/exclude-paths.txt tmp/secret-scan/trufflehog-history/exclude-paths.txt; do
 	if [ -f "$x" ]; then cp "$x" "$ctl/exclude-$step@$name"; fi
 done
 if [ -f .gitleaks.toml ] && [ -f .gitleaksignore ]; then cat .gitleaks.toml .gitleaksignore > "$ctl/config-$step@$name"; fi
@@ -131,11 +131,11 @@ const (
 // passingCanaries は、すべての canary が検出するように偽物を置く。gitleaks は canary で走査した数を1件と報告する
 // （canary のリポジトリは、数える commit を1つだけ持つ）。
 func (s *scanner) passingCanaries() {
-	for _, step := range []string{stepGitleaksRange, stepGitleaksHistory} {
+	for _, step := range []string{stepGitleaksRange, stepGitleaksLine, stepGitleaksHistory} {
 		s.behave(step, "canary", gitleaksHit, "1")
 		s.set(step+"@canary", "err", "INF 1 commits scanned.\n")
 	}
-	for _, step := range []string{stepTrufflehogRangeJSON, stepTrufflehogHistoryJSON} {
+	for _, step := range []string{stepTrufflehogRangeJSON, stepTrufflehogLineJSON, stepTrufflehogHistoryJSON} {
 		s.behave(step, "canary-git", trufflehogHit, "183")
 	}
 	s.behave(stepTrufflehogFilesystemJSON, "canary-fs", trufflehogHit, "183")
@@ -161,6 +161,20 @@ func newRepo(t *testing.T) *repo {
 }
 
 // name は、偽物が控える root の作業ディレクトリの名前である。
+// unbornRepo は、設定と抑止のファイルを持つが commit を1つも持たないリポジトリである（HEAD を解決できない）。
+func unbornRepo(t *testing.T) *repo {
+	t.Helper()
+	f := &fixture{t: t, dir: t.TempDir()}
+	f.git("init", "-q")
+	f.write(".gitignore", "tmp/\n")
+	f.write(gitleaksConfig, "# config\n")
+	f.write(gitleaksIgnore, "# ignore\n")
+	f.write(trufflehogExclude, "# base\n")
+	f.write(trufflehogExcludeHistory, "# history\n")
+
+	return &repo{f}
+}
+
 func (r *repo) name() string {
 	return filepath.Base(r.dir)
 }
@@ -250,11 +264,11 @@ func (f *fixture) head() string {
 	return f.git("rev-parse", "HEAD")
 }
 
-// numstat は、本体の numstat（実物の git）で範囲 rev..HEAD（rev が空なら HEAD）の numstat を取る。
+// numstat は、本体の numstat（実物の git）で範囲 rev..HEAD の numstat を取る。
 func (f *fixture) numstat(rev string) []byte {
 	f.t.Helper()
 
-	out, err := numstat(runner{git: command}, os.Environ(), f.dir, rev)
+	out, err := numstat(runner{git: command}, os.Environ(), f.dir, modeRange, rev)
 	require.NoError(f.t, err)
 
 	return out
