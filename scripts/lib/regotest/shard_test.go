@@ -42,7 +42,7 @@ func TestDeclaredTests(t *testing.T) {
 		assert.Len(t, got, CountTests(files), "数え方が違うと、割り当てに無いテストを verify-result の件数が数える")
 	})
 
-	for name, line := range map[string]string{"行末のコメント": "package plan.p_test # 説明", "空白の無いコメント": "package plan.p_test#説明", "タブ": "package\tplan.p_test"} {
+	for name, line := range map[string]string{"行末のコメント": "package plan.p_test # 説明", "空白の無いコメント": "package plan.p_test#説明", "タブ": "package\tplan.p_test", "字下げ": "  package plan.p_test"} {
 		t.Run(name+"でも、package の名前だけを読む（opa が報告する名前と突き合わせる）", func(t *testing.T) {
 			t.Parallel()
 			got, err := DeclaredTests([]File{{Rel: "p_test.rego", Src: line + "\n\ntest_a if true\n", Test: true}})

@@ -14,14 +14,15 @@ import (
 func runVerify(args []string, w io.Writer, root string) error {
 	fset := flag.NewFlagSet("policy-rego verify", flag.ContinueOnError)
 	fset.SetOutput(w)
+	reports := fset.String("reports", "", "shard の報告を受け取った置き場")
 	shards := fset.Int("shards", 0, "shard の本数")
 	regoResult := fset.String("rego-result", "", "shard の job の結果（needs.<job>.result）")
 	planResult := fset.String("plan-result", "", "plan の job の結果（needs.<job>.result）")
 	if err := fset.Parse(args); err != nil {
 		return xerrors.Wrapf(regotest.ErrUsage, "%v", err)
 	}
-	if *shards < 1 || *regoResult == "" || *planResult == "" || fset.NArg() > 0 {
-		return xerrors.Wrap(regotest.ErrUsage, "policy-rego verify -shards <本数> -rego-result <結果> -plan-result <結果>")
+	if *reports == "" || *shards < 1 || *regoResult == "" || *planResult == "" || fset.NArg() > 0 {
+		return xerrors.Wrap(regotest.ErrUsage, "policy-rego verify -reports <dir> -shards <本数> -rego-result <結果> -plan-result <結果>")
 	}
 	if *regoResult != "success" || *planResult != "success" {
 		return xerrors.Wrapf(regotest.ErrFailed, "前の job が成功していません（shard: %s、plan: %s）", *regoResult, *planResult)
@@ -38,5 +39,5 @@ func runVerify(args []string, w io.Writer, root string) error {
 		return xerrors.Wrap(regotest.ErrNoInput, "Rego のテストが0件です")
 	}
 
-	return judge(w, filepath.Join(root, reportsDir), ids, *shards, 0)
+	return judge(w, *reports, ids, *shards, 0)
 }

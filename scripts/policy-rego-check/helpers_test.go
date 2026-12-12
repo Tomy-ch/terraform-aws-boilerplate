@@ -36,14 +36,18 @@ import (
 	"os/exec"
 )
 
-func a(ctx context.Context, sel string) *exec.Cmd { return exec.CommandContext(ctx, "opa", "test", "x", sel) }
+func a(ctx context.Context, dir, sel string) ([]byte, error) {
+	return output(exec.CommandContext(ctx, "opa", "test", "x", sel), dir)
+}
 
-func b(dir string) *exec.Cmd {
-	cmd := exec.Command("conftest", "--version")
+func b(dir string) ([]byte, error) { return output(exec.Command("conftest", "--version"), dir) }
+
+func output(cmd *exec.Cmd, dir string) ([]byte, error) {
 	var out bytes.Buffer
 	cmd.Dir = dir
 	cmd.Stdout = &out
-	return cmd
+	err := cmd.Run()
+	return out.Bytes(), err
 }
 
 var _ *exec.ExitError
@@ -79,11 +83,11 @@ func head() []string {
 func runSteps(last string, env ...string) []string {
 	out := []string{
 		"      - name: Build check",
-		"        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check",
+		"        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check",
 		"      - name: Check",
 		"        run: ./tmp/bin/policy-rego-check",
 		"      - name: Build",
-		"        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego",
+		"        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego ./policy-rego",
 		"      - name: Entry",
 	}
 	if len(env) > 0 {
@@ -113,7 +117,7 @@ func fixtureWorkflowLines() []string {
 	out = append(out, runSteps(`./tmp/bin/policy-rego shard -shard "$SHARD"`, `SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}`)...)
 	out = append(out,
 		"      - name: Upload",
-		"        if: always()",
+		"        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()",
 		"        uses: actions/upload-artifact@x",
 		"        with:",
 		"          name: tf-policy-rego-${{ matrix.shard }}",
@@ -132,11 +136,11 @@ func fixtureWorkflowLines() []string {
 		"        uses: actions/download-artifact@x",
 		"        with:",
 		"          pattern: tf-policy-rego-*",
-		"          path: tmp/tf-policy/reports",
+		"          path: ${{ runner.temp }}/tf-policy-reports",
 		"          merge-multiple: true",
 	)
-	out = append(out, runSteps(`./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`,
-		"TF_POLICY_SHARDS: 2", "REGO: ${{ needs.tf-policy-rego.result }}", "PLAN: ${{ needs.tf-policy-plan.result }}")...)
+	out = append(out, runSteps(`./tmp/bin/policy-rego verify -reports "$REPORTS" -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`,
+		"REPORTS: ${{ runner.temp }}/tf-policy-reports", "TF_POLICY_SHARDS: 2", "REGO: ${{ needs.tf-policy-rego.result }}", "PLAN: ${{ needs.tf-policy-plan.result }}")...)
 	return out
 }
 

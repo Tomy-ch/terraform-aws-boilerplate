@@ -547,13 +547,13 @@ jobs:
       # この job の形（鍵・action・run: の並び）は policy-rego-check が決める（terraform を走らせないことの根拠）。
       # policy-rego をビルドする前に走らせる。
       - name: Build the check of the Rego test jobs
-        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check
+        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check
 
       - name: Check that the Rego test jobs start only opa and Conftest
         run: ./tmp/bin/policy-rego-check
 
       - name: Build the Rego test command
-        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego
+        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego ./policy-rego
 
       - name: Run the shard of the Rego tests
         env:
@@ -837,26 +837,27 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tf-policy-rego-*
-          path: tmp/tf-policy/reports
+          path: ${{ runner.temp }}/tf-policy-reports
           merge-multiple: true
 
       # この job の形は policy-rego-check が決める。
       - name: Build the check of the Rego test jobs
-        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check
+        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check
 
       - name: Check that the Rego test jobs start only opa and Conftest
         run: ./tmp/bin/policy-rego-check
 
       - name: Build the Rego test command
-        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego
+        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego ./policy-rego
 
       # 本数は tf-policy-rego の matrix の値の数。報告の名前から読まずにここで渡し、全件を入れた1本の報告を通さない。
       - name: Verify the Rego tests across the shards
         env:
+          REPORTS: ${{ runner.temp }}/tf-policy-reports
           TF_POLICY_SHARDS: 2
           REGO: ${{ needs.tf-policy-rego.result }}
           PLAN: ${{ needs.tf-policy-plan.result }}
-        run: ./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"
+        run: ./tmp/bin/policy-rego verify -reports "$REPORTS" -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"
 
   infra-code-gate:
     runs-on: ubuntu-24.04

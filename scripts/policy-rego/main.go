@@ -3,7 +3,7 @@
 // テストの job（tf-policy-rego と tf-policy）が、同じこのコマンドを呼びます。
 //
 //	policy-rego shard -shard <番号>/<本数>
-//	policy-rego verify -shards <本数> -rego-result <結果> -plan-result <結果>
+//	policy-rego verify -reports <dir> -shards <本数> -rego-result <結果> -plan-result <結果>
 //
 // shard は、Rego の形の検査と opa と Conftest の内蔵の OPA の版の突き合わせを行い、その shard のテストを走らせ、報告を
 // 書いて、自分の shard の分を宣言と名前で突き合わせます。手元は 1/1 で全部を走らせる。verify は、前の job の結果と、

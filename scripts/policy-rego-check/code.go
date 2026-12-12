@@ -29,7 +29,7 @@ var (
 	// allowedExternal は、届くコードが import してよい、標準でもこのリポジトリでもない module です。その中までは読まない。
 	allowedExternal = []string{"github.com/cockroachdb/errors", "gopkg.in/yaml.v3"}
 	// forbiddenImports は、os/exec を通らずに子プロセスを起動できるか、検査が読めないコードを持ち込むパッケージです。
-	forbiddenImports = []string{"C", "unsafe", "syscall", "plugin", "golang.org/x/sys/unix", "golang.org/x/sys/windows"}
+	forbiddenImports = []string{"C", "unsafe", "reflect", "syscall", "plugin", "golang.org/x/sys/unix", "golang.org/x/sys/windows"}
 	// execSelectors は、tool.go が exec.Command・exec.CommandContext の呼び出しのほかに使ってよい os/exec の名前です。
 	execSelectors = []string{"Cmd", "ExitError", "ErrNotFound"}
 	// cmdFields は、tool.go が代入してよい exec.Cmd の欄です。Path・Args を書き換えると、許した道具と別のものを起動する。
@@ -39,10 +39,9 @@ var (
 	// cmdFieldsBanned は、tool.go が参照もしてはならない exec.Cmd の欄です。参照を持ち出せば、要素の書き換えでも起動する
 	// ものを変えられる。
 	cmdFieldsBanned = []string{"Path", "Args", "Env", "SysProcAttr", "ExtraFiles", "Process", "Cancel", "WaitDelay"}
-	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>、または組み込み）。初期化は検査の
-	// main より先に走るので、副作用の無い構築だけを許す。initPure は、どの関数も副作用を持たない標準のパッケージです。
-	initCalls    = []string{"regexp.MustCompile", "errors.New", "lib/xerrors.New", "make", "len"}
-	initPure     = []string{"strings"}
+	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>）。初期化は検査の main より先に
+	// 走るので、関数を受け取らない、副作用の無い構築だけを許す。
+	initCalls    = []string{"regexp.MustCompile", "errors.New", "lib/xerrors.New", "strings.Join", "strings.ReplaceAll"}
 	moduleLine   = regexp.MustCompile(`(?m)^module\s+(\S+)\s*$`)
 	goModReplace = regexp.MustCompile(`(?m)^\s*replace\b`)
 	directive    = regexp.MustCompile(`^//go:(linkname|cgo_)`)
@@ -205,26 +204,23 @@ func importPaths(f *ast.File, module string) map[string]string {
 	return out
 }
 
-// initAllowed は、パッケージの変数の初期化での呼び出しが initCalls か initPure に当たるかを返します。名前は import の
-// パスに解いて比べる。同じ名前の別のパッケージを許さないため。
+// initAllowed は、パッケージの変数の初期化での呼び出しが initCalls に当たるかを返します。名前は import のパスに解いて
+// 比べる。同じ名前の別のパッケージを許さないため。
 func initAllowed(fun ast.Expr, imports map[string]string) bool {
-	switch x := fun.(type) {
-	case *ast.Ident:
-		return slices.Contains(initCalls, x.Name)
-	case *ast.SelectorExpr:
-		id, ok := x.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		p, ok := imports[id.Name]
-
-		return ok && (slices.Contains(initPure, p) || slices.Contains(initCalls, p+"."+x.Sel.Name))
+	sel, ok := fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
 	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	p, ok := imports[id.Name]
 
-	return false
+	return ok && slices.Contains(initCalls, p+"."+sel.Sel.Name)
 }
 
-// checkInit は、init 関数と、パッケージの変数の初期化での initCalls・initPure のほかの関数の呼び出しを落とします。
+// checkInit は、init 関数と、パッケージの変数の初期化での initCalls のほかの関数の呼び出しを落とします。
 // どちらも検査の main より先に走る。
 func checkInit(f *ast.File, at func(ast.Node) string, imports map[string]string) []string {
 	var violations []string
@@ -277,6 +273,16 @@ func callName(e ast.Expr) string {
 func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, tool bool) []string {
 	var violations []string
 	checked := map[ast.Expr]bool{}
+	fieldOwner := map[*ast.Field]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if s, ok := n.(*ast.StructType); ok && s.Fields != nil {
+			for _, fl := range s.Fields.List {
+				fieldOwner[fl] = true
+			}
+		}
+
+		return true
+	})
 	isCmd := func(e ast.Expr) bool {
 		if s, ok := e.(*ast.StarExpr); ok {
 			e = s.X
@@ -300,6 +306,19 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 		case *ast.CompositeLit:
 			if isCmd(x.Type) {
 				violations = append(violations, at(x)+": exec.Cmd を直接作れません")
+			}
+		case *ast.FuncType:
+			// 作った exec.Cmd を返せば、同じパッケージの別のファイルが os/exec を import せずに欄を書き換えられる。
+			if x.Results != nil && slices.ContainsFunc(x.Results.List, func(f *ast.Field) bool { return isCmd(f.Type) }) {
+				violations = append(violations, at(x)+": exec.Cmd を返せません（output の中だけで使う）")
+			}
+		case *ast.ValueSpec:
+			if x.Type != nil && isCmd(x.Type) {
+				violations = append(violations, at(x)+": exec.Cmd を変数に持てません（output の中だけで使う）")
+			}
+		case *ast.Field:
+			if _, isStruct := fieldOwner[x]; isStruct && isCmd(x.Type) {
+				violations = append(violations, at(x)+": exec.Cmd を構造体の欄に持てません")
 			}
 		case *ast.AssignStmt:
 			if tool {

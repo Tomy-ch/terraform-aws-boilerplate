@@ -99,6 +99,21 @@ func Test_checkCode(t *testing.T) {
 		"tool.go が Path の参照を持ち出す": {"scripts/policy-rego/tool.go",
 			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tp := &cmd.Path\n\t*p = \"terraform\"\n", 1),
 			"Path は参照できません"},
+		"tool.go が exec.Cmd を返す（別のファイルで欄を書き換えられる）": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nfunc leak() *exec.Cmd { return exec.Command(\"opa\", \"version\") }\n",
+			"exec.Cmd を返せません"},
+		"tool.go が exec.Cmd を変数に持つ": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nvar held *exec.Cmd\n",
+			"exec.Cmd を変数に持てません"},
+		"tool.go が exec.Cmd を構造体の欄に持つ": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\ntype box struct{ c *exec.Cmd }\n",
+			"exec.Cmd を構造体の欄に持てません"},
+		"reflect を import する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport _ \"reflect\"\n\nconst X = 1\n",
+			"helper.go:3: reflect は使えません"},
+		"初期化で関数を受け取る関数にコールバックを渡す": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport \"strings\"\n\nconst X = 1\n\nvar y = strings.Map(func(r rune) rune { return r }, \"x\")\n",
+			"パッケージの変数の初期化で strings.Map を呼べません"},
 		"Go 以外のビルドの入力を置く": {"scripts/lib/helper/run_amd64.s",
 			"TEXT ·run(SB),$0\n",
 			"scripts/lib/helper/run_amd64.s: Go 以外のビルドの入力は、この検査が読めません"},
@@ -316,16 +331,16 @@ func Test_initAllowed(t *testing.T) {
 		return e.(*ast.CallExpr).Fun
 	}
 
-	t.Run("決めた構築と、副作用の無い標準のパッケージの関数を許す", func(t *testing.T) {
+	t.Run("決めた構築だけを許す", func(t *testing.T) {
 		t.Parallel()
-		for _, s := range []string{`regexp.MustCompile("x")`, `xerrors.New("x")`, `strings.Join(a, "|")`, `make([]int, 0)`, `len(a)`} {
+		for _, s := range []string{`regexp.MustCompile("x")`, `xerrors.New("x")`, `strings.Join(a, "|")`, `strings.ReplaceAll(a, ".", "x")`} {
 			assert.True(t, initAllowed(expr(t, s), imports), s)
 		}
 	})
 
-	t.Run("ほかの関数、別のパッケージ、メソッドの呼び出しは許さない", func(t *testing.T) {
+	t.Run("ほかの関数、関数を受け取る関数、組み込み、別のパッケージ、メソッドの呼び出しは許さない", func(t *testing.T) {
 		t.Parallel()
-		for _, s := range []string{`run()`, `re.MustCompile("x")`, `regexp.Compile("x")`, `v.String()`, `f()()`} {
+		for _, s := range []string{`run()`, `re.MustCompile("x")`, `regexp.Compile("x")`, `v.String()`, `f()()`, `strings.Map(f, "x")`, `make([]int, 0)`, `len(a)`} {
 			assert.False(t, initAllowed(expr(t, s), imports), s)
 		}
 	})

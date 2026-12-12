@@ -28,9 +28,9 @@ func compareTestID(a, b TestID) int {
 
 var (
 	testName = regexp.MustCompile(`^test_[A-Za-z0-9_]*`)
-	// packageLine は、package の宣言です。区切りの空白はタブでもよく、行末のコメント（#）は名前に含めない。opa が報告する
+	// packageLine は、package の宣言です。字下げと区切りの空白はタブでもよく、行末のコメント（#）は名前に含めない。opa が報告する
 	// package の名前と突き合わせる。
-	packageLine = regexp.MustCompile(`^package[ \t]+([^\s#]+)`)
+	packageLine = regexp.MustCompile(`^[ \t]*package[ \t]+([^\s#]+)`)
 )
 
 // DeclaredTests は、テストの rego の package の行と、CountTests と同じ行頭の `test_` から、宣言されたテストを

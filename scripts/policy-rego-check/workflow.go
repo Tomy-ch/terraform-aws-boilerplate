@@ -24,12 +24,18 @@ const (
 	verifyJob    = "tf-policy"
 	planJob      = "tf-policy-plan"
 	// buildCheck・runCheck・buildCommand は、2つの job が最初に置く3つの run: です。go -C の -o は -C の置き場からの
-	// 相対なので、../ でリポジトリ直下の tmp/bin に置く。
-	buildCheck   = "go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check"
+	// 相対なので、../ でリポジトリ直下の tmp/bin に置く。GOWORK=off と -mod=readonly は、go.work や vendor の自動の選択で、
+	// この検査が読まない置き場のソースがビルドに入るのを止める。
+	buildCheck   = "GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check"
 	runCheck     = "./tmp/bin/policy-rego-check"
-	buildCommand = "go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego"
+	buildCommand = "GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego ./policy-rego"
 	runShard     = `./tmp/bin/policy-rego shard -shard "$SHARD"`
-	runVerify    = `./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`
+	runVerify    = `./tmp/bin/policy-rego verify -reports "$REPORTS" -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`
+	// reportsTemp は、集約の job が shard の報告を受け取る置き場です。checkout の外の、job ごとに空の置き場にする ——
+	// checkout の中に置くと、取得が飛ばされても、木に置かれた同じ名前の報告を今回の報告として読む。
+	reportsTemp = "${{ runner.temp }}/tf-policy-reports"
+	// hardenedAlways は、失敗しても報告を上げる upload の if: です（egress-check が hardening の成功で始めることを求める）。
+	hardenedAlways = "(steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()"
 )
 
 var (
@@ -40,7 +46,10 @@ var (
 		regoJob:   {"name", "runs-on", "timeout-minutes", "permissions", "strategy", "steps"},
 		verifyJob: {"needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"},
 	}
-	usesKeys     = []string{"name", "id", "uses", "with", "if", "continue-on-error", "timeout-minutes"}
+	usesKeys = []string{"name", "id", "uses", "with", "if", "continue-on-error", "timeout-minutes"}
+	// artifactKeys は、artifact の step が持ってよい鍵です。download は条件も失敗の無視も持てない。upload の if: は
+	// hardenedAlways に限る。
+	artifactKeys = []string{"name", "uses", "with", "if"}
 	recoveryKeys = []string{"name", "if", "continue-on-error", "timeout-minutes", "run"}
 	runKeys      = []string{"name", "run", "env"}
 )
@@ -77,7 +86,7 @@ const localMise = "./.github/actions/setup-mise"
 var (
 	checkoutWith = map[string]string{"persist-credentials": "false"}
 	uploadWith   = map[string]string{"name": "tf-policy-rego-${{ matrix.shard }}", "path": "tmp/tf-policy/reports/", "if-no-files-found": "error", "retention-days": "1"}
-	downloadWith = map[string]string{"pattern": "tf-policy-rego-*", "path": "tmp/tf-policy/reports", "merge-multiple": "true"}
+	downloadWith = map[string]string{"pattern": "tf-policy-rego-*", "path": reportsTemp, "merge-multiple": "true"}
 )
 
 // jobSpec は、job の step の並びを返します。hardening と setup-mise の入力は限らない —— hardening の入力は egress-check が、
@@ -210,7 +219,7 @@ func checkWorkflow(root string) ([]string, error) {
 	violations = append(violations, checkJob(regoJob, rego, jobSpec(regoJob, runStep{run: runShard,
 		env: map[string]string{"SHARD": "${{ matrix.shard }}/${{ strategy.job-total }}"}}))...)
 	violations = append(violations, checkJob(verifyJob, verify, jobSpec(verifyJob, runStep{run: runVerify,
-		env: map[string]string{"TF_POLICY_SHARDS": strconv.Itoa(shards), "REGO": "${{ needs." + regoJob + ".result }}", "PLAN": "${{ needs." + planJob + ".result }}"}}))...)
+		env: map[string]string{"REPORTS": reportsTemp, "TF_POLICY_SHARDS": strconv.Itoa(shards), "REGO": "${{ needs." + regoJob + ".result }}", "PLAN": "${{ needs." + planJob + ".result }}"}}))...)
 
 	return violations, nil
 }
@@ -326,7 +335,19 @@ func checkStep(id string, i int, st *yaml.Node, spec stepSpec) []string {
 
 			return violations
 		}
-		violations = append(violations, unknownKeys(st, ks, usesKeys)...)
+		switch spec.kind {
+		case kindUpload, kindDownload:
+			violations = append(violations, unknownKeys(st, ks, artifactKeys)...)
+			cond := lookup(st, "if")
+			if spec.kind == kindDownload && cond != nil {
+				add("if: は置けません（取得を飛ばさせない）")
+			}
+			if spec.kind == kindUpload && (cond == nil || cond.Value != hardenedAlways) {
+				add("if: は %s に限ります", hardenedAlways)
+			}
+		default:
+			violations = append(violations, unknownKeys(st, ks, usesKeys)...)
+		}
 		if spec.with != nil {
 			with := map[string]string{}
 			if w := lookup(st, "with"); w != nil {

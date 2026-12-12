@@ -30,9 +30,9 @@ func Test_buildPaths(t *testing.T) {
 		t.Parallel()
 		for build, runLine := range map[string]string{buildCheck: runCheck, buildCommand: runShard, buildCommand + " ": runVerify} {
 			f := strings.Fields(build)
-			require.Equal(t, "-C", f[1])
-			require.Equal(t, "-o", f[4])
-			built := path.Join(f[2], f[5])
+			require.Equal(t, []string{"GOWORK=off", "go", "-C"}, f[:3])
+			require.Equal(t, "-o", f[6])
+			built := path.Join(f[3], f[7])
 			assert.Equal(t, "./"+built, strings.Fields(runLine)[0], build)
 		}
 	})
@@ -62,7 +62,7 @@ func Test_checkWorkflow(t *testing.T) {
 			"job tf-policy の step は 10 個に限ります"},
 		"検査の起動を外す": {replaceLine(t, replaceLine(t, base, "        run: ./tmp/bin/policy-rego-check"), "      - name: Check"),
 			"job tf-policy-rego の step は 10 個に限ります"},
-		"ビルドの置き場を変える": {replaceLine(t, base, "        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego", "        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego"),
+		"ビルドの置き場を変える": {replaceLine(t, base, "        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego ./policy-rego", "        run: GOWORK=off go -C scripts build -mod=readonly -o tmp/bin/policy-rego ./policy-rego"),
 			"job tf-policy-rego の 8 番目の step（run）: run: は"},
 		"検査とビルドの間に checkout を足す（検査した木とビルドする木がずれる）": {replaceLine(t, base, "      - name: Build", "      - uses: actions/checkout@x", "        with:", "          ref: other", "      - name: Build"),
 			"step は 10 個に限ります"},
@@ -70,8 +70,18 @@ func Test_checkWorkflow(t *testing.T) {
 			"with: は map[persist-credentials:false] に限ります"},
 		"同じ接頭辞の別のローカルの action": {replaceLine(t, base, "        uses: ./.github/actions/setup-mise", "        uses: ./.github/actions/setup-mise-evil"),
 			"./.github/actions/setup-mise に限ります"},
-		"artifact の置き場を変える": {replaceLine(t, base, "          path: tmp/tf-policy/reports", "          path: scripts"),
+		"artifact の置き場を checkout の中にする": {replaceLine(t, base, "          path: ${{ runner.temp }}/tf-policy-reports", "          path: tmp/tf-policy/reports"),
 			"job tf-policy の 6 番目の step（download-artifact）: with: は"},
+		"download に条件を付ける": {replaceLine(t, base, "        uses: actions/download-artifact@x", "        if: false", "        uses: actions/download-artifact@x"),
+			"job tf-policy の 6 番目の step（download-artifact）: if: は置けません"},
+		"download の失敗を無視する": {replaceLine(t, base, "        uses: actions/download-artifact@x", "        continue-on-error: true", "        uses: actions/download-artifact@x"),
+			"この step の continue-on-error: は使えません"},
+		"upload の条件を変える": {replaceLine(t, base, "        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()", "        if: always()"),
+			"job tf-policy-rego の 10 番目の step（upload-artifact）: if: は"},
+		"go.work と vendor の自動の選択を許す": {replaceLine(t, base, "        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check", "        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check"),
+			"job tf-policy-rego の 6 番目の step（run）: run: は"},
+		"集約の報告の置き場を変える": {replaceLine(t, base, "          REPORTS: ${{ runner.temp }}/tf-policy-reports", "          REPORTS: tmp/tf-policy/reports"),
+			"job tf-policy の 10 番目の step（run）: run: は"},
 		"upload の名前を変える": {replaceLine(t, base, "          name: tf-policy-rego-${{ matrix.shard }}", "          name: other"),
 			"job tf-policy-rego の 10 番目の step（upload-artifact）: with: は"},
 		"run: の step に条件を付ける": {replaceLine(t, base, "      - name: Entry", "      - name: Entry", "        if: false"),
