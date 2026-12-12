@@ -354,6 +354,42 @@
         "resource": "aws_s3_bucket_policy.this",
         "after": "aws_s3_bucket_object_lock_configuration.this",
         "adr": "usecases/audit-evidence/docs/adr/0101-object-lock-retention.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_replication_configuration.this",
+        "after": "aws_s3_bucket_versioning.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_replication_configuration.this",
+        "after": "aws_s3_bucket_public_access_block.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_replication_configuration.this",
+        "after": "aws_s3_bucket_ownership_controls.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_replication_configuration.this",
+        "after": "aws_s3_bucket_server_side_encryption_configuration.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_replication_configuration.this",
+        "after": "aws_s3_bucket_policy.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
+      },
+      {
+        "module": "usecases/audit-evidence/internal/landing",
+        "resource": "aws_s3_bucket_lifecycle_configuration.this",
+        "after": "aws_s3_bucket_replication_configuration.this",
+        "adr": "usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md"
       }
     ]
   }
