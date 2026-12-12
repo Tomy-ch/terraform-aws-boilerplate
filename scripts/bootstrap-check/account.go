@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -60,10 +63,21 @@ type awsResult struct {
 // awsFunc は aws を引数どおりに起動する。環境は呼び出し元（make）が整えたものを引き継ぐ。
 type awsFunc func(args ...string) awsResult
 
-// hostAWS は、bin（名前なら PATH から探す）を子プロセスとして起動する awsFunc を返す。
-func hostAWS(bin string) awsFunc {
+// docFlags は、値が policy の文書（JSON）になる aws の option です。文書をコマンドラインに載せると、プロセスの一覧と、
+// それを記録する通信の監視（job summary の表）に文書が丸ごと残る。
+var docFlags = []string{"--policy-input-list", "--resource-policy"}
+
+// hostAWS は、bin（名前なら PATH から探す）を子プロセスとして起動する awsFunc を返す。docFlags の値は、作業ディレクトリ
+// （dir）の下に作る一時ディレクトリのファイルへ書き、`file://<絶対パス>` にして渡す。一時ディレクトリは起動の後に消し、
+// 書けない・消せないときは、起動の失敗（ExitError でない err）として返す。
+func hostAWS(bin, dir string) awsFunc {
 	return func(args ...string) awsResult {
 		path, err := exec.LookPath(bin)
+		if err != nil {
+			return awsResult{err: err}
+		}
+
+		args, cleanup, err := docsToFiles(dir, args)
 		if err != nil {
 			return awsResult{err: err}
 		}
@@ -73,8 +87,54 @@ func hostAWS(bin string) awsFunc {
 		cmd := &exec.Cmd{Path: path, Args: append([]string{bin}, args...), Stdout: &stdout, Stderr: &stderr}
 		err = cmd.Run()
 
-		return awsResult{stdout: stdout.Bytes(), stderr: stderr.String(), err: err}
+		return awsResult{stdout: stdout.Bytes(), stderr: stderr.String(), err: errors.Join(err, cleanup())}
 	}
+}
+
+// docsToFiles は、args のうち docFlags の直後の値を dir の下の新しい一時ディレクトリのファイルへ書き、`file://<絶対パス>`
+// に置き換えた args と、その一時ディレクトリを消す関数を返す。docFlags が無ければ args をそのまま返し、何も作らない。
+// docFlags が最後の引数で値を持たなければ、aws に渡しても失敗するだけなので、そのまま返す。
+func docsToFiles(dir string, args []string) ([]string, func() error, error) {
+	none := func() error { return nil }
+	if !slices.ContainsFunc(args[:max(len(args)-1, 0)], func(a string) bool { return slices.Contains(docFlags, a) }) {
+		return args, none, nil
+	}
+
+	tmp, err := os.MkdirTemp(dir, ".aws-doc-")
+	if err != nil {
+		return nil, none, xerrors.Wrapf(errAWSStart, "文書の一時ディレクトリを作れません: %v", err)
+	}
+
+	abs, err := filepath.Abs(tmp)
+	// dir を開いた os.Root の中で消すので、作った後に途中を symlink へ差し替えられても dir の外は消えない。
+	cleanup := func() error {
+		r, err := os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(r.RemoveAll(filepath.Base(tmp)), r.Close())
+	}
+	if err != nil {
+		return nil, none, errors.Join(xerrors.Wrapf(errAWSStart, "%v", err), cleanup())
+	}
+
+	out := slices.Clone(args)
+	for i := 0; i < len(out)-1; i++ {
+		if !slices.Contains(docFlags, out[i]) {
+			continue
+		}
+
+		file := filepath.Join(abs, strconv.Itoa(i)+".json")
+		if err := os.WriteFile(file, []byte(out[i+1]), 0o600); err != nil {
+			return nil, none, errors.Join(xerrors.Wrapf(errAWSStart, "文書を一時ファイルに書けません: %v", err), cleanup())
+		}
+
+		out[i+1] = "file://" + file
+		i++
+	}
+
+	return out, cleanup, nil
 }
 
 func (r awsResult) failed() bool {
