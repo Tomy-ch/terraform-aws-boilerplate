@@ -8,6 +8,8 @@
 
 本書は、`terraform-aws-boilerplate`（以下 tabp）が v1.0 で何を実装し何を実装しないかを決める計画文書である。対象はtabpが提供するAWS構成と、その接続契約である。`go-boilerplate`（以下 GBp）は参照となる利用者の一つであり、tabpの範囲を規定しない（第3節）。実装の詳細仕様やAccepted ADRの変更を、本書だけで成立させるものではない。
 
+**確定（#1388）:** tabpを2つのリポジトリに分ける。本リポジトリは管理基盤のリポジトリとして、組織とアカウントの統制、検知、監査、stateとCIの認証、サービス基盤への払い出しを持つ。サービス資源は、サービス基盤のリポジトリが持つ。どちらが持つかは第7節の「持ち手」の列が示す。分割はフェーズ1の出口で決め、実装は第10.3節の段で行う。管理側は現行の`identity`・`workload`の2つのrootと固定のstateのkeyを引き継ぐ。正式名は管理側を`terraform-aws-admin-boilerplate`（以下 TAABP）、サービス側を`terraform-aws-service-boilerplate`（以下 TASBP）とし、管理側の改名は#1497で行う。既存資源の名前に使う`project = "tabp"`は維持する —— 4環境のECRのURLとstate Bucketの名前が変わるためである。ADRは正式名を書かず、「管理基盤のリポジトリ」「サービス基盤のリポジトリ」と役割で書く（ADR-0602 決定20-23、ADR-0604 決定14-17、ADR-0605 決定6-8）。本書は分割の時点で両側に割り当てる範囲を記す。サービス側の計画は、管理側のv1.0での本書の削除までにTASBPへ引き継ぐ。
+
 | 状態 | 意味 |
 |---|---|
 | **確定** | ユーザーが明示した方針、または確認済みのGBp現行契約 |
@@ -20,7 +22,7 @@ tabpは汎用的なAWS resource wrapper集ではない。業務系システム�
 
 ### 1.2 v1.0の意味
 
-**確定:** 代表構成だけを先に出してv1.0とはしない。第7節のユースケースと接続シナリオ、第8節の原案候補を一通り実装・検証してからv1.0とする。要件と矛盾する構成は対象に含めない。
+**確定:** 代表構成だけを先に出してv1.0とはしない。v1.0はリポジトリごとに判定する（#1388）。管理側は、第11節の管理側の条件と、#1493〜#1497の受入条件を満たすこと。サービス側は、第7節のサービス側のusecase、9つの接続シナリオ、第8節でそれらに割り当てた候補を実装・検証すること。要件と矛盾する構成は対象に含めない。
 
 非公開画像の利用側実装（[GBp Issue #1648](https://github.com/Tomy-ch/go-boilerplate/issues/1648)）は、GBpがユースケースとして取り込むかを検討するためのものであり、その完了はtabpのv1.0条件に含めない。
 
@@ -235,58 +237,60 @@ CSVエクスポート等の非公開ファイルも、画像と同じ機構で�
 
 ## 7. v1.0採用ユースケースと接続シナリオ
 
-v1.0は45のユースケースと9の接続シナリオを対象とする（採用案）。各行は、解決する問題、実行形態、ネットワーク境界、公開契約、supported/unsupported、検証方法を実装前に定義する。複数行を1つの巨大な選択式usecaseへ統合しない。
+v1.0は、管理8・サービス38の計46のユースケースと、サービス側の9の接続シナリオを対象とする（採用案）。各行は、解決する問題、実行形態、ネットワーク境界、公開契約、supported/unsupported、検証方法を実装前に定義する。複数行を1つの巨大な選択式usecaseへ統合しない。
 
-| 分野 | ユースケース | 成立させる経路・役割 |
-|---|---|---|
-| FE | `static-web` | Route53/ACM/WAF→CloudFront→FE成果物用S3。成果物用BucketとDistribution IDを出力し、メンテナンス時の固定応答を入力で持つ |
-| HTTP | `public-api-alb` | 公開ALB（WAF・rate-based ruleを付与可能）→ECS Service(`serve`)。OIDC認証action、送信元IP制限、メンテナンス時の固定応答を入力で持つ |
-| HTTP | `public-api-gateway` | API Gateway REST API（WAFとusage plan/API keyはREST APIのみ）→VPC link V2→内部ALB→ECS Service(`serve`)。SSEはunsupported。**AWSはREST APIでのVPC link V2とALB統合を提供するが、AWS Providerの`aws_apigatewayv2_vpc_link`はHTTP API向けと記載され、REST用の`aws_api_gateway_vpc_link`はNLBを取る。どのresourceでこのlinkを作るかは実装前に確認する** |
-| HTTP | `private-api` | 内部到達に限定したALB→ECS Service(`serve`) |
-| HTTP | `service-to-service` | 複数のGBpサービス間の内部通信（east-west）。内部ALBかECS Service Connect/Cloud Mapかは実装時に決定 |
-| Identity | `identity-integration` | Cognitoまたは外部OIDC→FEの認証フロー→BEのBearer/JWKS検証。業務認可はBE。利用者種別（顧客・職員）ごとにUser PoolまたはApp Clientを分ける。**外部OIDCを選ぶ場合、JWKS取得に`controlled-external-egress`の有効化が要る**（第9.2節） |
-| Data | `private-rds` | RDS、私設接続、Secrets、監視、保護設定 |
-| Data | `private-aurora` | Aurora、私設接続、Secrets、監視、保護設定 |
-| Data | `cache` | ElastiCache（Valkey）への私設接続、認証、暗号化、監視 |
-| Data | `search` | OpenSearchへの私設接続、アクセス制御、暗号化、監視 |
-| Data | `business-analytics` | 業務データの分析基盤。RDSのS3エクスポート、Aurora zero-ETL→Redshift、QuickSight。ログ分析の`analytics`とは所有者・データが別 |
-| Config | `runtime-config` | AppConfigによる実行時の設定・機能フラグの配布。フラグの意味と判断はBE |
-| Async | `queue-worker` | SQS（標準キュー）→ECS Service(`worker`)。業務Handlerは利用側BEが登録 |
-| Job | `on-demand-job` | 手動・リリース発火→ECS RunTask(`job`/`migrate-up`) |
-| Job | `scheduled-job` | EventBridge Scheduler→ECS RunTask(`job`) |
-| Event | `event-job` | EventBridge Rule→ECS RunTask。イベントからJob引数への契約が必要 |
-| Event | `event-queue-worker` | EventBridge Rule→SQS→`queue-worker` |
-| Delivery | `outbox-delivery` | ECS Service(`outbox-relay`)→HTTP等の配送先。**AWS外へ配送する場合は`controlled-external-egress`の有効化が要る**（第9.2節） |
-| Delivery | `realtime-delivery` | outbox→DynamoDB EventLog→SNS→インスタンス別SQS→SSE |
-| Delivery | `email-delivery` | BEが内容・宛先を決め、SESが配送。ドメインidentityのDKIM/SPF/DMARC、bounce・complaintのフィードバック経路（SNS→SQS→`queue-worker`）、送信quotaとbounce率のアラームを含む。抑止リストの内容と判断はBE |
-| Delivery | `email-inbound` | SES受信→S3保存→EventBridge→SQS→`queue-worker`。受信内容の解釈はBE |
-| Delivery | `sms-push-delivery` | BEが内容・宛先を決め、AWS End User Messaging（SMS）またはSNSモバイルプッシュが配送。配送結果を観測 |
+「持ち手」の列は、分割の後の所有先を示す（#1388）。管理は本リポジトリ、サービスはTASBPである。4環境の`image-registry`は#1496で環境別に移管する。registry単位のスキャンは管理側の`account-baseline`が持つ。ネットワーク系の3つのusecaseと`modules/vpc`の移管は#1498で行う。
+
+| 分野 | ユースケース | 持ち手 | 成立させる経路・役割 |
+|---|---|---|---|
+| FE | `static-web` | サービス | Route53/ACM/WAF→CloudFront→FE成果物用S3。成果物用BucketとDistribution IDを出力し、メンテナンス時の固定応答を入力で持つ |
+| HTTP | `public-api-alb` | サービス | 公開ALB（WAF・rate-based ruleを付与可能）→ECS Service(`serve`)。OIDC認証action、送信元IP制限、メンテナンス時の固定応答を入力で持つ |
+| HTTP | `public-api-gateway` | サービス | API Gateway REST API（WAFとusage plan/API keyはREST APIのみ）→VPC link V2→内部ALB→ECS Service(`serve`)。SSEはunsupported。**AWSはREST APIでのVPC link V2とALB統合を提供するが、AWS Providerの`aws_apigatewayv2_vpc_link`はHTTP API向けと記載され、REST用の`aws_api_gateway_vpc_link`はNLBを取る。どのresourceでこのlinkを作るかは実装前に確認する** |
+| HTTP | `private-api` | サービス | 内部到達に限定したALB→ECS Service(`serve`) |
+| HTTP | `service-to-service` | サービス | 複数のGBpサービス間の内部通信（east-west）。内部ALBかECS Service Connect/Cloud Mapかは実装時に決定 |
+| Identity | `identity-integration` | サービス | Cognitoまたは外部OIDC→FEの認証フロー→BEのBearer/JWKS検証。業務認可はBE。利用者種別（顧客・職員）ごとにUser PoolまたはApp Clientを分ける。**外部OIDCを選ぶ場合、JWKS取得に`controlled-external-egress`の有効化が要る**（第9.2節） |
+| Data | `private-rds` | サービス | RDS、私設接続、Secrets、監視、保護設定 |
+| Data | `private-aurora` | サービス | Aurora、私設接続、Secrets、監視、保護設定 |
+| Data | `cache` | サービス | ElastiCache（Valkey）への私設接続、認証、暗号化、監視 |
+| Data | `search` | サービス | OpenSearchへの私設接続、アクセス制御、暗号化、監視 |
+| Data | `business-analytics` | サービス | 業務データの分析基盤。RDSのS3エクスポート、Aurora zero-ETL→Redshift、QuickSight。ログ分析の`analytics`とは所有者・データが別 |
+| Config | `runtime-config` | サービス | AppConfigによる実行時の設定・機能フラグの配布。フラグの意味と判断はBE |
+| Async | `queue-worker` | サービス | SQS（標準キュー）→ECS Service(`worker`)。業務Handlerは利用側BEが登録 |
+| Job | `on-demand-job` | サービス | 手動・リリース発火→ECS RunTask(`job`/`migrate-up`) |
+| Job | `scheduled-job` | サービス | EventBridge Scheduler→ECS RunTask(`job`) |
+| Event | `event-job` | サービス | EventBridge Rule→ECS RunTask。イベントからJob引数への契約が必要 |
+| Event | `event-queue-worker` | サービス | EventBridge Rule→SQS→`queue-worker` |
+| Delivery | `outbox-delivery` | サービス | ECS Service(`outbox-relay`)→HTTP等の配送先。**AWS外へ配送する場合は`controlled-external-egress`の有効化が要る**（第9.2節） |
+| Delivery | `realtime-delivery` | サービス | outbox→DynamoDB EventLog→SNS→インスタンス別SQS→SSE |
+| Delivery | `email-delivery` | サービス | BEが内容・宛先を決め、SESが配送。ドメインidentityのDKIM/SPF/DMARC、bounce・complaintのフィードバック経路（SNS→SQS→`queue-worker`）、送信quotaとbounce率のアラームを含む。抑止リストの内容と判断はBE |
+| Delivery | `email-inbound` | サービス | SES受信→S3保存→EventBridge→SQS→`queue-worker`。受信内容の解釈はBE |
+| Delivery | `sms-push-delivery` | サービス | BEが内容・宛先を決め、AWS End User Messaging（SMS）またはSNSモバイルプッシュが配送。配送結果を観測 |
+| Media | `public-media` | サービス | 業務画像用S3→CloudFront OAC→公開画像サブドメイン |
+| Media | `private-media` | サービス | 非公開の画像・ファイル（エクスポート等を含む）。署名付きURL→専用CloudFront/OAC→非公開S3 |
+| Media | `media-ingest` | サービス | 署名付きアップロード→受入S3→GuardDuty Malware Protection for S3→スキャン結果タグで読み取りを制御（第6.3節） |
+| Network | `private-aws-access` | サービス | VPC Endpoint等によるAWSサービスへの私設到達 |
+| Network | `controlled-external-egress` | サービス | private subnetから明示した外部HTTPS宛先へ到達（第9.2節）。既定は無効で、有効にした環境だけがNATを持つ。制御手段の既定はNetwork Firewall。送信元IPの固定としてNAT GatewayのEIPを出力する |
+| Network | `network-foundation` | サービス | 環境ごとのVPC、サブネット、ルートテーブル、既定のSecurity Group（ルールを空にして管理下に置く）、VPC Flow Logs。サブネット・ルートテーブル・経路・Internet Gatewayの持ち主で、NAT Gateway・EIP・Network Firewallは`controlled-external-egress`が持つ。他のusecaseはVPCとサブネットのIDを入力で受ける。sandboxでは非常駐（#94） |
+| Network | `dns-zone` | サービス | 環境ごとのサブドメインのRoute53 Hosted Zone。prdは親のzoneとdev / stgへの委任を持つ。zoneの置換をplanで止める。レコードは、それが指す先を持つusecaseが書く。公開DNSのクエリログとDNSSECの署名を持ち、Log Group・鍵・alarmはus-east-1に置く。常駐層（#94） |
+| Security | `organization-baseline` | 管理 | AWS Organizations、SCP、IAM Identity Center（人間のSSOログイン）。第10.1節のアカウント構成を構築する |
+| Security | `account-baseline` | 管理 | アカウント単位の安全側の設定。S3 Public Access Block、EBS既定暗号化、VPC Block Public Access、EMRのblock public access、SSM documentの公開共有のブロックとAutomationのログ、IAM Access Analyzer（外部アクセス）、AWS Configの記録、セキュリティの代替連絡先、メンバーのpassword policy。全アカウントのworkload rootから呼ぶ |
+| Security | `security-tooling` | 管理 | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織の外部アクセスのanalyzer。使うリージョン）、Inspector、Macie、検知の通知（#473）。Security Hubの委任管理者の指定は`organization-baseline`が持つ。Security Hub CSPMを置くかは要決定（#360、第12節）。置く場合は、`security-tooling`がCSPMの組織設定とfindingの集約を持つ。GuardDutyと保護プラン、Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
+| Security | `audit-evidence` | 管理 | 監査証跡（CloudTrail等）の改ざん防止保管。S3 Object Lock、長期保持、アクセス記録 |
+| Access | `operator-access` | サービス | SSM Session Managerのポートフォワーディング、ECS Exec。インバウンドを開けずに人間がprivate資源へ到達 |
+| Data | `data-refresh` | サービス | 本番（prd）→stgへの一方向のデータ同期。DBはBE提供のマスキングJobを必須とし、公開画像はコピー、非公開画像は同期しない（第9.6節）。既定は無効 |
+| Compute | `ec2-service` | サービス | 小規模のBE・FE向けの代替プラットフォーム。Launch Template、Auto Scaling Group、IAM、Logging（第4節） |
+| Compute | `eks` | サービス | サービス全体向けの代替プラットフォーム。Cluster、複数NodeGroup、Pod Identity/IRSA、Add-ons。workloadはk8s-boilerplate（第4.3節） |
+| Compute | `amplify-app` | サービス | FE・BFF向けの代替プラットフォーム。App、Branch、Build設定、IAM。SSR関数はFE所有 |
+| Compute | `lightsail-service` | サービス | PoC・小規模向けの自己完結構成。ECS移行経路を伴う（第4.2節） |
+| Compute | `container-platform` | サービス | 環境ごとのECS Cluster。ECS Execの監査（ログと暗号化）、Container Insights、capacity providerを不変条件として持つ。Compute系のusecaseはCluster ARNを入力で受ける（#94） |
+| Compute | `image-registry` | サービス | 環境ごとのECR。repositoryの設定（不変タグ、push時スキャン、lifecycle、repository policy）を1つの書き手で持つ。registry単位のスキャンの設定は持たない。常駐層（#94、#72） |
+| Observability | `analytics` | サービス | AWSネイティブログの集計。Athena WorkGroup、Glueスキーマ、結果用S3。Log Groupの購読とS3ログの受け口（第9.3節） |
+| Observability | `ops-notification` | 管理 | 基盤系アラームの届け先。SNS Topic（providerのregionとus-east-1）と、Amazon Q Developer in chat applications（旧AWS Chatbot）のSlackの宛先、通知経路自体の死活。メトリクス途絶の検知はalarmを持つ各moduleが持つ（第9.3節）。`ops-notification`以外のusecaseがTopic ARNを入力で受ける。常駐層（第10.2節） |
+| Governance | `finops` | 管理 | AWS Budgets、Cost Anomaly Detection、通知先との接続。常駐層 |
+| Governance | `deployment-identity` | 管理 | CI/CD用OIDC、IAM Role/Policy、Trust Policy。アカウントごとに CI の role（一覧は `usecases/deployment-identity/README.md` の role の表）を持ち、信頼は environment claim で限定する（ADR-0602 決定13-14）。長期アクセスキーを使わない |
+| Governance | `state-backend` | 管理 | Terraformのstate backend。Bucketの版管理・暗号化・Public Access Block、ロック、apply 系 role 以外の書き込み拒否。アクセス記録は CloudTrail が持ち（data events は組織の trail（`security-tooling`）が記録し、`audit-evidence` が保管する）、S3サーバーアクセスログは持たない（state-backend/ADR-0105）。改変の検知は GuardDuty（フェーズ1）に委ね、どの改変を検知するかは確かめていない（state-backend/ADR-0105）。フェーズ0でCLI作成→importで突合する（ADR-0602 決定1-2・4-8）。常駐層 |
 
 AWSサービスへの到達はVPC Endpointを使い、NATを要しない（第9.2節）。SES、End User Messaging、SNSにinterface endpointが在るかは実装前に確認し、無いサービスは`controlled-external-egress`の有効化を前提とする。
-| Media | `public-media` | 業務画像用S3→CloudFront OAC→公開画像サブドメイン |
-| Media | `private-media` | 非公開の画像・ファイル（エクスポート等を含む）。署名付きURL→専用CloudFront/OAC→非公開S3 |
-| Media | `media-ingest` | 署名付きアップロード→受入S3→GuardDuty Malware Protection for S3→スキャン結果タグで読み取りを制御（第6.3節） |
-| Network | `private-aws-access` | VPC Endpoint等によるAWSサービスへの私設到達 |
-| Network | `controlled-external-egress` | private subnetから明示した外部HTTPS宛先へ到達（第9.2節）。既定は無効で、有効にした環境だけがNATを持つ。制御手段の既定はNetwork Firewall。送信元IPの固定としてNAT GatewayのEIPを出力する |
-| Network | `network-foundation` | 環境ごとのVPC、サブネット、ルートテーブル、既定のSecurity Group（ルールを空にして管理下に置く）、VPC Flow Logs。サブネット・ルートテーブル・経路・Internet Gatewayの持ち主で、NAT Gateway・EIP・Network Firewallは`controlled-external-egress`が持つ。他のusecaseはVPCとサブネットのIDを入力で受ける。sandboxでは非常駐（#94） |
-| Network | `dns-zone` | 環境ごとのサブドメインのRoute53 Hosted Zone。prdは親のzoneとdev / stgへの委任を持つ。zoneの置換をplanで止める。レコードは、それが指す先を持つusecaseが書く。公開DNSのクエリログとDNSSECの署名を持ち、Log Group・鍵・alarmはus-east-1に置く。常駐層（#94） |
-| Security | `organization-baseline` | AWS Organizations、SCP、IAM Identity Center（人間のSSOログイン）。第10.1節のアカウント構成を構築する |
-| Security | `account-baseline` | アカウント単位の安全側の設定。S3 Public Access Block、EBS既定暗号化、VPC Block Public Access、EMRのblock public access、SSM documentの公開共有のブロックとAutomationのログ、IAM Access Analyzer（外部アクセス）、AWS Configの記録、セキュリティの代替連絡先、メンバーのpassword policy。全アカウントのworkload rootから呼ぶ |
-| Security | `security-tooling` | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織の外部アクセスのanalyzer。使うリージョン）、Inspector、Macie、検知の通知（#473）。Security Hubの委任管理者の指定は`organization-baseline`が持つ。Security Hub CSPMを置くかは要決定（#360、第12節）。置く場合は、`security-tooling`がCSPMの組織設定とfindingの集約を持つ。GuardDutyと保護プラン、Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
-| Security | `audit-evidence` | 監査証跡（CloudTrail等）の改ざん防止保管。S3 Object Lock、長期保持、アクセス記録 |
-| Access | `operator-access` | SSM Session Managerのポートフォワーディング、ECS Exec。インバウンドを開けずに人間がprivate資源へ到達 |
-| Data | `data-refresh` | 本番（prd）→stgへの一方向のデータ同期。DBはBE提供のマスキングJobを必須とし、公開画像はコピー、非公開画像は同期しない（第9.6節）。既定は無効 |
-| Compute | `ec2-service` | 小規模のBE・FE向けの代替プラットフォーム。Launch Template、Auto Scaling Group、IAM、Logging（第4節） |
-| Compute | `eks` | サービス全体向けの代替プラットフォーム。Cluster、複数NodeGroup、Pod Identity/IRSA、Add-ons。workloadはk8s-boilerplate（第4.3節） |
-| Compute | `amplify-app` | FE・BFF向けの代替プラットフォーム。App、Branch、Build設定、IAM。SSR関数はFE所有 |
-| Compute | `lightsail-service` | PoC・小規模向けの自己完結構成。ECS移行経路を伴う（第4.2節） |
-| Compute | `container-platform` | 環境ごとのECS Cluster。ECS Execの監査（ログと暗号化）、Container Insights、capacity providerを不変条件として持つ。Compute系のusecaseはCluster ARNを入力で受ける（#94） |
-| Compute | `image-registry` | 環境ごとのECR。repositoryの設定（不変タグ、push時スキャン、lifecycle、repository policy）を1つの書き手で持つ。registry単位のスキャンの設定は持たない。常駐層（#94、#72） |
-| Observability | `analytics` | AWSネイティブログの集計。Athena WorkGroup、Glueスキーマ、結果用S3。Log Groupの購読とS3ログの受け口（第9.3節） |
-| Observability | `ops-notification` | 基盤系アラームの届け先。SNS Topic（providerのregionとus-east-1）と、Amazon Q Developer in chat applications（旧AWS Chatbot）のSlackの宛先、通知経路自体の死活。メトリクス途絶の検知はalarmを持つ各moduleが持つ（第9.3節）。`ops-notification`以外のusecaseがTopic ARNを入力で受ける。常駐層（第10.2節） |
-| Governance | `finops` | AWS Budgets、Cost Anomaly Detection、通知先との接続。常駐層 |
-| Governance | `deployment-identity` | CI/CD用OIDC、IAM Role/Policy、Trust Policy。アカウントごとに CI の role（一覧は `usecases/deployment-identity/README.md` の role の表）を持ち、信頼は environment claim で限定する（ADR-0602 決定13-14）。長期アクセスキーを使わない |
-| Governance | `state-backend` | Terraformのstate backend。Bucketの版管理・暗号化・Public Access Block、ロック、apply 系 role 以外の書き込み拒否。アクセス記録は CloudTrail が持ち（data events は組織の trail（`security-tooling`）が記録し、`audit-evidence` が保管する）、S3サーバーアクセスログは持たない（state-backend/ADR-0105）。改変の検知は GuardDuty（フェーズ1）に委ね、どの改変を検知するかは確かめていない（state-backend/ADR-0105）。フェーズ0でCLI作成→importで突合する（ADR-0602 決定1-2・4-8）。常駐層 |
 
 各ユースケースの出力契約には、ログの所在（Log Group ARN、S3にしか出せないログ種別のBucket）を含める（第9.3節）。
 
@@ -327,7 +331,7 @@ AWSサービスへの到達はVPC Endpointを使い、NATを要しない（第9.
 
 ## 8. 原案候補の扱い
 
-**確定:** v1.0を切る前に、元文書のCapability・Composite候補も一通り成立させる。以下はカバレッジ台帳であり、module単位を決める表ではない。各候補は用途と所有権に応じて、第7節のusecase内部、独立したusecase、または接続例に配置する。採否を変更する場合は、その Pull Request の本文へ記録する。
+**確定:** 各側のv1.0までに、その側が持つ候補として、元文書のCapability・Composite候補も一通り成立させる。以下はカバレッジ台帳であり、module単位を決める表ではない。各候補は用途と所有権に応じて、第7節のusecase内部、独立したusecase、または接続例に配置する。採否を変更する場合は、その Pull Request の本文へ記録する。
 
 **確定:** usecase必須（第3節）の帰結として、envから呼ばれる候補はすべてusecaseとする。`ec2-service`、`eks`、`amplify-app`、`lightsail-service`、`analytics`、`finops`、`deployment-identity`は第7節のusecaseに含める。`ecs`、`cdn`、Capability群（`vpc`、`alb`等）はusecaseが合成するmoduleとし、一般moduleにするか`internal/`に置くかは、どのusecaseでも同じ形で成立するかで決める（ADR-0102 決定15）。**複数のusecaseが使う一般moduleは、独立したIssueとして起票し、最初の消費者のusecase Issueをblockする。**1つのusecaseだけが必要とする機構は、そのusecaseの`internal/`に置き、作業はそのusecaseのIssueに含める（第3.1節、ADR-0102 決定15-16）。`bastion`は`operator-access`に統合する。
 
@@ -485,12 +489,13 @@ Workerのack・再試行・DLQ・drainの検証には、意図的に失敗する
 
 管理（admin）、セキュリティ（security）、ログ保管（log-archive）、sandbox、各環境（dev / stg / prd）の7アカウントに分ける（#21）。セキュリティのアカウントは検知（GuardDuty等）の委任管理者で、メンバーアカウントを乗っ取った者がそのアカウントの検知を止められないように、検知の設定をメンバーの外から握る。検知を調べる日常の作業はここで行い、管理アカウントには入れない。ログ保管のアカウントは組織の監査ログを改ざんできない形で保管し（`audit-evidence`）、書き込みと、security の調査用の role からの読み取り（読み取りだけで、記録される）のほかには出入りを持たない。記録される側（管理アカウントを含む）が、鍵を止めるなどして自分の記録を読めなくできないようにするためである。クロスアカウント処理（スナップショット共有、KMSのkey grant）の検証は**devとsandboxの間で行う**。devは他の環境より破壊してよく、かつsandboxより準本番性が高いため、越境の相手役として使える。otelモードの送り先はAWS外（自宅のobp）を想定し、監視用（Observability）のAWSアカウントは設けない。obpをAWSに載せるときは、セキュリティのアカウントではなく監視用のアカウントを別に立てる。
 
-SCPによる方向の強制は、ライブで逆流を試して確かめない。**宣言の形と付き先をPolicy Testで見る** —— SCPという機構が効くことはAWSの仕様であり、検証すべきは自分たちのSCPが正しい形で正しいOUに付いていることである。ライブで試すと、拒否が効かなかったときに書き込みがdevへ残り、devは掃除CIの対象ではない（第10.2節）。同一アカウント構成はサポートしない（#99）。1つのアカウントに複数の環境の役割（dev・stg・prd・sandbox・管理など）を持たせる構成も、Organizationsを作らず単独のアカウント1つに環境を1つだけ置く構成も、対象外とする。前者は環境の境界を名前とタグの規約に頼ることになり、SCP・IAM Access Analyzer・GuardDuty・S3のPublic Access Blockなどアカウント単位の統制が環境の間で共有されるか効かない（AWS Well-Architected の2026-11-16の版のFND01-BP01は環境をアカウントで分けることを求める）。後者は組織・OU・SCP・Identity Center・break-glassを前提とする統制（organization-baseline）と、アカウントをまたぐ処理（data-refresh）が成り立たない。アカウント構成と人間のSSOログインはorganization-baselineで構築する。管理アカウントはsandboxの掃除対象から常に除外し、専用のstateと専用のCI Roleで扱う。各アカウントは自分のstate Bucket・CMK・OIDC Provider・CI Roleを持ち、管理アカウントのstate Bucketには管理アカウント自身のstateだけを置く（#96）。例外は、メンバーアカウントを立ち上げる間のそのアカウントのbootstrapの構成物で、立ち上げの後にメンバー側へ移す（#142、ADR-0604 決定6）。
+SCPによる方向の強制は、ライブで逆流を試して確かめない。**宣言の形と付き先をPolicy Testで見る** —— SCPという機構が効くことはAWSの仕様であり、検証すべきは自分たちのSCPが正しい形で正しいOUに付いていることである。ライブで試すと、拒否が効かなかったときに書き込みがdevへ残り、devは掃除CIの対象ではない（第10.2節）。同一アカウント構成はサポートしない（#99）。1つのアカウントに複数の環境の役割（dev・stg・prd・sandbox・管理など）を持たせる構成も、Organizationsを作らず単独のアカウント1つに環境を1つだけ置く構成も、対象外とする。前者は環境の境界を名前とタグの規約に頼ることになり、SCP・IAM Access Analyzer・GuardDuty・S3のPublic Access Blockなどアカウント単位の統制が環境の間で共有されるか効かない（AWS Well-Architected の2026-11-16の版のFND01-BP01は環境をアカウントで分けることを求める）。後者は組織・OU・SCP・Identity Center・break-glassを前提とする統制（organization-baseline）と、アカウントをまたぐ処理（data-refresh）が成り立たない。アカウント構成と人間のSSOログインはorganization-baselineで構築する。管理アカウントはsandboxの掃除対象から常に除外し、専用のstateと専用のCI Roleで扱う。各アカウントは自分のstate Bucket・CMK・OIDC Provider・CI Roleを持ち、管理アカウントのstate Bucketには管理アカウント自身のstateだけを置く（#96）。例外は、メンバーアカウントを立ち上げる間のそのアカウントのbootstrapの構成物で、立ち上げの後にメンバー側へ移す（#142、ADR-0604 決定6）。#1493で、dev・stg・prd・sandboxの各identity rootに、TASBP専用の3つのBucket（state・planの出力・applyの出力）、2本の鍵（state・出力）、3つのrole（plan・apply・lockの解除）を置く（ADR-0604 決定14-16、ADR-0602 決定20-22）。管理側のBucketと鍵への操作と統制の資源の変更に対する明示的な拒否は、3つのroleへのboundaryの付与と併せてPolicy Testで確かめる。払い出しとその検査は未配線である。実環境で確かめる拒否は第11節の条件Dに置く。
 
 ### 10.2 sandbox運用
 
 - **予算:** 月1万円程度。検証リソースは常駐させず、検証後に即座に破棄する。
-- **常駐層:** `state-backend`、`deployment-identity`、`dns-zone`、`image-registry`、`organization-baseline`（管理アカウント側）、`finops`、`ops-notification`、GuardDuty（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）、Inspector（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）。
+- **常駐層:** `state-backend`、`deployment-identity`、`dns-zone`、`image-registry`、`organization-baseline`（管理アカウント側）、`finops`、`ops-notification`、GuardDuty（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）、Inspector（Organizationsのpolicyがメンバーアカウントで有効にする。sandboxも含む）。このうち`image-registry`は#1496の後にTASBPが持つ常駐層で、`dns-zone`は#1498の移管の後にサービス側が持つ常駐層の計画である（現行のenvからの呼び出しは無い）。ほかは管理側の常駐層である。
+- **共有の排他:** sandboxは両リポジトリが使う。両側がstateのlockとは別の同じ排他を取り、複製の作成から期待残存の照合と掃除まで保持する（ADR-0604 決定17）。#1495で、同時に取りに行ったとき一方だけが成功すること、中断からの復旧が後続の実行のlockを消さないことを確かめる。管理側が置くS3のlock objectを第一候補とする。各側は自分の試験資源の回収と昇格を持つ。検証と掃除に使う主体と権限も#1495で決める（ADR-0602 決定23）。
 - **定期plan:** 常駐層を含む各 root の drift 検知として、デプロイブランチの先頭の木を `terraform plan -detailed-exitcode` で毎日 plan する。終了コード2（宣言との差）か、plan の JSON の `resource_drift`（前回の state との差。ADR-0601 決定20 の一覧の属性を除く）があれば drift とする（ADR-0601 決定12）。デプロイブランチを持たない sandbox の木の決め方は、sandbox の apply の経路が決める。
 - **掃除CI:** 実環境テストの期待残存の照合（ADR-0401 決定16）が余剰とした resource だけを、aws-nuke（ekristen版）で定期的に消す。鍵の削除の予約は30日の待機で行う。照合の外のもの（常駐層を含む）は消さない。テストジョブの最後に常に実行するステップとして、残存検出も置く。
 - **越境検証でdev側に作る資源:** スナップショットの共有設定、KMSのkey grant等はテストのteardownで消し、残存検出をdev側にも掛ける。devはaws-nukeの対象にしない —— リリース経路の最初の段であり、丸ごと消してよい場所ではない。
@@ -508,19 +513,24 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 | フェーズ | 内容 | 主な前提 |
 |---|---|---|
 | 0. bootstrap | `state-backend` と `deployment-identity` の2usecaseを管理アカウントに立ち上げる（ADR-0602 決定4-11）。人が手で作るのは管理アカウント1つだけである。rootで行うのは、rootでしかできない作業（rootのMFAの2台以上の登録、Paid Planへの移行、BillingへのIAMアクセスの有効化）と、最初のIAM主体である一時IAM userの作成に限る。以後の実行者は一時IAM user（コンソールパスワード、MFA、`aws login`。アクセスキーを作らない）とし、連絡先の登録とCost Explorerの有効化もこのuserで行う（#130）。アカウントの準備、段1-5、一時IAM userの削除の手順は[`docs/setup/bootstrap.md`](../setup/bootstrap.md)が持つ。各段の手順は、その段のusecaseを実装する変更が書き足す。段1: AWS CLIでstate Bucketを作る（版管理、Public Access Block、Object Ownershipだけ。既定の暗号化は段4でstate の鍵によるSSE-KMSを置く）。段2: 同じ構成をTerraformで書いて`import` blockで取り込み、`terraform plan`が取り込んだresourceに変更を示さなくなるまで突合する。段3-4: OIDC Providerと plan / apply / apply-identity / unlock-identity のrole、objectの書き込みをCIのroleと段4の実行者に限るbucket policy、state Bucketのlifecycle、plan の出力の Bucket、state の鍵（CMK・Key Policy・alias）を、一時IAM userのローカル権限でapplyする（ADR-0602 決定9・10 の例外）。段5: stateのSSE-KMSでの書き直しと、段4の実行者の書き込みの例外の除去を、CI（apply-identity）でapplyする。state Bucketと2つの出力のBucketはS3サーバーアクセスログを持たない（state-backend/ADR-0105）。段5 の完了後に、rootで一時IAM userを削除する。実行の記録はADR-0602 決定10に従う。Organizations、メンバーアカウント6つ（security / log-archive / sandbox / dev / stg / prd）、Identity Centerの権限は`organization-baseline`がフェーズ1で作る | 管理アカウントが存在し、Paid Planであること（手順は`docs/setup/bootstrap.md`が持つ） |
-| 1. 基盤 | `organization-baseline`、その直後に`account-baseline`と`ops-notification`、続いて`audit-evidence`、`security-tooling`、`finops`、`image-registry`。メンバーアカウントの`state-backend`と`deployment-identity`は、管理アカウントのapply-identity roleがメンバー作成時の既定Roleを経由してTerraformで作り、その後所有を各アカウントへ移す（#142）。横断CI（第2.2節のゲート、第3.1節の層検査、policy test、掃除CI、定期plan）。`deployment-identity`はフェーズ0で初回のapplyが済んでおり、以後はCIが更新する | フェーズ0 |
-| 2. ネットワーク | `vpc`（module）、`network-foundation`、`dns-zone`、`private-aws-access`、`controlled-external-egress`、`operator-access` | フェーズ1 |
+| 1. 基盤 | `organization-baseline`、その直後に`account-baseline`と`ops-notification`、続いて`audit-evidence`、`security-tooling`、`finops`、`image-registry`。メンバーアカウントの`state-backend`と`deployment-identity`は、管理アカウントのapply-identity roleがメンバー作成時の既定Roleを経由してTerraformで作り、その後所有を各アカウントへ移す（#142）。横断CI（第2.2節のゲート、第3.1節の層検査、policy test、掃除CI、定期plan）。`deployment-identity`はフェーズ0で初回のapplyが済んでおり、以後はCIが更新する。出口で、管理側とサービス側の分割を決める（#1388） | フェーズ0 |
+| 1.5. 分割 | TASBPの作成とIDの確定 → #1493 払い出し → #1494 立ち上げ → #1495 初回の受け入れ。#1494では、人が払い出しの出力と保護されたenvironmentの値を照合し、CIは認証の後・backendの初期化の前にSTSのアカウントIDが異なれば止まる。認証の後の識別子は版付きのSSM Parameterから読む（ADR-0605 決定6-8）。#1495の後は、「#1496でECRを非破壊で環境別に移管 → #1497で7アカウントのOIDCの信頼と通常の昇格を確かめる」と、「#1498でネットワーク系を移管」の、並行する2つの経路とする | フェーズ1 |
+| 2. ネットワーク | `vpc`（module）、`network-foundation`、`dns-zone`、`private-aws-access`、`controlled-external-egress`、`operator-access` | #1495の合格 |
 | 3. Compute・データ | `ecs`（module）、`container-platform`、観測の三モードとCollector、`private-api`、`public-api-alb`、`private-rds`、`private-aurora`、`cache`、`search` | フェーズ2 |
 | 4. 非同期・配信 | `queue-worker`、`on-demand-job`、`scheduled-job`、`event-job`、`event-queue-worker`、`outbox-delivery`、`realtime-delivery`、`email-delivery`、`email-inbound`、`sms-push-delivery` | フェーズ3 |
 | 5. エッジ・メディア・アプリ横断 | `static-web`、`public-api-gateway`、`identity-integration`、`public-media`、`private-media`、`media-ingest`、`runtime-config`、`service-to-service` | フェーズ3 |
 | 6. 代替・分析・同期 | `ec2-service`、`eks`、`amplify-app`、`lightsail-service`、`analytics`、`business-analytics`、`data-refresh` | フェーズ3〜5 |
 | 7. 接続シナリオ | 第7.1節の9シナリオ | 該当usecase |
 
+フェーズ2以降のusecaseはTASBPが実装する。
+
 起票前に、release/v0.1.0の既存実装を棚卸しし、既に満たしている範囲をIssueから除く。
 
 ## 11. v1.0受入条件
 
-1. 第7節の45ユースケースと9接続シナリオ、第8節の原案候補カバレッジが成立している。各々のsupported/unsupported、意味論的な入出力、所有者、検証方法が記録されている。
+受入条件を管理側（本リポジトリ）とサービス側（TASBP）に分ける（#1388、第1.2節）。条件1・3・13は各側の所有範囲に適用し、条件8・10は両側、条件2・4-7・9・11・12・14-17はサービス側が持つ。管理側の条件3は、第11.1節の破棄できない資源の代わりの検証を含む。管理側は、下の「管理側に足す条件」も持つ。
+
+1. 第7節で各側が持つユースケースと9接続シナリオ、第8節の原案候補カバレッジが成立している。各々のsupported/unsupported、意味論的な入出力、所有者、検証方法が記録されている。
 1. 第4.1節の対応表が埋まり、Lightsailの適用除外リストとECS移行経路が文書化されている。
 1. 各usecaseがmockユニットとsandboxでの実apply/destroyで確認されている（第10節）。複数Service・NodeGroup等の代表的な1:N構成を検証する。第3.1節の3つの層検査がCIで機能している。
 1. 参照利用者であるGBpのイメージを、役割別のService/Taskとして起動できる。GBpのイメージは環境ごとに1つで（環境別設定を焼き込む）、役割はコマンドで切り替える。Workerのack・再試行・DLQ・drain、Jobの起動失敗とコンテナ失敗、Outbox配送と再処理をそれぞれ確認できる。
@@ -537,6 +547,13 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 1. 職員向け管理画面へ、未認証の要求と許可外の送信元から到達できない。顧客と職員のUser PoolまたはApp Clientが分かれている。
 1. 1つのoutboxイベントが複数の`event-queue-worker`へ届く。producerの発行権限が対象のbusまたはTopicに限定されている。
 1. メンテナンスの入力を有効にすると公開経路が固定応答を返し、有効化と解除がenvの値だけで行える。
+
+管理側に足す条件:
+
+- **A.** v1.0.0まで所有者の手元のapplyに使うbreak-glassのroleの暫定の例外（`state-backend`の`break_glass_role_arn`によるstateとlockへの書き込みとstateの鍵の利用）と、手元のapplyの入口を撤去した後に、管理側の通常の昇格のPull Requestと、mergeの後のCIのapplyが成功した記録がある。恒久の緊急復旧用のroleは残る。
+- **B.** Releaseを契機に、対象のcommitで管理側の全usecaseを所定の方法で検証し、合格した実行の記録がある。複製の試験のReleaseからの起動は未配線である（#816）。
+- **C.** #1495の初回の受け入れとして、TASBPのCIが専用のroleとstateでsandboxに検証用のECRを作り・確かめ・破棄し、期待外の残存が0件だった記録がある。
+- **D.** #1495の初回の受け入れとして、TASBPのCIの実際のroleで試した、本リポジトリのstateの読み取りと統制の構成物の変更が拒まれた記録がある。
 
 ### 11.1 usecase Issueの必須項目と完了条件
 
@@ -594,12 +611,13 @@ moduleのIssueは適用経路を持たないため、完了条件を別に置く
 | GBpへ渡す環境変数の契約 | Compute usecaseの実装前 | `OBS_*_EXPORTER` / `ENDPOINT_OTLP` / `SERVER_HOST` / `REALTIME_*` / `OUTBOX_*` / `CONSUMER_QUEUE_*` / `AUTH_*` / DB系のうち、どれをmoduleの入力契約として型付きで持ち、どれをenvの値とするか。焼き込み値（`SERVER_HOST`、`OBJECT_STORAGE_BUCKET`、`REALTIME_QUEUE_PREFIX`等）との優先関係を含む |
 | 逆流拒否のPolicy invariant | `data-refresh`の実装前 | 第9.6節と受入条件11が「SCPとIAMの宣言をPolicy Testで見る」としたが、何を判定するかが無い。下位環境のOUに付くSCPがprdのどのActionをDenyするか、`data-refresh`のIAMが本番側にread系しか持たないこと。SCPは`organization-baseline`のplanに、IAMは`data-refresh`のplanに現れるため、1つのinvariantが2つのusecaseのplanをまたぐ（ADR-0402 決定11） |
 | Security Hub CSPMを置くか | フェーズ2でSecurity Hub CSPMの費用を評価するとき | 費用を踏まえてSecurity Hub CSPMの採否を決める。置く場合は、有効にする標準とその版、従わないと記録したcontrolの扱いを決める。置かない場合は、同じ変更で`security-tooling/ADR-0301`を見直す（#360）。 |
+| 共有sandboxの排他の方式 | sandboxの受け入れ（#1495） | 第10.2節の合格の条件を実証して排他の方式を決め、TASBPの検証と掃除の主体と権限を定める（ADR-0602 決定23、ADR-0604 決定17） |
 
 各論点は、決める時点に合わせて判断Issueとして起票し、該当usecaseのIssueと依存関係を張る。
 
 起票の規約とIssueの構成は、統括Issueに置く。
 
-**フェーズ1で解決した論点:** 通知Topicのアカウント配置（#97、第9.3節）。同一アカウント構成の扱い（#99、第10.1節。サポートしない）。検知の常駐（#86・#473、第10.2節。sandboxはGuardDutyとInspector（どちらも有効化のpolicyは`organization-baseline`、中身は`security-tooling`）を常駐させ、Config（`account-baseline`）は常駐させない）。共有基盤の所有者（#94、第3節・第7節。資源ごとの専用usecaseを各環境のアカウントに置き、共有基盤用のアカウントは設けない）。コード実行許可リストの人間レビューの成立条件（#100。ADR-0103 の機械のゲートを保証とし、人のレビューは2人目のメンテナが加わるまで運用にとどめる）。コンテナイメージdigestの供給経路（#95、第9.4節・ADR-0601 決定20-23。発火側がTask定義のrevisionを登録してServiceを更新し、Terraformは`aws_ecs_service.task_definition`だけを無視する）。
+**フェーズ1で解決した論点:** 通知Topicのアカウント配置（#97、第9.3節）。同一アカウント構成の扱い（#99、第10.1節。サポートしない）。検知の常駐（#86・#473、第10.2節。sandboxはGuardDutyとInspector（どちらも有効化のpolicyは`organization-baseline`、中身は`security-tooling`）を常駐させ、Config（`account-baseline`）は常駐させない）。共有基盤の所有者（#94、第3節・第7節。資源ごとの専用usecaseを各環境のアカウントに置き、共有基盤用のアカウントは設けない）。コード実行許可リストの人間レビューの成立条件（#100。ADR-0103 の機械のゲートを保証とし、人のレビューは2人目のメンテナが加わるまで運用にとどめる）。コンテナイメージdigestの供給経路（#95、第9.4節・ADR-0601 決定20-23。発火側がTask定義のrevisionを登録してServiceを更新し、Terraformは`aws_ecs_service.task_definition`だけを無視する）。管理基盤とサービス基盤の責務の境界と移行の順序（#1388、第1節・第7節・第10節・第11節。担当・依存・合格の条件は後続のissue #1493〜#1498に記録する）。
 
 **フェーズ0で解決した論点:** 管理アカウントの作成前提（#130）、state Bucketのアカウント配置（#96）、メンバーアカウントのCI Roleとstateの用意（#142）—— いずれも #11 の横断決定による。層検査の入力形式と道具（#93）。常駐層usecaseの完了条件（#98、第11.1節）。stateの分割粒度（#83、ADR-0604）。
 
