@@ -514,8 +514,8 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 |---|---|---|
 | 0. bootstrap | `state-backend` と `deployment-identity` の2usecaseを管理アカウントに立ち上げる（ADR-0602 決定4-11）。人が手で作るのは管理アカウント1つだけである。rootで行うのは、rootでしかできない作業（rootのMFAの2台以上の登録、Paid Planへの移行、BillingへのIAMアクセスの有効化）と、最初のIAM主体である一時IAM userの作成に限る。以後の実行者は一時IAM user（コンソールパスワード、MFA、`aws login`。アクセスキーを作らない）とし、連絡先の登録とCost Explorerの有効化もこのuserで行う（#130）。アカウントの準備、段1-5、一時IAM userの削除の手順は[`docs/setup/bootstrap.md`](../setup/bootstrap.md)が持つ。各段の手順は、その段のusecaseを実装する変更が書き足す。段1: AWS CLIでstate Bucketを作る（版管理、Public Access Block、Object Ownershipだけ。既定の暗号化は段4でstate の鍵によるSSE-KMSを置く）。段2: 同じ構成をTerraformで書いて`import` blockで取り込み、`terraform plan`が取り込んだresourceに変更を示さなくなるまで突合する。段3-4: OIDC Providerと plan / apply / apply-identity / unlock-identity のrole、objectの書き込みをCIのroleと段4の実行者に限るbucket policy、state Bucketのlifecycle、plan の出力の Bucket、state の鍵（CMK・Key Policy・alias）を、一時IAM userのローカル権限でapplyする（ADR-0602 決定9・10 の例外）。段5: stateのSSE-KMSでの書き直しと、段4の実行者の書き込みの例外の除去を、CI（apply-identity）でapplyする。state Bucketと2つの出力のBucketはS3サーバーアクセスログを持たない（state-backend/ADR-0105）。段5 の完了後に、rootで一時IAM userを削除する。実行の記録はADR-0602 決定10に従う。Organizations、メンバーアカウント6つ（security / log-archive / sandbox / dev / stg / prd）、Identity Centerの権限は`organization-baseline`がフェーズ1で作る | 管理アカウントが存在し、Paid Planであること（手順は`docs/setup/bootstrap.md`が持つ） |
 | 1. 基盤 | `organization-baseline`、その直後に`account-baseline`と`ops-notification`、続いて`audit-evidence`、`security-tooling`、`finops`、`image-registry`。メンバーアカウントの`state-backend`と`deployment-identity`は、管理アカウントのapply-identity roleがメンバー作成時の既定Roleを経由してTerraformで作り、その後所有を各アカウントへ移す（#142）。横断CI（第2.2節のゲート、第3.1節の層検査、policy test、掃除CI、定期plan）。`deployment-identity`はフェーズ0で初回のapplyが済んでおり、以後はCIが更新する。出口で、管理側とサービス側の分割を決める（#1388） | フェーズ0 |
-| 1.5. 分割 | TASBPの作成とIDの確定 → #1493 払い出し → #1494 立ち上げ → #1495 初回の受け入れ。#1494では、人が払い出しの出力と保護されたenvironmentの値を照合し、CIは認証の後・backendの初期化の前にSTSのアカウントIDが異なれば止まる。認証の後の識別子は版付きのSSM Parameterから読む（ADR-0605 決定6-8）。#1495の後は、「#1496でECRを非破壊で環境別に移管 → #1497で7アカウントのOIDCの信頼と通常の昇格を確かめる」と、「#1498でネットワーク系を移管」の、並行する2つの経路とする | フェーズ1 |
-| 2. ネットワーク | `vpc`（module）、`network-foundation`、`dns-zone`、`private-aws-access`、`controlled-external-egress`、`operator-access` | #1495の合格 |
+| 1.5. 分割 | TASBPの作成とIDの確定 → #1493 払い出し → #1494 立ち上げ → #1495 初回の受け入れ。#1494では、人が払い出しの出力と保護されたenvironmentの値を照合し、CIは認証の後・backendの初期化の前にSTSのアカウントIDが異なれば止まる。認証の後の識別子は版付きのSSM Parameterから読む（ADR-0605 決定6-8）。#1495の後は、「#1496でECRを非破壊で環境別に移管 → #1497で7アカウントのOIDCの信頼と通常の昇格を確かめる」と、「#1498でネットワーク系を移管（フェーズ2の作業。TASBPで依存のmodule・Policy Test・sandboxの試験が動いてから、管理側のコードを外す）」の、並行する2つの経路とする | フェーズ1 |
+| 2. ネットワーク | `vpc`（module）、`network-foundation`、`dns-zone`、`private-aws-access`、`controlled-external-egress`、`operator-access` | #1495の合格（第10.2節の排他の実証を含む） |
 | 3. Compute・データ | `ecs`（module）、`container-platform`、観測の三モードとCollector、`private-api`、`public-api-alb`、`private-rds`、`private-aurora`、`cache`、`search` | フェーズ2 |
 | 4. 非同期・配信 | `queue-worker`、`on-demand-job`、`scheduled-job`、`event-job`、`event-queue-worker`、`outbox-delivery`、`realtime-delivery`、`email-delivery`、`email-inbound`、`sms-push-delivery` | フェーズ3 |
 | 5. エッジ・メディア・アプリ横断 | `static-web`、`public-api-gateway`、`identity-integration`、`public-media`、`private-media`、`media-ingest`、`runtime-config`、`service-to-service` | フェーズ3 |
@@ -530,7 +530,7 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 
 受入条件を管理側（本リポジトリ）とサービス側（TASBP）に分ける（#1388、第1.2節）。条件1・3・13は各側の所有範囲に適用し、条件8・10は両側、条件2・4-7・9・11・12・14-17はサービス側が持つ。管理側の条件3は、第11.1節の破棄できない資源の代わりの検証を含む。管理側は、下の「管理側に足す条件」も持つ。
 
-1. 第7節で各側が持つユースケースと9接続シナリオ、第8節の原案候補カバレッジが成立している。各々のsupported/unsupported、意味論的な入出力、所有者、検証方法が記録されている。
+1. 第7節で各側が持つユースケースと第8節でその側に割り当てた候補が成立し、サービス側では第7.1節の9接続シナリオも成立している。各々のsupported/unsupported、意味論的な入出力、所有者、検証方法が記録されている。
 1. 第4.1節の対応表が埋まり、Lightsailの適用除外リストとECS移行経路が文書化されている。
 1. 各usecaseがmockユニットとsandboxでの実apply/destroyで確認されている（第10節）。複数Service・NodeGroup等の代表的な1:N構成を検証する。第3.1節の3つの層検査がCIで機能している。
 1. 参照利用者であるGBpのイメージを、役割別のService/Taskとして起動できる。GBpのイメージは環境ごとに1つで（環境別設定を焼き込む）、役割はコマンドで切り替える。Workerのack・再試行・DLQ・drain、Jobの起動失敗とコンテナ失敗、Outbox配送と再処理をそれぞれ確認できる。
@@ -551,7 +551,7 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 管理側に足す条件:
 
 - **A.** v1.0.0まで所有者の手元のapplyに使うbreak-glassのroleの暫定の例外（`state-backend`の`break_glass_role_arn`によるstateとlockへの書き込みとstateの鍵の利用）と、手元のapplyの入口を撤去した後に、管理側の通常の昇格のPull Requestと、mergeの後のCIのapplyが成功した記録がある。恒久の緊急復旧用のroleは残る。
-- **B.** Releaseを契機に、対象のcommitで管理側の全usecaseを所定の方法で検証し、合格した実行の記録がある。複製の試験のReleaseからの起動は未配線である（#816）。
+- **B.** Releaseを契機に、対象のcommitで管理側の各usecaseの必須の検査と結果を対応付けた記録があり、未実行とスキップを未達とする。第11.1節の区分の代わりの検証は、その区分に対応付ける。複製の試験のReleaseからの起動は未配線である（#816）。
 - **C.** #1495の初回の受け入れとして、TASBPのCIが専用のroleとstateでsandboxに検証用のECRを作り・確かめ・破棄し、期待外の残存が0件だった記録がある。
 - **D.** #1495の初回の受け入れとして、TASBPのCIの実際のroleで試した、本リポジトリのstateの読み取りと統制の構成物の変更が拒まれた記録がある。
 
@@ -595,7 +595,7 @@ moduleのIssueは適用経路を持たないため、完了条件を別に置く
 
 | 論点 | 決める時点 | 内容 |
 |---|---|---|
-| usecase間の所有権 | 各usecase実装時 | ECS Target Group、VPC Link、S3/CloudFront/OAC/Key Group、DB/Secrets、EventBridge Bus/Rule/Schedulerの所有者と入出力 |
+| usecase間の所有権 | 各usecase実装時 | ECS Target Group、VPC Link、S3/CloudFront/OAC/Key Group、DB/Secrets、EventBridge Bus/Rule/Schedulerの所有者と入出力。FE成果物への書き込みの主体（`static-web`の実装の前に決める）。管理側の払い出しに権限を足す場合は、deployment-identity/ADR-0003 決定4 の契約の更新とidentity rootの先行昇格による |
 | `event-job`の入力契約 | EventBridge/S3イベント処理の実装前 | 参照（bucket/key、event ID）を渡す案。理由はECS overridesのサイズ上限。検証、再実行を含む |
 | `service-to-service`の方式 | 実装前 | 内部ALB（`private-api`の流用）かECS Service Connect/Cloud Mapか |
 | QuickSightの検証方法 | `business-analytics`の実装前 | アカウント単位の購読とユーザー課金を、検証後に破棄する運用とどう両立させるか |
@@ -609,7 +609,7 @@ moduleのIssueは適用経路を持たないため、完了条件を別に置く
 | 条件付き候補 | 具体的な連携要件の発生時 | `aws-bridge-lambda`のみ。ネイティブ統合で解けない具体的な連携が現れた場合に、第2.2節のゲートを通して採用する |
 | outbox dead行の検知経路 | `outbox-delivery`の実装前 | GBpでのdeadの表現はDB行・OTel counter・Warnログの3つで、AWSネイティブのシグナルは無い。counter経由は`otel`モードでCloudWatchに届かず、3モード共通で成立するのはstdoutログのmetric filterだけ（ログ文言への依存）。どちらを採るか、または`otel`モードでのアプリ系アラートをGrafana Alertingへ寄せるか |
 | GBpへ渡す環境変数の契約 | Compute usecaseの実装前 | `OBS_*_EXPORTER` / `ENDPOINT_OTLP` / `SERVER_HOST` / `REALTIME_*` / `OUTBOX_*` / `CONSUMER_QUEUE_*` / `AUTH_*` / DB系のうち、どれをmoduleの入力契約として型付きで持ち、どれをenvの値とするか。焼き込み値（`SERVER_HOST`、`OBJECT_STORAGE_BUCKET`、`REALTIME_QUEUE_PREFIX`等）との優先関係を含む |
-| 逆流拒否のPolicy invariant | `data-refresh`の実装前 | 第9.6節と受入条件11が「SCPとIAMの宣言をPolicy Testで見る」としたが、何を判定するかが無い。下位環境のOUに付くSCPがprdのどのActionをDenyするか、`data-refresh`のIAMが本番側にread系しか持たないこと。SCPは`organization-baseline`のplanに、IAMは`data-refresh`のplanに現れるため、1つのinvariantが2つのusecaseのplanをまたぐ（ADR-0402 決定11） |
+| 逆流拒否のPolicy invariant | `data-refresh`の実装前 | 第9.6節と受入条件11が「SCPとIAMの宣言をPolicy Testで見る」としたが、何を判定するかが無い。下位環境のOUに付くSCPがprdのどのActionをDenyするか、`data-refresh`のIAMが本番側にread系しか持たないこと。SCPは`organization-baseline`のplanに、IAMは`data-refresh`のplanに現れるため、1つのinvariantが2つのusecaseのplanをまたぐ（ADR-0402 決定11）。管理側はSCPと付け先のPolicy Testの結果を、サービス側は`data-refresh`のIAMのPolicy Testの結果を出し、条件11は両側の同じ時点のrevisionの組で判定する |
 | Security Hub CSPMを置くか | フェーズ2でSecurity Hub CSPMの費用を評価するとき | 費用を踏まえてSecurity Hub CSPMの採否を決める。置く場合は、有効にする標準とその版、従わないと記録したcontrolの扱いを決める。置かない場合は、同じ変更で`security-tooling/ADR-0301`を見直す（#360）。 |
 | 共有sandboxの排他の方式 | sandboxの受け入れ（#1495） | 第10.2節の合格の条件を実証して排他の方式を決め、TASBPの検証と掃除の主体と権限を定める（ADR-0602 決定23、ADR-0604 決定17） |
 
