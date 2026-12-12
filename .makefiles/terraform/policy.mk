@@ -30,7 +30,17 @@ TF_POLICY_CANARY_FLAGS = -canary-data "$(abspath $(TF_POLICY_CANARY_DIR))/data" 
 	-policy $(POLICY_PLAN_DIR) -decl $(POLICY_PLAN_DECL) -layer $(POLICY_LAYER_DECL) -reference usecases/state-backend/reference
 
 .PHONY: tf-policy ## Policy Test を実行（Rego のテストと、reference の plan への適用）
-tf-policy: tf-init
+# Rego のテストは tf-init の結果を読まないので、init と並行に走らせる。単独で呼んだときは子の make を -j2 で起動する。
+# ほかのゴールと一緒に呼ぶときは、tf-init を tf-validate・tf-test と1回で共有するため、親の make の依存のままにする。
+ifeq ($(strip $(MAKECMDGOALS)),tf-policy)
+tf-policy:
+	@$(MAKE) --no-print-directory -j2 tf-policy-plan
+else
+tf-policy: tf-policy-plan
+endif
+
+.PHONY: tf-policy-rego
+tf-policy-rego:
 	@$(call RUN_SCRIPT,tf-policy,rego-check -policy $(POLICY_PLAN_DIR))
 	@mkdir -p $(TF_POLICY_INPUT)
 	-@$(GO_TOOL) $(CONFTEST_BIN) --version > $(TF_POLICY_INPUT)/conftest-version.txt
@@ -38,6 +48,9 @@ tf-policy: tf-init
 	@$(call RUN_SCRIPT,tf-policy,opa-parity -conftest $(TF_POLICY_INPUT)/conftest-version.txt -opa $(TF_POLICY_INPUT)/opa-version.txt)
 	-@$(GO_TOOL) $(OPA_BIN) test $(POLICY_PLAN_DIR) $(POLICY_LAYER_DECL) -f json --timeout $(POLICY_TEST_TIMEOUT) > $(TF_POLICY_INPUT)/verify.json
 	@$(call RUN_SCRIPT,tf-policy,verify-result -policy $(POLICY_PLAN_DIR) -report $(TF_POLICY_INPUT)/verify.json)
+
+.PHONY: tf-policy-plan
+tf-policy-plan: tf-policy-rego tf-init
 	@$(call BUILD_SCRIPT_HOST,provider-schema)
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))

@@ -16,6 +16,7 @@ import (
 
 	"terraform-aws-boilerplate/scripts/lib/misetoml"
 	"terraform-aws-boilerplate/scripts/lib/tfexec"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
 	"terraform-aws-boilerplate/scripts/lib/toolrun"
 	"terraform-aws-boilerplate/scripts/lib/workdir"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -195,7 +196,7 @@ func runInit(args []string, w io.Writer, tool toolFunc) error {
 func initTargets(data string, targets []target, w io.Writer, tool toolFunc, c *canonical) error {
 	var plans []lockPlan
 	for _, t := range targets {
-		if isRoot(t.rel) {
+		if tflock.IsRoot(t.rel) {
 			continue
 		}
 		if c == nil {

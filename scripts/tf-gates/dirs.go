@@ -112,22 +112,6 @@ func requireDirs(s scan) ([]target, error) {
 	return targets, nil
 }
 
-// isRoot は、相対パスの形が root か（env/<x>、env/<x>/identity、usecases/<x>/reference）を返します
-// （ADR-0604 決定5、ADR-0102 決定12）。
-func isRoot(rel string) bool {
-	seg := strings.Split(rel, "/")
-	switch {
-	case len(seg) == 2 && seg[0] == "env":
-		return true
-	case len(seg) == 3 && seg[0] == "env" && seg[2] == "identity":
-		return true
-	case len(seg) == 3 && seg[0] == "usecases" && seg[2] == "reference":
-		return true
-	}
-
-	return false
-}
-
 // isFixture は、相対パスの形が検証の fixture（usecases/<x>/tests/integration/<名前>）かを返します（ADR-0102 決定12）。
 // fixture は root ではなく、lock を追跡しません。
 func isFixture(rel string) bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"terraform-aws-boilerplate/scripts/lib/tflock"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -172,9 +173,85 @@ func gitLocks(base string, roots []string) ([]string, error) {
 	return locks, nil
 }
 
+// ignoreChecker は、base からの `/` 区切りの相対パスのうち、リポジトリ直下の .gitignore の肯定の規則が無視するものを返します。
+type ignoreChecker func(base string, paths []string) (map[string]bool, error)
+
+// lineNumber は、git check-ignore -v が出す規則の行番号の形です。
+var lineNumber = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// rootIgnoreFile は、無視を認める規則の出所です。.git/info/exclude と core.excludesFile は個人の設定なので認めません。
+const rootIgnoreFile = ".gitignore"
+
+// gitIgnored は、paths を1回の `git check-ignore -v -z --stdin` で照会します。追跡しているファイルは、--no-index を
+// 付けないので無視の対象として答えられません。否定の規則（`!` で始まる）に当たった行は、無視されないことを示すので除きます。
+func gitIgnored(base string, paths []string) (map[string]bool, error) {
+	if len(paths) == 0 {
+		return map[string]bool{}, nil
+	}
+	cmd := exec.CommandContext(context.Background(), "git", "check-ignore", "-v", "-z", "--stdin")
+	cmd.Dir = base
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	raw, err := cmd.Output()
+
+	return checkIgnoreResult(raw, err, paths)
+}
+
+// checkIgnoreResult は、git check-ignore の終了の仕方と出力を読みます。終了コード 1（どれも無視されない）は出力が
+// 空のときだけ受けます。
+func checkIgnoreResult(raw []byte, err error, paths []string) (map[string]bool, error) {
+	var exit *exec.ExitError
+	switch {
+	case xerrors.As(err, &exit) && exit.ExitCode() == 1 && len(raw) == 0:
+		return map[string]bool{}, nil
+	case xerrors.As(err, &exit) && exit.ExitCode() == 1:
+		return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore が「どれも無視されない」と答えつつ出力を返しました（%d バイト）", len(raw))
+	case err != nil:
+		return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore: %v", err)
+	}
+
+	return parseIgnored(raw, paths)
+}
+
+// parseIgnored は、`git check-ignore -v -z` の出力（`<source> NUL <linenum> NUL <pattern> NUL <pathname> NUL` の繰り返し）を
+// 読みます。NUL で終わらない出力、4つずつに割り切れない出力、出所が空か行番号が正の整数でない組、照会していないパスは
+// errIgnoreQuery です。
+func parseIgnored(raw []byte, paths []string) (map[string]bool, error) {
+	asked := map[string]bool{}
+	for _, p := range paths {
+		asked[p] = true
+	}
+	ignored := map[string]bool{}
+	if len(raw) == 0 {
+		return ignored, nil
+	}
+	if !bytes.HasSuffix(raw, []byte{0}) {
+		return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore の出力が NUL で終わっていません")
+	}
+	fields := strings.Split(string(raw[:len(raw)-1]), "\x00")
+	if len(fields)%4 != 0 {
+		return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore の出力が4つずつの組に割り切れません（%d 個）", len(fields))
+	}
+	for i := 0; i < len(fields); i += 4 {
+		source, line, pattern, name := fields[i], fields[i+1], fields[i+2], fields[i+3]
+		if source == "" || !lineNumber.MatchString(line) {
+			return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore の出所 %q か行番号 %q を解釈できません（%q）", source, line, name)
+		}
+		if !asked[name] {
+			return nil, xerrors.Wrapf(errIgnoreQuery, "git check-ignore が照会していないパス %q を返しました", name)
+		}
+		if source == rootIgnoreFile && pattern != "" && !strings.HasPrefix(pattern, "!") {
+			ignored[name] = true
+		}
+	}
+
+	return ignored, nil
+}
+
 // reconcile は、git が追跡する lock の集合を、独立に走査した lock の集合と突き合わせます（ADR-0702 決定15）。
-// どちらのパスも filepath.Clean で正規化してから比べます。
-func reconcile(args, listed []string) error {
+// どちらのパスも filepath.Clean で正規化してから比べます。独立の走査にだけある lock のうち、リポジトリ直下の .gitignore が
+// 無視するもの（tf-gates が root でない module に置く写し）は数えません。root（[tflock.IsRoot]）の lock は、無視されても
+// 数えます。.gitignore の例外が消えて、作業ツリーに残った root の lock が追跡から外れたことを、この照合だけでも落とします。
+func reconcile(args, listed []string, base string, ignored ignoreChecker) error {
 	inArgs := map[string]bool{}
 	for _, p := range args {
 		inArgs[filepath.Clean(p)] = true
@@ -194,11 +271,26 @@ func reconcile(args, listed []string) error {
 			onlyListed = append(onlyListed, p)
 		}
 	}
+	slices.Sort(onlyArgs)
+	slices.Sort(onlyListed)
+	var candidates []string
+	asked := map[string]bool{}
+	for _, p := range onlyListed {
+		if !tflock.IsRoot(path.Dir(filepath.ToSlash(p))) {
+			candidates = append(candidates, p)
+			asked[p] = true
+		}
+	}
+	if len(candidates) > 0 {
+		skip, err := ignored(base, candidates)
+		if err != nil {
+			return err
+		}
+		onlyListed = slices.DeleteFunc(onlyListed, func(p string) bool { return asked[p] && skip[p] })
+	}
 	if len(onlyArgs)+len(onlyListed) == 0 {
 		return nil
 	}
-	slices.Sort(onlyArgs)
-	slices.Sort(onlyListed)
 
 	return xerrors.Wrapf(errCountMismatch, "git の追跡にだけある: %v、独立の走査にだけある: %v", onlyArgs, onlyListed)
 }
@@ -234,7 +326,7 @@ func needsFetch(dir string, lock []byte) (bool, error) {
 }
 
 // prepare は、lock をすべて読み終えてから書き始めます。読めない lock が1つでもあれば何も書きません。
-func prepare(args []string, stderr io.Writer, lsLocks lockLister) error {
+func prepare(args []string, stderr io.Writer, lsLocks lockLister, ignored ignoreChecker) error {
 	fset := flag.NewFlagSet("provider-schema prepare", flag.ContinueOnError)
 	fset.SetOutput(stderr)
 	providerFlag := fset.String("provider", "", "版を取り出す Provider のアドレス（例: registry.terraform.io/hashicorp/aws）")
@@ -263,7 +355,7 @@ func prepare(args []string, stderr io.Writer, lsLocks lockLister) error {
 	if err != nil {
 		return err
 	}
-	if err := reconcile(locks, listed); err != nil {
+	if err := reconcile(locks, listed, *base, ignored); err != nil {
 		return err
 	}
 
