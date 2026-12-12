@@ -28,7 +28,8 @@ func readTimeout(root string) (string, error) {
 	value := ""
 	for i, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
 		switch m := timeoutLine.FindStringSubmatch(line); {
-		case line == "" || strings.HasPrefix(line, "#"):
+		case line == "" || strings.HasPrefix(line, "#") && !strings.HasSuffix(line, "\\"):
+			// 行末の \ のコメントは、make が次の行までコメントにする。
 		case m != nil && value == "":
 			value = m[1]
 		default:

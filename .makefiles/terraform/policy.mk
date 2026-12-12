@@ -18,7 +18,8 @@ POLICY_LAYER_DECL = conftest/hcl/layer/decl.json
 # リポジトリ直下の tmp/ の下に限るので、走査の基点（TF_BASE）とは切り離す。
 TF_POLICY_INPUT = tmp/tf-policy
 # Rego のテスト（policy-rego）は Policy の木と層の宣言を自分の定数で読む。適用だけが別の置き場を見ないよう、上書きを止める。
-POLICY_PATHS_GUARD = $(if $(filter-out conftest/plan,$(POLICY_PLAN_DIR))$(filter-out conftest/hcl/layer/decl.json,$(POLICY_LAYER_DECL)),$(error POLICY_PLAN_DIR と POLICY_LAYER_DECL は上書きできません（policy-rego が読む置き場とずれる）))
+# 値はちょうどこの1語ずつ（空や2つ並べた値も止める）。止め自身もコマンドラインから空にできないよう override で置く。
+override POLICY_PATHS_GUARD = $(if $(findstring |conftest/plan|conftest/hcl/layer/decl.json|,|$(POLICY_PLAN_DIR)|$(POLICY_LAYER_DECL)|),,$(error POLICY_PLAN_DIR と POLICY_LAYER_DECL は上書きできません（policy-rego が読む置き場とずれる）))
 # canary は tf-policy plan が本走査の前に同じ起動の中で走らせる（ADR-0702 決定25）。実物の terraform・opa・Conftest・
 # mock provider で段を通しで走らせ、terraform・opa・Conftest はホストの PATH のものを起動する。provider-schema は
 # ビルドした置き場を PATH の先頭に置いて起動させる。aws の fixture は state-backend の reference の版の AWS Provider を使う。
@@ -44,7 +45,8 @@ tf-policy-rego:
 # reference の plan への適用。手元の tf-policy-plan は Rego のテストと init の両方の後に走らせる（-j2 で Rego のテストと
 # 並べると、ホストとツールランナーが同じ tmp/bin の道具を建て合う）。CI は Rego のテストを別の job で走らせ、tf-policy-eval
 # を呼ぶ。
-define TF_POLICY_EVAL
+# コマンドラインから空にされて、plan の後半が飛ばないよう override で置く。
+override define TF_POLICY_EVAL
 	@$(POLICY_PATHS_GUARD)$(call BUILD_SCRIPT_HOST,provider-schema)
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))

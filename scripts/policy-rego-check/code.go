@@ -401,6 +401,14 @@ func checkCmdFlow(f *ast.File, at func(ast.Node) string, execName string) []stri
 			names = x.Names
 		case *ast.TypeSpec:
 			names = []*ast.Ident{x.Name}
+		case *ast.RangeStmt:
+			if x.Tok == token.DEFINE {
+				for _, e := range []ast.Expr{x.Key, x.Value} {
+					if id, ok := e.(*ast.Ident); ok {
+						names = append(names, id)
+					}
+				}
+			}
 		}
 		for _, id := range names {
 			if id.Name == "output" {
@@ -410,6 +418,17 @@ func checkCmdFlow(f *ast.File, at func(ast.Node) string, execName string) []stri
 
 		return true
 	})
+	// output は tool.go に本体を持つパッケージの関数としてちょうど1つ置く。別のファイルへ移せば、その宣言の型と本体を
+	// ここで見られない。
+	outputs := 0
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "output" && fd.Body != nil {
+			outputs++
+		}
+	}
+	if outputs != 1 {
+		violations = append(violations, fmt.Sprintf("%s: 本体を持つパッケージの関数 output がちょうど1つ要ります（%d 個）", toolFile, outputs))
+	}
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Recv != nil || fd.Name.Name != "output" || fd.Body == nil {
