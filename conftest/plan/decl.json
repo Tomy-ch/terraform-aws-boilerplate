@@ -171,6 +171,14 @@
     ],
     "deployment_identity": {
       "module": "module.deployment_identity.",
+      "organization_analyzer": {
+        "name_suffix": "-organization-external",
+        "policy_suffix": "-security-ci-apply-security-tooling",
+        "statements": {
+          "security_tooling": {"sid": "CreateOrganizationAnalyzers", "action": "access-analyzer:CreateAnalyzer"},
+          "security_tooling_read": {"sid": "ReadOrganizationAnalyzers", "action": "access-analyzer:GetAnalyzer"}
+        }
+      },
       "used_region_services": [
         "config",
         "ecr",

@@ -915,3 +915,19 @@ test_real_declaration_protects_config_aggregator if {
 	}
 	count(stateful_protection.deny) == 0 with input as fixture.plan([change(a, "aws_config_configuration_aggregator", ["create"])])
 }
+
+# 宣言（decl.json）を差し替えずに読む。security の workload root の組織の analyzer（security-tooling/ADR-0303 決定4）の削除と、
+# 両方の順の置換が落ちる。root の許可の宣言に入れると、ここが落ちる。
+org_analyzers := [sprintf("module.security_tooling.module.access_analyzer.aws_accessanalyzer_analyzer.this[%q]", [r]) | some r in ["ap-northeast-1", "us-east-1"]]
+
+test_violation_delete_and_replace_of_organization_analyzer_under_declaration if {
+	every actions in [["delete"], ["delete", "create"], ["create", "delete"]] {
+		msgs := stateful_protection.deny with input as plan_at("tmp/tf-policy/security-workload.json", [change(a, "aws_accessanalyzer_analyzer", actions) | some a in org_analyzers])
+		count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == count(org_analyzers)
+		every a in org_analyzers {
+			some m in msgs
+			contains(m, "[PLAN-STATE-01]")
+			contains(m, a)
+		}
+	}
+}
