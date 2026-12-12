@@ -2,6 +2,7 @@ package main
 
 import (
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -299,10 +300,9 @@ type exceptionReason struct {
 	reason          string
 }
 
-// valueProblems は、試す文（sids）の各値が要求か values の理由のちょうど一方で覆われるかを確かめる。
-// 拒否から外す主体には、その主体が拒まれないことを試さない理由も exceptions に要る。どちらの理由も宣言にある値を指す。
-// 文から外れる要求は、その文を確かめる要求として扱えない。
-func valueProblems(statements map[string]stagingStatement, sids []string, claims []valueClaim, values []valueReason,
+// valueProblems は、試す文（sids）の値を要求か理由と照らし、主体の例外は exceptions の理由と照らす。others にだけ属する文の
+// 理由は照らさない。
+func valueProblems(statements map[string]stagingStatement, sids, others []string, claims []valueClaim, values []valueReason,
 	exceptions []exceptionReason, p probeContext, project string,
 ) []string {
 	var problems []string
@@ -337,6 +337,10 @@ func valueProblems(statements map[string]stagingStatement, sids []string, claims
 	reasoned := map[string]bool{}
 
 	for _, r := range values {
+		if !slices.Contains(sids, r.sid) && slices.Contains(others, r.sid) {
+			continue
+		}
+
 		u := r.unit
 		u.value = strings.ReplaceAll(u.value, projectMark, project)
 		k := r.sid + " の " + u.String()
@@ -366,6 +370,10 @@ func valueProblems(statements map[string]stagingStatement, sids []string, claims
 		}
 
 		for _, sid := range e.sids {
+			if !slices.Contains(sids, sid) && slices.Contains(others, sid) {
+				continue
+			}
+
 			u := valueUnit{element: elemCondition, operator: e.operator, key: principalArnKey, value: strings.ReplaceAll(e.value, projectMark, project)}
 			k := sid + " の " + u.String()
 
@@ -394,4 +402,263 @@ func valueProblems(statements map[string]stagingStatement, sids []string, claims
 	}
 
 	return problems
+}
+
+// attachmentScope は、attachments の、OU を問わず付く SCP: Root の付け（root）と、メンバーアカウントごとの付け（member）。
+type attachmentScope struct {
+	root   []string
+	member string
+	// final は、local.final_targets を OU へ付ける付けが在るか。
+	final bool
+}
+
+// readAttachmentScope は、locals の attachments の merge から、Root とメンバーごとの付けを返す。PolicyStaging・写し・最終の
+// 付け先は知っている形として読み飛ばす。知らない付け方と2つ以上のメンバーごとの付けは errDeclShape。
+func readAttachmentScope(body *hclsyntax.Body) (attachmentScope, error) {
+	attr, err := singleLocal(body, "attachments")
+	if err != nil {
+		return attachmentScope{}, err
+	}
+
+	call, ok := attr.Expr.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "merge" {
+		return attachmentScope{}, xerrors.Wrap(errDeclShape, "locals の attachments が merge の式ではありません")
+	}
+
+	var s attachmentScope
+
+	members, finals := 0, 0
+
+	for _, a := range call.Args {
+		switch e := a.(type) {
+		case *hclsyntax.ObjectConsExpr:
+			root, err := rootAttachments(e)
+			if err != nil {
+				return attachmentScope{}, err
+			}
+
+			s.root = append(s.root, root...)
+		case *hclsyntax.ForExpr:
+			switch {
+			case e.KeyExpr != nil && (keyEndsWith(e.KeyExpr, "/policy-staging") || keyEndsWith(e.KeyExpr, "/policy-staging-sandbox")):
+			case iteratesFinalTargets(e.CollExpr):
+				if !finalAttachment(e) {
+					return attachmentScope{}, xerrors.Wrap(errDeclShape, "local.final_targets を回す付けが、<要素>.policy を OU の ID（local.ou_ids）へ付ける形ではありません")
+				}
+
+				finals++
+				s.final = true
+			default:
+				policy, err := memberAttachment(e)
+				if err != nil {
+					return attachmentScope{}, err
+				}
+
+				s.member = policy
+				members++
+			}
+		default:
+			return attachmentScope{}, xerrors.Wrap(errDeclShape, "locals の attachments の merge に、読まない形の引数があります")
+		}
+	}
+
+	if members > 1 || finals > 1 {
+		return attachmentScope{}, xerrors.Wrapf(errDeclShape, "locals の attachments に、メンバーごとの付けが %d 件、最終の付け先の付けが %d 件", members, finals)
+	}
+
+	return s, nil
+}
+
+// finalAttachment は、for 式の値が policy = <v>.policy と、local.ou_ids を引く target_id であるか。
+func finalAttachment(e *hclsyntax.ForExpr) bool {
+	// if で絞ると、宣言の付け先の一部だけが付く。付け先の全件を付けるという読みが崩れる。
+	if e.CondExpr != nil {
+		return false
+	}
+
+	policy, err := objectItem(e.ValExpr, "policy")
+	if err != nil || !traversesVarAttr(policy, e.ValVar, "policy") {
+		return false
+	}
+
+	target, err := objectItem(e.ValExpr, "target_id")
+	if err != nil {
+		return false
+	}
+
+	// 付け先は、要素の OU を local.ou_ids で引いたもの（固定の OU の ID ではない）。
+	vars := target.Variables()
+
+	return slices.ContainsFunc(vars, func(tr hcl.Traversal) bool { return tr.RootName() == e.ValVar }) &&
+		slices.ContainsFunc(vars, func(tr hcl.Traversal) bool {
+			if tr.RootName() != "local" || len(tr) < 2 {
+				return false
+			}
+
+			a, ok := tr[1].(hcl.TraverseAttr)
+
+			return ok && a.Name == "ou_ids"
+		})
+}
+
+// rootAttachments は、固定の付けの object の各項目が、key "<policy>/root"・policy "<policy>"・target_id local.root_id の組で
+// あることを確かめ、その policy を返す。
+func rootAttachments(e *hclsyntax.ObjectConsExpr) ([]string, error) {
+	var out []string
+
+	for _, item := range e.Items {
+		k, d := item.KeyExpr.Value(nil)
+		if d.HasErrors() || k.Type() != cty.String || k.IsNull() {
+			return nil, xerrors.Wrap(errDeclShape, "attachments の固定の付けの key が文字列の literal ではありません")
+		}
+
+		policy, err := objectItemStrings(item.ValueExpr, "policy")
+		if err != nil || len(policy) != 1 {
+			return nil, xerrors.Wrap(errDeclShape, "attachments の "+k.AsString()+" の policy が文字列の literal ではありません")
+		}
+
+		target, err := objectItem(item.ValueExpr, "target_id")
+		if err != nil || !traversesLocal(target, "root_id") || k.AsString() != policy[0]+"/root" {
+			return nil, xerrors.Wrap(errDeclShape, "attachments の固定の付け "+k.AsString()+" が、Root への <policy>/root の付けではありません")
+		}
+
+		out = append(out, policy[0])
+	}
+
+	return out, nil
+}
+
+// memberAttachment は、for 式が aws_organizations_account.this を回し、key "<policy>/${k}"・policy "<policy>"・target_id <v>.id で、
+// 条件が !contains(var.bootstrapping, <k>) であることを確かめ、その policy を返す。
+func memberAttachment(e *hclsyntax.ForExpr) (string, error) {
+	shape := xerrors.Wrap(errDeclShape, "attachments の for 式が、知っている付け先の形（PolicyStaging・写し・最終の付け先・メンバーごと）ではありません")
+
+	coll, ok := e.CollExpr.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(coll.Traversal) != 2 || coll.Traversal.RootName() != "aws_organizations_account" || e.KeyVar == "" {
+		return "", shape
+	}
+
+	if attr, ok := coll.Traversal[1].(hcl.TraverseAttr); !ok || attr.Name != "this" {
+		return "", shape
+	}
+
+	policy, err := objectItemStrings(e.ValExpr, "policy")
+	if err != nil || len(policy) != 1 || !keyEndsWithVar(e.KeyExpr, policy[0]+"/", e.KeyVar) {
+		return "", shape
+	}
+
+	target, err := objectItem(e.ValExpr, "target_id")
+	if err != nil || !traversesVarAttr(target, e.ValVar, "id") || !notBootstrapping(e.CondExpr, e.KeyVar) {
+		return "", shape
+	}
+
+	return policy[0], nil
+}
+
+func keyEndsWithVar(e hclsyntax.Expression, prefix, v string) bool {
+	t, ok := e.(*hclsyntax.TemplateExpr)
+	if !ok || len(t.Parts) != 2 {
+		return false
+	}
+
+	lit, ok := t.Parts[0].(*hclsyntax.LiteralValueExpr)
+	if !ok || lit.Val.Type() != cty.String || lit.Val.AsString() != prefix {
+		return false
+	}
+
+	ref, ok := t.Parts[1].(*hclsyntax.ScopeTraversalExpr)
+
+	return ok && len(ref.Traversal) == 1 && ref.Traversal.RootName() == v
+}
+
+func traversesVarAttr(e hclsyntax.Expression, v, attr string) bool {
+	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(t.Traversal) != 2 || t.Traversal.RootName() != v {
+		return false
+	}
+
+	a, ok := t.Traversal[1].(hcl.TraverseAttr)
+
+	return ok && a.Name == attr
+}
+
+func notBootstrapping(e hclsyntax.Expression, k string) bool {
+	not, ok := e.(*hclsyntax.UnaryOpExpr)
+	if !ok || not.Op != hclsyntax.OpLogicalNot {
+		return false
+	}
+
+	call, ok := not.Val.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "contains" || len(call.Args) != 2 {
+		return false
+	}
+
+	list, ok := call.Args[0].(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(list.Traversal) != 2 || list.Traversal.RootName() != "var" {
+		return false
+	}
+
+	if a, ok := list.Traversal[1].(hcl.TraverseAttr); !ok || a.Name != "bootstrapping" {
+		return false
+	}
+
+	key, ok := call.Args[1].(*hclsyntax.ScopeTraversalExpr)
+
+	return ok && len(key.Traversal) == 1 && key.Traversal.RootName() == k
+}
+
+func iteratesFinalTargets(e hclsyntax.Expression) bool {
+	return slices.ContainsFunc(e.Variables(), func(tr hcl.Traversal) bool {
+		if tr.RootName() != "local" || len(tr) < 2 {
+			return false
+		}
+
+		a, ok := tr[1].(hcl.TraverseAttr)
+
+		return ok && a.Name == "final_targets"
+	})
+}
+
+const orgModuleSource = "/usecases/organization-baseline"
+
+// readBootstrapping は、organization-baseline を呼ぶ root（env/admin/identity）の main.tf の、organization-baseline の module の
+// bootstrapping（文字列の literal の並び）。module がちょうど1つでないか、bootstrapping が literal の並びでなければ errDeclShape。
+func readBootstrapping(readFile func(string) ([]byte, error), usecase string) ([]string, error) {
+	body, err := parseFile(readFile, path.Join(usecase, envRootsFromSectool, orgRootEnv, "main.tf"))
+	if err != nil {
+		return nil, err
+	}
+
+	var found []*hclsyntax.Block
+
+	for _, b := range body.Blocks {
+		if b.Type != "module" {
+			continue
+		}
+
+		src, ok := b.Body.Attributes["source"]
+		if !ok {
+			continue
+		}
+
+		if v, d := src.Expr.Value(nil); !d.HasErrors() && v.Type() == cty.String && strings.HasSuffix(v.AsString(), orgModuleSource) {
+			found = append(found, b)
+		}
+	}
+
+	if len(found) != 1 {
+		return nil, xerrors.Wrapf(errDeclShape, "%s の main.tf に、organization-baseline の module が %d 件", orgRootEnv, len(found))
+	}
+
+	attr, ok := found[0].Body.Attributes["bootstrapping"]
+	if !ok {
+		return nil, xerrors.Wrap(errDeclShape, orgRootEnv+" の organization-baseline の module が bootstrapping を渡しません")
+	}
+
+	list, ok := literalStringTuple(attr.Expr)
+	if !ok {
+		return nil, xerrors.Wrap(errDeclShape, orgRootEnv+" の organization-baseline の module の bootstrapping が、文字列の literal の並びではありません")
+	}
+
+	return list, nil
 }

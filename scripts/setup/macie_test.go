@@ -22,13 +22,13 @@ const (
 )
 
 const (
-	macieTF = `module "default_regions" {
+	sectoolRegionsTF = `module "default_regions" {
 	source = "../../modules/default-regions"
 
 	home_region = data.aws_region.current.region
 }
-
-module "macie" {
+`
+	macieTF = `module "macie" {
 	source = "./internal/macie"
 
 	regions = module.default_regions.used_by_partition[data.aws_partition.current.partition]
@@ -46,6 +46,7 @@ module "macie" {
 func macieFiles() map[string]string {
 	files := sectoolFiles()
 	files[path.Join(testUsecase, macieFile)] = macieTF
+	files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF
 	files[path.Join(testUsecase, "internal/macie", macieModuleMain)] = macieMainTF
 	files[abRegionsPath] = abRegionsTF
 
@@ -123,6 +124,30 @@ func Test_readMacieRegions(t *testing.T) {
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
+
+	t.Run("regions.tf に module default_regions が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := macieFiles()
+		files[path.Join(testUsecase, sectoolRegionsFile)] = "locals {}\n"
+		o := macieOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readMacieRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("regions.tf が無ければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		files := macieFiles()
+		delete(files, path.Join(testUsecase, sectoolRegionsFile))
+		o := macieOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readMacieRegions(o)
+		require.ErrorIs(t, err, errHCL)
+	})
 
 	t.Run("macie.tf が無ければ errHCL", func(t *testing.T) {
 		t.Parallel()
