@@ -73,7 +73,7 @@ func TestShardClasses(t *testing.T) {
 
 	t.Run("多い最後の文字から順に、件数の少ない shard へ割り当て、識別子の文字をどれも1つの shard に入れる", func(t *testing.T) {
 		t.Parallel()
-		got := ShardClasses(ids("p:test_a", "p:test_ba", "p:test_ca", "p:test_b", "p:test_c"), 2)
+		got := ShardClasses(ids("p:test_a", "p:test_xa", "p:test_ca", "p:test_b", "p:test_c"), 2)
 		require.Len(t, got, 2)
 		assert.Contains(t, got[0], "a", "最も多い a は1本目")
 		assert.Contains(t, got[1], "b")
@@ -266,8 +266,8 @@ func TestReadShardReports(t *testing.T) {
 
 	t.Run("割り当てが空の shard があれば、skip だけの報告でも ErrNoInput", func(t *testing.T) {
 		t.Parallel()
-		sameLast := ids("plan.p_test:test_a", "plan.p_test:test_ba")
-		dir := tree(t, map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_ba")), "verify-2-of-2.json": `[{"package":"data.plan.p_test","name":"todo_test_z","skip":true}]`})
+		sameLast := ids("plan.p_test:test_a", "plan.p_test:test_xa")
+		dir := tree(t, map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_xa")), "verify-2-of-2.json": `[{"package":"data.plan.p_test","name":"todo_test_z","skip":true}]`})
 		_, _, err := ReadShardReports(dir, sameLast, 2, 0, &bytes.Buffer{})
 		require.ErrorIs(t, err, ErrNoInput)
 		assert.Contains(t, err.Error(), "shard 2/2 に割り当てた Rego のテストがありません")
