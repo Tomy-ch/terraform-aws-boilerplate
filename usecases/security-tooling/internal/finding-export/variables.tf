@@ -10,7 +10,7 @@ variable "regions" {
 }
 
 variable "bucket_name" {
-  description = "書き出し先の Bucket の名前（log-archive の audit-evidence の保管庫）。"
+  description = "書き出し先の Bucket の名前（log-archive の audit-evidence の GuardDuty の受けの Bucket）。"
   type        = string
   nullable    = false
 
