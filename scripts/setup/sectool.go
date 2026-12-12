@@ -38,30 +38,6 @@ const (
 	eventsNamespace     = "AWS/Events"
 )
 
-// sectoolRegionsFile は、使うリージョンの集合を引く module と partition の data を置く usecase の root のファイル。Macie と
-// finding の書き出し先の module が、それを共有する。
-const sectoolRegionsFile = "regions.tf"
-
-// parseWithRegions は、-usecase の file の body（own）と、それに sectoolRegionsFile の block を足した body（merged）を
-// 返す。検査する module は own から選び、その regions が引く module.<name> は merged から引く。どちらかを読めなければ
-// errHCL。
-func parseWithRegions(o options, file string) (own, merged *hclsyntax.Body, err error) {
-	own, err = parseFile(o.readFile, path.Join(o.usecase, file))
-	if err != nil {
-		return nil, nil, err
-	}
-
-	regions, err := parseFile(o.readFile, path.Join(o.usecase, sectoolRegionsFile))
-	if err != nil {
-		return nil, nil, err
-	}
-
-	m := *own
-	m.Blocks = append(slices.Clone(own.Blocks), regions.Blocks...)
-
-	return own, &m, nil
-}
-
 // queueNotFoundCodes は、queue が無いときの SQS の error code。protocol（query と JSON）で名前が違う。
 var queueNotFoundCodes = []string{"AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"}
 
