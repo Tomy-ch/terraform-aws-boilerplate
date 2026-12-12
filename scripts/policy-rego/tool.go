@@ -33,7 +33,7 @@ func conftestVersion(ctx context.Context, dir string) (string, error) {
 // opaTest は、Policy の木の Rego のテストのうち、selector に一致するものを走らせ、`-f json` の出力を返します。opa の
 // 終了コードは捨てる —— 合否は出力を読む側が、宣言と名前で突き合わせて決める。
 func opaTest(ctx context.Context, dir, timeout, selector string) ([]byte, error) {
-	//nolint:gosec // G204: 道具と option はリテラル。timeout は readTimeout が形を確かめた値、selector は ShardRegex が識別子の文字だけで組んだ選択式で、それぞれ option の値にだけ置く
+	//nolint:gosec // G204: opa test の option 名は固定。--timeout には readTimeout が数字と単位（ms/s/m）を確かめた値を、--run には ShardClasses が英数字と _ から選んだ文字集合を ShardRegex が固定の式に埋めた値を、それぞれ1引数で渡す。この制約が崩れるか、gosec がこの呼び出しを検出しなくなれば外す
 	return output(exec.CommandContext(ctx, "opa", "test", policyDir, layerDecl, "-f", "json", "--timeout", timeout, "--run", selector), dir)
 }
 
