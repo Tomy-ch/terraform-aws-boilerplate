@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -68,8 +70,8 @@ type awsFunc func(args ...string) awsResult
 var docFlags = []string{"--policy-input-list", "--resource-policy"}
 
 // hostAWS は、bin（名前なら PATH から探す）を子プロセスとして起動する awsFunc を返す。docFlags の値は、作業ディレクトリ
-// （dir）の下に作る一時ディレクトリのファイルへ書き、`file://<絶対パス>` にして渡す。一時ディレクトリは起動の後に消し、
-// 書けない・消せないときは、起動の失敗（ExitError でない err）として返す。
+// （dir）の下に作る一時ディレクトリのファイルへ書き、`file://<絶対パス>` にして渡す。一時ディレクトリは起動の後に消す。
+// 書けない・消せないときは、aws の終了に依らず、起動の失敗（errAWSStart。ExitError を含まない）として返す。
 func hostAWS(bin, dir string) awsFunc {
 	return func(args ...string) awsResult {
 		path, err := exec.LookPath(bin)
@@ -87,37 +89,44 @@ func hostAWS(bin, dir string) awsFunc {
 		cmd := &exec.Cmd{Path: path, Args: append([]string{bin}, args...), Stdout: &stdout, Stderr: &stderr}
 		err = cmd.Run()
 
-		return awsResult{stdout: stdout.Bytes(), stderr: stderr.String(), err: errors.Join(err, cleanup())}
+		if cerr := cleanup(); cerr != nil {
+			return awsResult{err: xerrors.Wrapf(errAWSStart, "文書の一時ディレクトリを消せません: %v", cerr)}
+		}
+
+		return awsResult{stdout: stdout.Bytes(), stderr: stderr.String(), err: err}
 	}
 }
 
-// docsToFiles は、args のうち docFlags の直後の値を dir の下の新しい一時ディレクトリのファイルへ書き、`file://<絶対パス>`
-// に置き換えた args と、その一時ディレクトリを消す関数を返す。docFlags が無ければ args をそのまま返し、何も作らない。
-// docFlags が最後の引数で値を持たなければ、aws に渡しても失敗するだけなので、そのまま返す。
+// docsToFiles は、args のうち docFlags の直後の値を、dir の直下に新しく作る一時ディレクトリのファイルへ書き、
+// `file://<絶対パス>` に置き換えた args と、その一時ディレクトリを消す関数を返す。作る・書く・消すは dir を開いた
+// os.Root の中で行い、ファイルは新規に（既存のものは開かずに）所有者だけが読める権限で作る —— 途中を symlink へ
+// 差し替えられても dir の外へ書かず、外を消さない。docFlags が無ければ args をそのまま返し、何も作らない。docFlags が
+// 最後の引数で値を持たなければ、aws に渡しても失敗するだけなので、そのまま返す。
 func docsToFiles(dir string, args []string) ([]string, func() error, error) {
 	none := func() error { return nil }
 	if !slices.ContainsFunc(args[:max(len(args)-1, 0)], func(a string) bool { return slices.Contains(docFlags, a) }) {
 		return args, none, nil
 	}
 
-	tmp, err := os.MkdirTemp(dir, ".aws-doc-")
+	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, none, xerrors.Wrapf(errAWSStart, "文書の一時ディレクトリを作れません: %v", err)
+		return nil, none, xerrors.Wrapf(errAWSStart, "作業ディレクトリ: %v", err)
 	}
 
-	abs, err := filepath.Abs(tmp)
-	// dir を開いた os.Root の中で消すので、作った後に途中を symlink へ差し替えられても dir の外は消えない。
-	cleanup := func() error {
-		r, err := os.OpenRoot(dir)
-		if err != nil {
-			return err
-		}
-
-		return errors.Join(r.RemoveAll(filepath.Base(tmp)), r.Close())
-	}
+	root, err := os.OpenRoot(abs)
 	if err != nil {
-		return nil, none, errors.Join(xerrors.Wrapf(errAWSStart, "%v", err), cleanup())
+		return nil, none, xerrors.Wrapf(errAWSStart, "作業ディレクトリを開けません: %v", err)
 	}
+
+	suffix := make([]byte, 8)
+	_, _ = rand.Read(suffix) // crypto/rand.Read は失敗しない。
+	name := ".aws-doc-" + hex.EncodeToString(suffix)
+
+	if err := root.Mkdir(name, 0o700); err != nil {
+		return nil, none, errors.Join(xerrors.Wrapf(errAWSStart, "文書の一時ディレクトリを作れません: %v", err), root.Close())
+	}
+
+	cleanup := func() error { return errors.Join(root.RemoveAll(name), root.Close()) }
 
 	out := slices.Clone(args)
 	for i := 0; i < len(out)-1; i++ {
@@ -125,16 +134,28 @@ func docsToFiles(dir string, args []string) ([]string, func() error, error) {
 			continue
 		}
 
-		file := filepath.Join(abs, strconv.Itoa(i)+".json")
-		if err := os.WriteFile(file, []byte(out[i+1]), 0o600); err != nil {
+		rel := filepath.Join(name, strconv.Itoa(i)+".json")
+		if err := writeExclusive(root, rel, out[i+1]); err != nil {
 			return nil, none, errors.Join(xerrors.Wrapf(errAWSStart, "文書を一時ファイルに書けません: %v", err), cleanup())
 		}
 
-		out[i+1] = "file://" + file
+		out[i+1] = "file://" + filepath.Join(abs, rel)
 		i++
 	}
 
 	return out, cleanup, nil
+}
+
+// writeExclusive は、root の中の rel を新しく作り（在れば失敗する）、所有者だけが読める権限で text を書く。
+func writeExclusive(root *os.Root, rel, text string) error {
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+
+	_, werr := f.WriteString(text)
+
+	return errors.Join(werr, f.Close())
 }
 
 func (r awsResult) failed() bool {

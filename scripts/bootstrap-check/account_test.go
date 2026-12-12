@@ -285,6 +285,32 @@ func Test_hostAWS_docs(t *testing.T) {
 		assert.Empty(t, left)
 	})
 
+	t.Run("一時ディレクトリを消せなければ、aws が非ゼロで終わっても errAWSStart にし、query は結果を使い回さない", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(t.TempDir(), "aws")
+		// 一時ディレクトリを読めなくして、後片付けを落とす。
+		fakeexec.Write(t, path, "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in file://*) f=\"${a#file://}\"; chmod 0 \"${f%/*}\" ;; esac; done\nexit 254\n", 0o700)
+		t.Cleanup(func() {
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				_ = os.Chmod(filepath.Join(dir, e.Name()), 0o700)
+			}
+		})
+		calls := 0
+		q := newQuery(func(args ...string) awsResult {
+			calls++
+			return hostAWS(path, dir)(args...)
+		}, testRegion)
+
+		for range 2 {
+			_, err := q.call("json", "iam", "simulate-custom-policy", "--policy-input-list", "["+doc+"]")
+			require.ErrorIs(t, err, errAWSStart)
+		}
+		assert.Equal(t, 2, calls, "失敗を使い回さずに起動し直す")
+	})
+
 	t.Run("作業ディレクトリに書けなければ、aws を起動せずに errAWSStart", func(t *testing.T) {
 		t.Parallel()
 
@@ -316,6 +342,43 @@ func Test_docsToFiles(t *testing.T) {
 		assert.Empty(t, left)
 	})
 
+	t.Run("両方の文書を、作業ディレクトリの直下の1つの一時ディレクトリに、所有者だけが読めるファイルとして書く", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		got, cleanup, err := docsToFiles(dir, []string{"iam", "simulate-principal-policy", "--resource-policy", `{"a":1}`, "--policy-input-list", `["{\"b\":2}"]`})
+		require.NoError(t, err)
+
+		abs, err := filepath.Abs(dir)
+		require.NoError(t, err)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		tmp := filepath.Join(abs, entries[0].Name())
+		assert.Equal(t, "file://"+filepath.Join(tmp, "2.json"), got[3])
+		assert.Equal(t, "file://"+filepath.Join(tmp, "4.json"), got[5])
+		for file, want := range map[string]string{"2.json": `{"a":1}`, "4.json": `["{\"b\":2}"]`} {
+			raw, err := os.ReadFile(filepath.Join(tmp, file))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(raw))
+			info, err := os.Stat(filepath.Join(tmp, file))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+
+		require.NoError(t, cleanup())
+		entries, err = os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "後片付けで一時ディレクトリを消す")
+	})
+
+	t.Run("作業ディレクトリが無ければ errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := docsToFiles(filepath.Join(t.TempDir(), "missing"), []string{"--resource-policy", "{}"})
+		require.ErrorIs(t, err, errAWSStart)
+	})
+
 	t.Run("渡した args は変えない", func(t *testing.T) {
 		t.Parallel()
 
@@ -325,6 +388,53 @@ func Test_docsToFiles(t *testing.T) {
 		t.Cleanup(func() { assert.NoError(t, cleanup()) })
 		assert.Equal(t, "{}", in[1])
 		assert.True(t, strings.HasPrefix(got[1], "file://"))
+	})
+}
+
+func Test_writeExclusive(t *testing.T) {
+	t.Parallel()
+
+	open := func(t *testing.T) (*os.Root, string) {
+		t.Helper()
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = root.Close() })
+		return root, dir
+	}
+
+	t.Run("新しいファイルを所有者だけが読める権限で書く", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		require.NoError(t, writeExclusive(root, "a.json", "{}"))
+		raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(raw))
+		info, err := os.Stat(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("在るファイルは開かずに失敗し、中身を変えない", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.json"), []byte("old"), 0o644))
+		require.Error(t, writeExclusive(root, "a.json", "{}"))
+		raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, "old", string(raw))
+	})
+
+	t.Run("root の外を指す symlink の先へは書かない", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		outside := t.TempDir()
+		require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+		require.Error(t, writeExclusive(root, filepath.Join("link", "a.json"), "{}"))
+		assert.NoFileExists(t, filepath.Join(outside, "a.json"))
 	})
 }
 
