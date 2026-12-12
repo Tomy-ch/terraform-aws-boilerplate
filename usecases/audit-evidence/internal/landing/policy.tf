@@ -78,6 +78,19 @@ locals {
         "aws:SourceArn"     = local.detector_arns
       } }
     },
+    # GuardDuty は書き出し先の作成のときに、自分の service principal で HeadBucket を打つ（User Guide の例の外。audit-evidence/ADR-0102）。
+    # HeadBucket は s3:prefix を持たないので、prefix の条件では狭めない。
+    {
+      Sid       = "AWSGuardDutyListBucket"
+      Effect    = "Allow"
+      Principal = { Service = "guardduty.amazonaws.com" }
+      Action    = "s3:ListBucket"
+      Resource  = local.bucket_arn
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = g.account_id
+        "aws:SourceArn"     = local.detector_arns
+      } }
+    },
     {
       Sid       = "AWSGuardDutyWrite"
       Effect    = "Allow"
