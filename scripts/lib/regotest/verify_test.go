@@ -3,6 +3,7 @@ package regotest
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,6 +128,61 @@ func TestSlowest(t *testing.T) {
 	t.Run("要素が無ければ何も返さない", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, Slowest(nil, 3))
+	})
+}
+
+func TestOver(t *testing.T) {
+	t.Parallel()
+
+	entries, err := ParseVerify([]byte("[" + opaPass("test_eq", 30_000_000_000) + "," + opaPass("test_a", 30_000_000_001) + "," +
+		opaPass("test_short", 1_000_000) + "," + opaPass("test_b", 45_000_000_000) + "]"))
+	require.NoError(t, err)
+
+	t.Run("limit を厳密に超えたケースだけを、長い順にすべて返す（ちょうどは含めない）", func(t *testing.T) {
+		t.Parallel()
+		got := Over(entries, 30*time.Second)
+		names := make([]string, 0, len(got))
+		for _, e := range got {
+			names = append(names, e.Name)
+		}
+		assert.Equal(t, []string{"test_b", "test_a"}, names)
+		assert.Equal(t, "test_eq", entries[0].Name, "渡した並びは変えない")
+	})
+
+	t.Run("超えたケースが無ければ空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, Over(entries, time.Minute))
+		assert.Empty(t, Over(nil, time.Second))
+	})
+}
+
+func TestEntry_CaseName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("data. を除いた package と名前をつなぐ", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "plan.p_test.test_a", Entry{Package: "data.plan.p_test", Name: "test_a"}.CaseName())
+	})
+}
+
+func TestEntry_Elapsed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ミリ秒に丸める", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 30001*time.Millisecond, Entry{Duration: 30_000_600_000}.Elapsed())
+	})
+}
+
+func Test_byDuration(t *testing.T) {
+	t.Parallel()
+
+	t.Run("長い順に並べ、同じ所要は元の順を保ち、渡した並びは変えない", func(t *testing.T) {
+		t.Parallel()
+		in := []Entry{{Name: "a", Duration: 1}, {Name: "b", Duration: 3}, {Name: "c", Duration: 1}}
+		got := byDuration(in)
+		assert.Equal(t, []string{"b", "a", "c"}, []string{got[0].Name, got[1].Name, got[2].Name})
+		assert.Equal(t, "a", in[0].Name)
 	})
 }
 

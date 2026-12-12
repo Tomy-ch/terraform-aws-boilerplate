@@ -24,7 +24,7 @@ type Entry struct {
 
 // failure は、落ちたケースなら名前と理由を返します。時間切れは error（eval_cancel_error）として表れます。
 func (e Entry) failure() (string, bool) {
-	name := strings.TrimPrefix(e.Package, "data.") + "." + e.Name
+	name := e.CaseName()
 	if len(e.Error) > 0 && string(e.Error) != "null" {
 		var te struct {
 			Code    string `json:"code"`
@@ -117,12 +117,36 @@ func JudgeEntries(entries []Entry, want int) (int, []string, error) {
 
 // Slowest は、時間のかかったケースを長い順に n 件返します。上限との余裕を読むための表示で、判定には使いません。
 func Slowest(entries []Entry, n int) []string {
-	entries = slices.Clone(entries)
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Duration > entries[j].Duration })
+	entries = byDuration(entries)
 	out := make([]string, 0, min(n, len(entries)))
 	for _, e := range entries[:min(n, len(entries))] {
-		out = append(out, fmt.Sprintf("%s.%s %s", strings.TrimPrefix(e.Package, "data."), e.Name, time.Duration(e.Duration).Round(time.Millisecond)))
+		out = append(out, e.CaseName()+" "+e.Elapsed().String())
 	}
 
 	return out
+}
+
+// Over は、所要が limit を超えた（limit ちょうどは含めない）ケースを、長い順にすべて返します。
+func Over(entries []Entry, limit time.Duration) []Entry {
+	var out []Entry
+	for _, e := range byDuration(entries) {
+		if time.Duration(e.Duration) > limit {
+			out = append(out, e)
+		}
+	}
+
+	return out
+}
+
+// CaseName は、data. を除いた package とテストの名前を . でつないだ、ケースの完全な名前です。
+func (e Entry) CaseName() string { return strings.TrimPrefix(e.Package, "data.") + "." + e.Name }
+
+// Elapsed は、所要をミリ秒に丸めた値です。
+func (e Entry) Elapsed() time.Duration { return time.Duration(e.Duration).Round(time.Millisecond) }
+
+func byDuration(entries []Entry) []Entry {
+	entries = slices.Clone(entries)
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Duration > entries[j].Duration })
+
+	return entries
 }
