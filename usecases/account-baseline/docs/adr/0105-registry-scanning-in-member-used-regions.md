@@ -72,7 +72,7 @@ Provider の `aws_ecr_registry_scanning_configuration` は、作成と更新で�
 
 - Unit Test: `internal/registry-scanning/tests/` が、リージョンごとに1つ、値、空の集合の拒否を、`tests/contract.tftest.hcl` が、env ごとの件数（admin は0、ほかは使うリージョンの数）と、既定でない home のリージョンで集合が追うことを確かめる
 - Policy Test（`make tf-policy`）: `PLAN-RSC-*` が、reference と6つのアカウントの workload root の plan で、使うリージョンのそれぞれにちょうど1つ在ること（0件、欠け、余りで落ちる）と、値を見る。見る属性が無いか unknown なら落ちる。`PLAN-STATE-*` が削除と置換を止める。`PLAN-ORG-09` が `deny-baseline-stop` の拒む Action に `ecr:PutRegistryScanningConfiguration` が在ることを見る
-- 拒否の確かめ: 所有者が `make setup-account-baseline-deny-probe` を sandbox の break-glass の role で打ち、`ecr:PutRegistryScanningConfiguration` の同じ値の要求が SCP の明示の拒否で拒まれることを見る（account-baseline/ADR-0201）。打つのは、この設定を足す変更の昇格で、管理アカウントの identity の apply（SCP の更新）が成功した後の1回である。拒否の応答が policy の種類を載せないときは合格にしない
+- 拒否の確かめ: 所有者が `make setup-organization-baseline-deny-probe` を sandbox の break-glass の role で打ち、`ecr:PutRegistryScanningConfiguration` の同じ値の要求が SCP の明示の拒否で拒まれることを見る（account-baseline/ADR-0201）。打つのは、この設定を足す変更の昇格で、管理アカウントの identity の apply（SCP の更新）が成功した後の1回である。拒否の応答が policy の種類を載せないときは合格にしない
 - drift 0: 各アカウントの最初の apply の後に走った plan に、この設定の差分が無いこと。dev・stg・prd・security・log-archive は定期の plan（`terraform-drift.yaml`）、sandbox は次の昇格の `sandbox-apply` の plan で見る
 
 ## 影響
