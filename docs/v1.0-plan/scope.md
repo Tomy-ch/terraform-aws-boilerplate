@@ -272,7 +272,7 @@ AWSサービスへの到達はVPC Endpointを使い、NATを要しない（第9.
 | Network | `dns-zone` | 環境ごとのサブドメインのRoute53 Hosted Zone。prdは親のzoneとdev / stgへの委任を持つ。zoneの置換をplanで止める。レコードは、それが指す先を持つusecaseが書く。公開DNSのクエリログとDNSSECの署名を持ち、Log Group・鍵・alarmはus-east-1に置く。常駐層（#94） |
 | Security | `organization-baseline` | AWS Organizations、SCP、IAM Identity Center（人間のSSOログイン）。第10.1節のアカウント構成を構築する |
 | Security | `account-baseline` | アカウント単位の安全側の設定。S3 Public Access Block、EBS既定暗号化、VPC Block Public Access、EMRのblock public access、SSM documentの公開共有のブロックとAutomationのログ、IAM Access Analyzer（外部アクセス）、AWS Configの記録、セキュリティの代替連絡先、メンバーのpassword policy。全アカウントのworkload rootから呼ぶ |
-| Security | `security-tooling` | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織の外部アクセスのanalyzer。使うリージョン）、Inspector、Macie、検知の通知（#473）。Security Hubの委任管理者の指定は`organization-baseline`が持つ。Security Hub CSPMを置くか、置く場合に組織の設定と集約を`security-tooling`が持つかは要決定（#360、第12節）。GuardDutyと保護プラン、Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
+| Security | `security-tooling` | 委任管理者（securityのアカウント）で持つ組織の検知。組織のCloudTrail（CloudWatch Logsへの配送を含む）、GuardDuty、Configの集約、Access Analyzer（組織の外部アクセスのanalyzer。使うリージョン）、Inspector、Macie、検知の通知（#473）。Security Hubの委任管理者の指定は`organization-baseline`が持つ。Security Hub CSPMを置くかは要決定（#360、第12節）。置く場合は、`security-tooling`がCSPMの組織設定とfindingの集約を持つ。GuardDutyと保護プラン、Inspectorのscan typeの有効・無効をアカウントとリージョンへ配るOrganizationsのpolicyは`organization-baseline`が持ち、その中身は`security-tooling`が決める。break-glassのサインインとroleの引き受け、rootの使用、`sts:AssumeRoot`の通知は、組織のtrailのLog Groupのmetric filterとalarmで、securityのアカウントの`ops-notification`のTopicへ送る（ADR-0301 決定19、#610） |
 | Security | `audit-evidence` | 監査証跡（CloudTrail等）の改ざん防止保管。S3 Object Lock、長期保持、アクセス記録 |
 | Access | `operator-access` | SSM Session Managerのポートフォワーディング、ECS Exec。インバウンドを開けずに人間がprivate資源へ到達 |
 | Data | `data-refresh` | 本番（prd）→stgへの一方向のデータ同期。DBはBE提供のマスキングJobを必須とし、公開画像はコピー、非公開画像は同期しない（第9.6節）。既定は無効 |
@@ -593,7 +593,7 @@ moduleのIssueは適用経路を持たないため、完了条件を別に置く
 | outbox dead行の検知経路 | `outbox-delivery`の実装前 | GBpでのdeadの表現はDB行・OTel counter・Warnログの3つで、AWSネイティブのシグナルは無い。counter経由は`otel`モードでCloudWatchに届かず、3モード共通で成立するのはstdoutログのmetric filterだけ（ログ文言への依存）。どちらを採るか、または`otel`モードでのアプリ系アラートをGrafana Alertingへ寄せるか |
 | GBpへ渡す環境変数の契約 | Compute usecaseの実装前 | `OBS_*_EXPORTER` / `ENDPOINT_OTLP` / `SERVER_HOST` / `REALTIME_*` / `OUTBOX_*` / `CONSUMER_QUEUE_*` / `AUTH_*` / DB系のうち、どれをmoduleの入力契約として型付きで持ち、どれをenvの値とするか。焼き込み値（`SERVER_HOST`、`OBJECT_STORAGE_BUCKET`、`REALTIME_QUEUE_PREFIX`等）との優先関係を含む |
 | 逆流拒否のPolicy invariant | `data-refresh`の実装前 | 第9.6節と受入条件11が「SCPとIAMの宣言をPolicy Testで見る」としたが、何を判定するかが無い。下位環境のOUに付くSCPがprdのどのActionをDenyするか、`data-refresh`のIAMが本番側にread系しか持たないこと。SCPは`organization-baseline`のplanに、IAMは`data-refresh`のplanに現れるため、1つのinvariantが2つのusecaseのplanをまたぐ（ADR-0402 決定11） |
-| Security Hub CSPMを置くか | フェーズ2でSecurity Hub CSPMの費用を評価するとき | 費用を踏まえて採否を決める。置く場合は組織の設定と集約の持ち主、有効にする標準と版、従わないと記録したcontrolの扱いを決める。置かない場合は同じ変更でsecurity-tooling/ADR-0301を見直す（#360） |
+| Security Hub CSPMを置くか | フェーズ2でSecurity Hub CSPMの費用を評価するとき | 費用を踏まえてSecurity Hub CSPMの採否を決める。置く場合は、有効にする標準とその版、従わないと記録したcontrolの扱いを決める。置かない場合は、同じ変更で`security-tooling/ADR-0301`を見直す（#360）。 |
 
 各論点は、決める時点に合わせて判断Issueとして起票し、該当usecaseのIssueと依存関係を張る。
 
