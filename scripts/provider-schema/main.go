@@ -51,6 +51,7 @@ var (
 	errVersion         = xerrors.New("lock の Provider の block から版を取れません")
 	errLockList        = xerrors.New("独立に走査した lock の一覧（-listed）を解釈できません")
 	errCountMismatch   = xerrors.New("git が追跡する lock の集合が、独立に走査した lock の集合と一致しません")
+	errIgnoreQuery     = xerrors.New("独立の走査にだけある lock が git に無視されるかを照会できません")
 	errFetchList       = xerrors.New("取り直す版の一覧（fetch.txt）を読めません")
 	errFetch           = xerrors.New("schema を取れませんでした")
 	errNoVersions      = xerrors.New("lock に Provider の版が1つもありません")
@@ -90,7 +91,7 @@ func run(args []string, stderr io.Writer) error {
 	}
 	switch args[0] {
 	case "prepare":
-		return prepare(args[1:], stderr, gitLocks)
+		return prepare(args[1:], stderr, gitLocks, gitIgnored)
 	case "fetch":
 		return fetch(args[1:], stderr, terraformCmd)
 	case "merge":

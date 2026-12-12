@@ -55,6 +55,27 @@ func Test_run(t *testing.T) {
 		assert.FileExists(t, out)
 	})
 
+	t.Run("prepare は、無視される写しを数えず、無視されない未追跡の lock で落ちる", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		writeFile(t, base, ".gitignore", "usecases/**/.terraform.lock.hcl\n!usecases/*/reference/.terraform.lock.hcl\n")
+		writeFile(t, base, "usecases/a/reference/.terraform.lock.hcl", awsLock("6.2.0", "h1:a="))
+		writeFile(t, base, "usecases/a/internal/m/.terraform.lock.hcl", awsLock("6.2.0", "h1:m="))
+		gitIn(t, base, "init", "-q")
+		gitIn(t, base, "add", ".gitignore", "usecases/a/reference/.terraform.lock.hcl")
+		listed := "usecases/a/internal/m/.terraform.lock.hcl\nusecases/a/reference/.terraform.lock.hcl\n"
+		ok := filepath.Join(t.TempDir(), "schema")
+		require.NoError(t, run([]string{"prepare", "-provider", awsProvider, "-out", ok, "-base", base, "-listed", writeFile(t, t.TempDir(), "found.txt", listed), "usecases"}, &bytes.Buffer{}))
+		assert.Equal(t, awsBlock("6.2.0", "h1:a="), readFile(t, filepath.Join(ok, "6.2.0", lockName)), "版は追跡している lock から取り出す")
+
+		writeFile(t, base, "other/.terraform.lock.hcl", awsLock("6.2.0", "h1:o="))
+		bad := filepath.Join(t.TempDir(), "schema")
+		err := run([]string{"prepare", "-provider", awsProvider, "-out", bad, "-base", base, "-listed", writeFile(t, t.TempDir(), "found.txt", listed+"other/.terraform.lock.hcl\n"), "usecases", "other"}, &bytes.Buffer{})
+		require.ErrorIs(t, err, errCountMismatch)
+		assert.Contains(t, err.Error(), "独立の走査にだけある: [other/.terraform.lock.hcl]")
+		assert.NoDirExists(t, bad)
+	})
+
 	t.Run("plan-deprecated を選ぶ", func(t *testing.T) {
 		t.Parallel()
 		base := t.TempDir()
@@ -90,6 +111,7 @@ func Test_exitCode(t *testing.T) {
 		"版を取れない":               {err: xerrors.Wrap(errVersion, "x"), want: 1},
 		"lock の一覧を解釈できない":      {err: xerrors.Wrap(errLockList, "x"), want: 1},
 		"lock の集合の不一致":         {err: xerrors.Wrap(errCountMismatch, "x"), want: 1},
+		"無視の照会の失敗":             {err: xerrors.Wrap(errIgnoreQuery, "x"), want: 1},
 		"版が1つも無い":              {err: xerrors.Wrap(errNoVersions, "x"), want: 1},
 		"版の一覧を解釈できない":          {err: xerrors.Wrap(errVersionList, "x"), want: 1},
 		"schema が無い":           {err: xerrors.Wrap(errSchemaMissing, "x"), want: 1},
