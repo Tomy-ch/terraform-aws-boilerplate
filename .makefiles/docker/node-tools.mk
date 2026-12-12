@@ -16,9 +16,8 @@ node-tools-lock:
 node-tools-lock-check:
 	@$(call RUN_SCRIPT_HOST,node-tools,lock-check -dir $(NODE_TOOLS_DIR))
 
-## Dockerfile の写しを書き直すので、コンテナを経由しない（理由は versions.mk の versions-apply）。
 pin-pnpm-resolve:
-	@$(call RUN_SCRIPT_HOST,pin-pnpm,resolve)
+	@$(call RUN_SCRIPT,pin-pnpm,resolve)
 
 pin-pnpm-check:
 	@$(call RUN_SCRIPT,pin-pnpm,check)
