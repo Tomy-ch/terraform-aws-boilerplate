@@ -1104,7 +1104,7 @@ test_violation_audit_page_2_document_degenerate if {
 	}
 }
 
-# 頁 i の文 sid の欄を patch で置き換えると、その頁だけが 07 と 08 で落ちる。
+# 頁 i の文 sid の欄を patch で置き換えると、頁 i に 07 と 08 の違反が出る。
 page_statement_differs(i, sid, patch) if {
 	changed := [x | some s in audit_pages[i]; x := set(s, [{}, patch][to_number(s.Sid == sid)])]
 	ps := [page(k, [d, changed][to_number(k == i)]) | some k, d in audit_pages]
