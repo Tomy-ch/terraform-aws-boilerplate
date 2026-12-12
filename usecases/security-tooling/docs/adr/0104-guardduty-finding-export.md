@@ -58,7 +58,7 @@ us-east-1 の委任管理者の finding とメンバーの finding が、90 日�
   - 作成の時に、GuardDuty が呼び手の資格情報で受けの Bucket を確かめないこと。GuardDuty は自分の service principal で `GetBucketLocation` と `HeadBucket` を打つ（Context）。HeadBucket が通った後に呼び手の資格情報で確かめるかは、作成が通るまで分からない。確かめるなら、受けの Bucket の Bucket Policy に呼び手の role の Allow が要る
   - 受けの Bucket に書かれてから保管庫へ複製されるまでの間、finding の object が WORM であること（audit-evidence/ADR-0106「意図的に捨てるもの」）
   - 入力 `finding_export_bucket_name` が、log-archive の GuardDuty の受けの Bucket を指すこと。env/security が名前の規則から組み、それを log-archive の root の値と突き合わせる検査は無い
-  - 保管庫の Bucket Policy と鍵の Key Policy が許す detector の集合（log-archive の `writers.guardduty`）と、この usecase の集合が一致すること。別の root の値で、それを突き合わせる検査は無い。ずれたリージョンは書き出せず、状態の読みで分かる
+  - GuardDuty の受けの Bucket の Bucket Policy と鍵の Key Policy が許す detector の集合（log-archive の `writers.guardduty`）と、この usecase の集合が一致すること。別の root の値で、それを突き合わせる検査は無い。ずれたリージョンは書き出せず、状態の読みで分かる
   - security の CI の apply の role の外の主体が、書き出し先を作り変え・消すことを拒むこと（security-tooling/ADR-0201 の SCP は書き出し先の Action を持たない）
   - 書き出された finding を人が読むこと、書き出しが止まったことを知らせること（alarm は置かない）
 
