@@ -1056,10 +1056,11 @@ run "audit_evidence_prefix_follows_input" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-3"].policy).Statement : s.Condition if s.Sid == "CreateAuditReplicaAlarms"] == [
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-3"].policy).Statement : s.Condition if contains(["CreateAuditReplicaAlarms", "ManageAuditReplicaAlarms"], s.Sid)] == [
       { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }, "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = "arn:aws:sns:ap-northeast-1:111111111111:zzauditz*-sandbox-audit-notify" } },
+      { StringLike = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
     ]
-    error_message = "alarm の作成の文の要求の tag と通知先の条件が、入力の接頭辞になっていません。"
+    error_message = "alarm の作成の文の要求の tag と通知先の条件か、削除の文の資源の tag の条件が、入力の接頭辞になっていません。"
   }
 }
 

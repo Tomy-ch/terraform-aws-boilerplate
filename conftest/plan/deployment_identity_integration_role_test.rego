@@ -1098,6 +1098,7 @@ test_violation_page_3_statement_missing if {
 test_violation_audit_alarm_change_without_resource_tags if {
 	every c in [
 		["ManageAuditReplicaAlarms", {"Condition": {}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ManageAuditReplicaAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
@@ -2232,6 +2233,7 @@ test_violation_access_page_statement_differs if {
 		["CreatePrivateAccessReplicaTopic", {"Action": ["sns:CreateTopic", "sns:TagResource", "sns:Subscribe"]}],
 		["ManagePrivateAccessReplicaTopic", {"Action": ["sns:DeleteTopic", "sns:SetTopicAttributes", "sns:Publish"]}],
 		["ManagePrivateAccessReplicaTopic", {"Condition": {}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ManagePrivateAccessReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
@@ -2587,7 +2589,7 @@ test_violation_ops_topic_create_condition_differs if {
 	}
 
 	# 作成を条件のない文へ戻す。
-	merged := set(by_sid(ops_page_1, "ManageOpsReplicaTopics"), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
+	merged := set(object.remove(by_sid(ops_page_1, "ManageOpsReplicaTopics"), ["Condition"]), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
 	back := messages_for(ops_input(replaced(without(ops_page_1, "CreateOpsReplicaTopics"), "ManageOpsReplicaTopics", merged), ops_page_2))
 	fixture.has(sprintf("%sの Allow の文（Sid ManageOpsReplicaTopics）が", [ops_page_message("07", 0)]), back)
 	fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [ops_page_message("08", 0), ["sns:createtopic", "sns:tagresource"], sort(ops_topics)]), back)
@@ -2597,6 +2599,7 @@ test_violation_ops_topic_create_condition_differs if {
 test_violation_ops_topic_change_without_resource_tags if {
 	every c in [
 		["ManageOpsReplicaTopics", {"Condition": {}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
 		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}}}],
 		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
@@ -2758,6 +2761,7 @@ test_violation_st_page_statement_missing if {
 test_violation_st_change_without_resource_tags if {
 	every c in [
 		["ManageFindingReplicaTopic", {"Condition": {}}],
+		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
 		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ManageFindingReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}}}],
