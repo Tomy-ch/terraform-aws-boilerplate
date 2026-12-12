@@ -174,7 +174,7 @@ mock では検出できない故障モードと、それを見るもの:
 - 専用のアカウントに改変できない保管を置く（SRA）。COMPLIANCE の既定の保持（Security Hub S3.15）
 - customer managed key による SSE-KMS（SRA、Security Hub CloudTrail.2・S3.17）
 - 組織の trail の書き込みの3文と、`aws:SourceArn` を管理アカウントの trail の ARN にすること（CloudTrail User Guide）
-- GuardDuty の finding の書き出しを Log Archive のアカウントの中央の Bucket へ、customer managed key で暗号化して置くこと（SRA の Security Tooling のアカウント）。Bucket Policy の Allow 2文（`s3:GetBucketLocation` と `s3:PutObject`）と Key Policy の `kms:GenerateDataKey` の文を、`aws:SourceAccount` と detector の ARN の `aws:SourceArn` の完全一致で置くこと、GuardDuty の書き込みを SSE-KMS と保管庫の鍵に限る Deny 2文（Principal は GuardDuty だけなので、CloudTrail の digest の配信に当たらない）を置くこと（GuardDuty User Guide「Exporting generated findings to Amazon S3」）
+- GuardDuty の finding の書き出しを Log Archive のアカウントの中央の Bucket へ、customer managed key で暗号化して置くこと（SRA の Security Tooling のアカウント）。Bucket Policy の Allow 2文（`s3:GetBucketLocation` と `s3:PutObject`）と Key Policy の `kms:GenerateDataKey` の文を、`aws:SourceAccount` と detector の ARN の `aws:SourceArn` の完全一致で置くこと、GuardDuty の書き込みを SSE-KMS と保管庫の鍵に限る Deny 2文（Principal は GuardDuty だけなので、CloudTrail の digest の配信に当たらない）を置くこと（GuardDuty User Guide「Exporting generated findings to Amazon S3」）。この例の外で、GuardDuty が書き出し先の作成のときに打つ `HeadBucket` のため、Bucket Policy に `s3:ListBucket` の Allow 1文を同じ条件で足す（audit-evidence/ADR-0102 の公式推奨からの逸脱）
 - 既定の保持の変更と、保持の上限は Bucket Policy の Deny で縛る（S3 User Guide「Object Lock considerations」の例）
 - 複製は複製元と複製先の版管理を要り、複製先の既定の保持が保持を持たない replica に掛かる（S3 User Guide「Requirements and considerations for replication」「What is replicated」）。複製の失敗は Batch Replication でしか運べず、未複製の版は lifecycle が失効させない
 - Bucket Policy の TLS の要求（Security Hub S3.5）、Public Access Block と ACL の無効化（S3.2・S3.3・S3.8・S3.12）、版管理（S3.14）、lifecycle（S3.10・S3.13）

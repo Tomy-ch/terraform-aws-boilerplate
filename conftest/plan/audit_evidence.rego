@@ -638,8 +638,29 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-05] %s が Bucket の位置の読み取りを許す GuardDuty の detector %v と、書き込みを許す detector %v が一致しません", [address("guardduty_landing_bucket_policy"), location, write])
 }
 
+# GuardDuty は書き出し先の作成のときに HeadBucket（s3:ListBucket）を打ち、拒まれると作成を拒む（audit-evidence/ADR-0102）。
+deny contains msg if {
+	guardduty_policy
+	list := guardduty_sources(guardduty_policy, "s3:listbucket")
+	write := guardduty_sources(guardduty_policy, "s3:putobject")
+	list != write
+	msg := sprintf("[PLAN-AUDIT-05] %s が Bucket の確かめ（s3:ListBucket）を許す GuardDuty の detector %v と、書き込みを許す detector %v が一致しません", [address("guardduty_landing_bucket_policy"), list, write])
+}
+
+# Bucket に対する Action（位置の読み取りと HeadBucket）の Allow は、受けの Bucket の ARN だけを対象にする。
+guardduty_bucket_actions := {"s3:getbucketlocation", "s3:listbucket"}
+
+deny contains msg if {
+	guardduty_arn
+	some s in guardduty_allows(guardduty_body)
+	some a in lib.lower_all(lib.as_array(object.get(s, "Action", [])))
+	a in guardduty_bucket_actions
+	as_set(object.get(s, "Resource", [])) != {guardduty_arn}
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の Resource が、受けの Bucket の ARN %s だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", ""), guardduty_arn])
+}
+
 # wildcard や余分な Action の Allow は、Action ごとの比較から漏れる。
-guardduty_actions := {"guardduty_landing_bucket_policy": [{"s3:getbucketlocation"}, {"s3:putobject"}], "key_policy": [{"kms:generatedatakey"}]}
+guardduty_actions := {"guardduty_landing_bucket_policy": [{"s3:getbucketlocation"}, {"s3:listbucket"}, {"s3:putobject"}], "key_policy": [{"kms:generatedatakey"}]}
 
 deny contains msg if {
 	some key in ["guardduty_landing_bucket_policy", "key_policy"]

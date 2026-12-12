@@ -791,6 +791,11 @@ guardduty_location(detectors) := json.patch(guardduty_write(detectors), [
 	{"op": "replace", "path": "/Resource", "value": guardduty_arn},
 ])
 
+guardduty_list(detectors) := json.patch(guardduty_location(detectors), [
+	{"op": "replace", "path": "/Sid", "value": "AWSGuardDutyListBucket"},
+	{"op": "replace", "path": "/Action", "value": "s3:ListBucket"},
+])
+
 vault_key := "arn:aws:kms:ap-northeast-1:123456789012:key/k"
 
 guardduty_deny(sid, key, value) := {
@@ -857,7 +862,7 @@ guardduty_lifecycle(size) := change(decl.guardduty_lifecycle_configuration, {"ru
 	{"id": "abort-incomplete-multipart-upload", "status": "Enabled", "filter": [{"and": [], "object_size_greater_than": null, "object_size_less_than": null, "prefix": "", "tag": []}], "abort_incomplete_multipart_upload": [{"days_after_initiation": 1}], "expiration": []},
 ]})
 
-guardduty_bucket(location, write) := guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location(location), guardduty_write(write)]))
+guardduty_bucket(location, write) := guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location(location), guardduty_list(write), guardduty_write(write)]))
 
 with_guardduty_parts(location, write, key_detectors) := replace(
 	replace(valid_gd, guardduty_bucket(location, write)),
@@ -972,6 +977,55 @@ test_violation_guardduty_location_missing if {
 		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
 	)
 	said(rcs, "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+guardduty_with_allows(allows) := replace(
+	replace(valid_gd, guardduty_landing_policy(array.concat(guardduty_denies, allows))),
+	key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+)
+
+test_violation_guardduty_list_missing if {
+	said(guardduty_with_allows([guardduty_location([detector]), guardduty_write([detector])]), "Bucket の確かめ（s3:ListBucket）を許す GuardDuty の detector")
+}
+
+test_violation_guardduty_list_and_write_differ if {
+	every allows in [
+		[guardduty_location([detector]), guardduty_list([detector, other_detector]), guardduty_write([detector])],
+		[guardduty_location([detector, other_detector]), guardduty_list([detector]), guardduty_write([detector, other_detector])],
+	] {
+		said(guardduty_with_allows(allows), "Bucket の確かめ（s3:ListBucket）を許す GuardDuty の detector")
+	}
+}
+
+test_violation_guardduty_list_with_extra_action if {
+	wide := json.patch(guardduty_list([detector]), [{"op": "replace", "path": "/Action", "value": ["s3:ListBucket", "s3:GetObject"]}])
+	said(guardduty_with_allows([guardduty_location([detector]), wide, guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket の Action", [decl.guardduty_landing_bucket_policy]))
+}
+
+test_violation_guardduty_list_without_source_arn if {
+	said(guardduty_with_allows([guardduty_location([detector]), no_arn(guardduty_list([detector])), guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket が、aws:SourceArn", [decl.guardduty_landing_bucket_policy]))
+}
+
+test_violation_guardduty_bucket_action_resource if {
+	every make in ["location", "list"] {
+		every resource in [sprintf("%s/*", [guardduty_arn]), bucket_arn, [guardduty_arn, bucket_arn]] {
+			st := {"location": guardduty_location([detector]), "list": guardduty_list([detector])}[make]
+			broken := json.patch(st, [{"op": "replace", "path": "/Resource", "value": resource}])
+			allows := {"location": [broken, guardduty_list([detector]), guardduty_write([detector])], "list": [guardduty_location([detector]), broken, guardduty_write([detector])]}[make]
+			said07(guardduty_with_allows(allows), sprintf("%s の GuardDuty の Allow %s の Resource が", [decl.guardduty_landing_bucket_policy, st.Sid]))
+		}
+	}
+}
+
+test_violation_guardduty_list_condition_drift if {
+	every cond in [
+		{"StringLike": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector]}},
+		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector], "aws:SourceOrgID": "o-x"}},
+		{"StringEquals": {"aws:SourceAccount": "555555555555", "aws:SourceArn": [detector]}},
+	] {
+		broken := json.patch(guardduty_list([detector]), [{"op": "replace", "path": "/Condition", "value": cond}])
+		said07(guardduty_with_allows([guardduty_location([detector]), broken, guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket", [decl.guardduty_landing_bucket_policy]))
+	}
 }
 
 test_violation_guardduty_one_statement_without_source_arn if {
@@ -1498,6 +1552,7 @@ test_violation_reader_without_expectation if {
 		some m in shared_msgs(shared_plan(with_reader([reader_list, reader_get], [reader]), ids))
 		contains(m, "期待の読み手のアカウント")
 	}
+
 	# data source が無い root
 	some m in p.deny with input as [{"path": "env/log-archive-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": with_reader([reader_list, reader_get], [reader])}}] with data.policy_plan as {"audit_evidence": decl, "audit_evidence_reader": reader_decl}
 	contains(m, "期待の読み手のアカウント")
