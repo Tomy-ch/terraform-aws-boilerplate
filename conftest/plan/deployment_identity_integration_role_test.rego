@@ -181,6 +181,8 @@ audit_alarm_request := object.union(delivery_tag_condition, {"ForAllValues:Strin
 
 resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}
 
+read_tags := {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}
+
 page_2 := array.concat(
 	[
 		{"Sid": "ManageAuditReplicaLogGroups", "Effect": "Allow", "Action": ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:TagResource"], "Resource": [log_group, concat("", [log_group, ":*"])]},
@@ -203,7 +205,8 @@ page_2 := array.concat(
 audit_page_3 := [
 	{"Sid": "CloudwatchDescribeAlarms", "Effect": "Allow", "Action": "cloudwatch:DescribeAlarms", "Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*"},
 	{"Sid": "CreateAuditReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], "Resource": audit_alarms, "Condition": audit_alarm_request},
-	{"Sid": "ManageAuditReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], "Resource": audit_alarms},
+	{"Sid": "ManageAuditReplicaAlarms", "Effect": "Allow", "Action": "cloudwatch:DeleteAlarms", "Resource": audit_alarms, "Condition": resource_tags},
+	{"Sid": "ReadAuditReplicaAlarms", "Effect": "Allow", "Action": "cloudwatch:ListTagsForResource", "Resource": audit_alarms, "Condition": read_tags},
 ]
 
 # private-aws-access の複製の頁（同じ tftest の文）。
@@ -220,6 +223,8 @@ access_request_tags := {
 }
 
 access_resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}
+
+access_read_tags := {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}
 
 create_names := ["AuthorizeSecurityGroupIngress", "CreateRouteTable", "CreateSecurityGroup", "CreateSubnet", "CreateVpc", "CreateVpcEndpoint"]
 
@@ -280,9 +285,11 @@ access_page_2 := array.concat(
 	[
 		{"Sid": "SnsListTopics", "Effect": "Allow", "Action": "sns:ListTopics", "Resource": "*", "Condition": in_region},
 		{"Sid": "CreatePrivateAccessReplicaTopic", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": access_topic, "Condition": access_request_tags},
-		{"Sid": "ManagePrivateAccessReplicaTopic", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], "Resource": access_topic},
+		{"Sid": "ManagePrivateAccessReplicaTopic", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:SetTopicAttributes"], "Resource": access_topic, "Condition": access_resource_tags},
+		{"Sid": "ReadPrivateAccessReplicaTopic", "Effect": "Allow", "Action": ["sns:GetTopicAttributes", "sns:ListTagsForResource"], "Resource": access_topic, "Condition": access_read_tags},
 		{"Sid": "CreatePrivateAccessReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], "Resource": access_alarms, "Condition": access_alarm_request},
-		{"Sid": "ManagePrivateAccessReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], "Resource": access_alarms},
+		{"Sid": "ManagePrivateAccessReplicaAlarms", "Effect": "Allow", "Action": "cloudwatch:DeleteAlarms", "Resource": access_alarms, "Condition": access_resource_tags},
+		{"Sid": "ReadPrivateAccessReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], "Resource": access_alarms, "Condition": access_read_tags},
 	],
 )
 
@@ -379,6 +386,10 @@ ops_bounded := {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
 
 ops_topics := ["arn:aws:sns:ap-northeast-1:111111111111:iton*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"]
 
+ops_resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}
+
+ops_read_tags := {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}
+
 ops_request_tags := {
 	"StringLike": {"aws:RequestTag/tabp:run": "iton*"},
 	"StringEquals": {"aws:RequestTag/tabp:usecase": "ops-notification"},
@@ -387,7 +398,8 @@ ops_request_tags := {
 
 ops_page_1 := [
 	{"Sid": "CreateOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": ops_topics, "Condition": ops_request_tags},
-	{"Sid": "ManageOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"], "Resource": ops_topics},
+	{"Sid": "ManageOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:SetTopicAttributes"], "Resource": ops_topics, "Condition": ops_resource_tags},
+	{"Sid": "ReadOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"], "Resource": ops_topics, "Condition": ops_read_tags},
 	{"Sid": "SnsListTopics", "Effect": "Allow", "Action": "sns:ListTopics", "Resource": "*", "Condition": ops_list_regions},
 	{"Sid": "SnsListSubscriptions", "Effect": "Allow", "Action": "sns:ListSubscriptions", "Resource": "*", "Condition": ops_list_regions},
 	{"Sid": "ManageOpsReplicaEastKeys", "Effect": "Allow", "Action": ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"], "Resource": ops_east_key},
@@ -444,6 +456,10 @@ st_request_tags := {
 	"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]},
 }
 
+st_resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}
+
+st_read_tags := {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}
+
 st_target := {
 	"Sid": "PutFindingReplicaTarget",
 	"Effect": "Allow",
@@ -467,10 +483,10 @@ st_page_1 := [
 	{"Sid": "EventsListRules", "Effect": "Allow", "Action": "events:ListRules", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "SqsListQueues", "Effect": "Allow", "Action": "sqs:ListQueues", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "CreateFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": st_topic, "Condition": st_request_tags},
-	{"Sid": "ManageFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], "Resource": st_topic},
 	{"Sid": "ManageFindingReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-ops-notification", "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-sec-guardduty-dlq", replica_key]},
 	st_create_alarms,
-	{"Sid": "ManageFindingReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], "Resource": st_alarms},
+	{"Sid": "ManageFindingReplicaTopicAndAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"], "Resource": array.concat([st_topic], st_alarms), "Condition": st_resource_tags},
+	{"Sid": "ReadFindingReplicaTopicAndAlarms", "Effect": "Allow", "Action": ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], "Resource": array.concat([st_topic], st_alarms), "Condition": st_read_tags},
 ]
 
 st_names := ["tabp-sandbox-ci-integration-security-tooling"]
@@ -1077,11 +1093,53 @@ test_violation_page_2_statement_missing if {
 audit_pages := {0: page_1, 1: page_2, 5: audit_page_3}
 
 test_violation_page_3_statement_missing if {
-	count(audit_page_3) == 3
+	count(audit_page_3) == 4
 	every s in audit_page_3 {
 		msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, without(audit_page_3, s.Sid))], attachments_ok)))
 		only_missing(msgs, 5, s)
 	}
+}
+
+# alarm の削除を資源の tag の対から外す、別の usecase の対にする、読み取りの文へ移す。読み取りの文の IfExists の対を外す、厳しくする、広げる。
+test_violation_audit_alarm_change_without_resource_tags if {
+	every c in [
+		["ManageAuditReplicaAlarms", {"Condition": {}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"]}],
+		["ReadAuditReplicaAlarms", {"Condition": {}}],
+		["ReadAuditReplicaAlarms", {"Condition": resource_tags}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+	] {
+		msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, replaced(audit_page_3, c[0], set(by_sid(audit_page_3, c[0]), c[1])))], attachments_ok)))
+		fixture.has(page_message("07", 5), msgs)
+		fixture.has(page_message("08", 5), msgs)
+	}
+}
+
+# audit-evidence の頁の文は、宣言の接頭辞から組む。
+audit_with_prefix(x, to) := json.unmarshal(replace(json.marshal(x), "itae", to))
+
+audit_decl(to) := with_usecases(object.union(object.remove(decl.replica_usecases, ["audit-evidence"]), {"audit-evidence": {"prefix": to, "integration_policies": audit_page_addresses}}))
+
+test_pass_audit_prefix_follows_declaration if {
+	pages := [page(0, audit_with_prefix(page_1, "zzae")), page(1, audit_with_prefix(page_2, "zzae")), page(5, audit_with_prefix(audit_page_3, "zzae"))]
+	count(messages_with_decl(with_pages(array.concat(pages, attachments_ok)), audit_decl("zzae"))) == 0
+}
+
+test_violation_audit_prefix_differs_from_declaration if {
+	msgs := messages_with_decl(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, audit_page_3)], attachments_ok)), audit_decl("zzae"))
+	fixture.has(page_message("07", 5), msgs)
+	fixture.has(page_message("08", 5), msgs)
 }
 
 # 頁 i の 08 がちょうど1件で、欠けた文 s の Action を名指す。残った文まで欠けと報告する退行を落とす。
@@ -1133,7 +1191,9 @@ test_violation_page_1_statement_differs if {
 		["ManageAuditReplicaBuckets", {"Condition": {}}],
 		["AllowAuditReplicaLogDelivery", {"Condition": owned}],
 		["ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
-	] { page_statement_differs(0, c[0], c[1]) }
+	] {
+		page_statement_differs(0, c[0], c[1])
+	}
 }
 
 test_violation_page_2_statement_differs if {
@@ -1156,7 +1216,9 @@ test_violation_page_2_statement_differs if {
 		["TagAuditReplicaDeliveries", {"Resource": "arn:aws:logs:*:111111111111:delivery:*"}],
 		["TagAuditReplicaDeliveries", {"Condition": object.union(request_tags, {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
 		["PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
-	] { page_statement_differs(1, c[0], c[1]) }
+	] {
+		page_statement_differs(1, c[0], c[1])
+	}
 }
 
 test_violation_page_3_statement_differs if {
@@ -1179,7 +1241,9 @@ test_violation_page_3_statement_differs if {
 		["CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringEquals"])}],
 		["CreateAuditReplicaAlarms", {"Condition": object.union(audit_alarm_request, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
 		["CreateAuditReplicaAlarms", {"Condition": object.union(object.remove(audit_alarm_request, ["ForAllValues:StringEquals"]), {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
-	] { page_statement_differs(5, c[0], c[1]) }
+	] {
+		page_statement_differs(5, c[0], c[1])
+	}
 }
 
 test_violation_statement_moved_between_documents if {
@@ -1794,7 +1858,7 @@ tag_on_create := by_sid(access_page_1, "TagPrivateAccessReplicaOnCreate")
 
 test_pass_access_pages_have_reference_statements if {
 	count(access_page_1) == 8
-	count(access_page_2) == 15
+	count(access_page_2) == 17
 	count(messages_for(access_input(access_page_1, access_page_2))) == 0
 }
 
@@ -2198,7 +2262,16 @@ test_violation_access_page_statement_differs if {
 		["CreatePrivateAccessReplicaTopic", {"Condition": {}}],
 		["CreatePrivateAccessReplicaTopic", {"Condition": object.remove(access_request_tags, ["ForAllValues:StringEquals"])}],
 		["CreatePrivateAccessReplicaTopic", {"Action": ["sns:CreateTopic", "sns:TagResource", "sns:Subscribe"]}],
-		["ManagePrivateAccessReplicaTopic", {"Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:Publish"]}],
+		["ManagePrivateAccessReplicaTopic", {"Action": ["sns:DeleteTopic", "sns:SetTopicAttributes", "sns:Publish"]}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ManagePrivateAccessReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManagePrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Action": ["sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"]}],
+		["ReadPrivateAccessReplicaTopic", {"Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
 		["ManagePrivateAccessReplicaTopic", {"Resource": "arn:aws:sns:ap-northeast-1:111111111111:itpa*"}],
 		["ManagePrivateAccessReplicaTopic", {"Resource": "arn:aws:sns:us-east-1:111111111111:itpa*-sandbox-vpce-notify"}],
 		["CreatePrivateAccessReplicaAlarms", {"Condition": {}}],
@@ -2209,7 +2282,28 @@ test_violation_access_page_statement_differs if {
 		["CreatePrivateAccessReplicaAlarms", {"Condition": object.union(access_request_tags, {"ForAnyValue:StringLike": {"cloudwatch:AlarmActions": access_topic}})}],
 		["CreatePrivateAccessReplicaAlarms", {"Condition": {"StringLike": {run_key: "itae*"}, "StringEquals": {usecase_key: "audit-evidence"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}}],
 		["ManagePrivateAccessReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-*"}],
-		["ManagePrivateAccessReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"]}],
+		["ManagePrivateAccessReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:PutMetricAlarm"]}],
+		["ManagePrivateAccessReplicaAlarms", {"Condition": {}}],
+		["ManagePrivateAccessReplicaAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": access_resource_tags}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": access_resource_tags}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 	] {
 		msgs := messages_for(access_input(access_page_1, swapped(access_page_2, set(by_sid(access_page_2, c[0]), c[1]))))
 		fixture.has(access_page_message("07", 1), msgs)
@@ -2544,10 +2638,37 @@ test_violation_ops_topic_create_condition_differs if {
 	}
 
 	# 作成を条件のない文へ戻す。
-	merged := set(by_sid(ops_page_1, "ManageOpsReplicaTopics"), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
+	merged := set(object.remove(by_sid(ops_page_1, "ManageOpsReplicaTopics"), ["Condition"]), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
 	back := messages_for(ops_input(replaced(without(ops_page_1, "CreateOpsReplicaTopics"), "ManageOpsReplicaTopics", merged), ops_page_2))
 	fixture.has(sprintf("%sの Allow の文（Sid ManageOpsReplicaTopics）が", [ops_page_message("07", 0)]), back)
 	fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [ops_page_message("08", 0), ["sns:createtopic", "sns:tagresource"], sort(ops_topics)]), back)
+}
+
+# 変更と削除を資源の tag の対から外す、別の usecase の対にする、読み取りの文へ移す。読み取りの文の IfExists の対を外す、厳しくする、広げる。
+test_violation_ops_topic_change_without_resource_tags if {
+	every c in [
+		["ManageOpsReplicaTopics", {"Condition": {}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]}],
+		["ReadOpsReplicaTopics", {"Action": ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"]}],
+		["ReadOpsReplicaTopics", {"Condition": {}}],
+		["ReadOpsReplicaTopics", {"Condition": ops_resource_tags}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+	] {
+		msgs := messages_for(ops_input(replaced(ops_page_1, c[0], set(by_sid(ops_page_1, c[0]), c[1])), ops_page_2))
+		fixture.has(ops_page_message("07", 0), msgs)
+		fixture.has(ops_page_message("08", 0), msgs)
+	}
 }
 
 # ops-notification の頁の文は、宣言の接頭辞から組む。
@@ -2633,6 +2754,7 @@ test_violation_ops_single_east_resource_outside_aws if {
 			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
 			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
 		}
+
 		# topic の文には、us-east-1 の正規の topic の ARN を足す。
 		every sid in ["CreateOpsReplicaTopics", "ManageOpsReplicaTopics"] {
 			st := [x | some x in regional; x.Sid == sid][0]
@@ -2693,6 +2815,38 @@ test_violation_st_page_statement_missing if {
 	}
 }
 
+# 変更と削除を資源の tag の対から外す、別の usecase の対にする、読み取りの文へ移す。
+test_violation_st_change_without_resource_tags if {
+	every c in [
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:DeleteAlarms", "sns:DeleteTopic"]}],
+		["ManageFindingReplicaTopicAndAlarms", {"Resource": st_alarms}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:ListTagsForResource", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"]}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": st_resource_tags}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+	] {
+		st := [x | some x in st_page_1; x.Sid == c[0]][0]
+		msgs := messages_for(st_input(replaced(st_page_1, c[0], set(st, c[1]))))
+		fixture.has(st_page_message("07"), msgs)
+		fixture.has(st_page_message("08"), msgs)
+	}
+}
+
 st_target_unconditioned := object.remove(st_target, ["Condition"])
 
 test_violation_st_put_targets_widened if {
@@ -2735,8 +2889,10 @@ test_violation_st_page_reaches_resident if {
 		["PutFindingReplicaTarget", "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-security-sec-guardduty"],
 		["ManageFindingReplicaQueue", "arn:aws:sqs:ap-northeast-1:111111111111:tabp-security-sec-guardduty-dlq"],
 		["ManageFindingReplicaQueue", "arn:aws:sqs:ap-northeast-1:111111111111:*"],
-		["ManageFindingReplicaTopic", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
-		["ManageFindingReplicaAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
+		["ManageFindingReplicaTopicAndAlarms", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
+		["ManageFindingReplicaTopicAndAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
+		["ReadFindingReplicaTopicAndAlarms", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
+		["ReadFindingReplicaTopicAndAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
 		["ManageFindingReplicaKeyAliases", "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-security-sec-guardduty-dlq"],
 	] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]
