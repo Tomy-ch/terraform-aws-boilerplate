@@ -22,7 +22,7 @@ func Test_run(t *testing.T) {
 
 	t.Run("各サブコマンドへ渡す", func(t *testing.T) {
 		t.Parallel()
-		for _, sub := range []string{"rego-check", "opa-parity", "verify-result", "plan", "extract"} {
+		for _, sub := range []string{"rego-check", "opa-parity", "rego-shard", "entry-check", "verify-result", "plan", "extract"} {
 			t.Run(sub, func(t *testing.T) {
 				t.Parallel()
 				var out bytes.Buffer
@@ -89,6 +89,7 @@ func Test_exitCode(t *testing.T) {
 		"0件は 2":           {xerrors.Wrap(errNoInput, "x"), 2},
 		"読めない入力は 2":       {xerrors.Wrap(errRead, "x"), 2},
 		"使い方の誤りは 2":       {xerrors.Wrap(errUsage, "x"), 2},
+		"shard を組めないは 2":  {xerrors.Wrap(errShard, "x"), 2},
 		"道具を起動できない・シグナルで終わったは 2": {xerrors.Wrap(errTool, "x"), 2},
 	} {
 		t.Run(name, func(t *testing.T) {

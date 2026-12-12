@@ -5,7 +5,9 @@
 //
 //	tf-policy rego-check -policy <dir>
 //	tf-policy opa-parity -conftest <conftest --version の出力> -opa <opa version の出力>
-//	tf-policy verify-result -policy <dir> -report <opa test -f json の出力>
+//	tf-policy rego-shard -policy <dir> -shard <番号>/<本数> -out <path>
+//	tf-policy entry-check -dir <dir>
+//	tf-policy verify-result -policy <dir> {-report <opa test -f json の出力> | -report-dir <shard ごとの出力の置き場>}
 //	tf-policy plan -base <dir> -data <dir> -out <tmp/ の下の相対パス> -canary-data <dir> -canary-work <tmp/ の下の相対パス> -policy <dir> -decl <decl.json> -layer <decl.json> -reference <dir>
 //	tf-policy extract -out <dir> -decl <decl.json>
 //
@@ -49,6 +51,10 @@ func run(args []string, w io.Writer, tool toolFunc, root string) error {
 		return runRegoCheck(rest, w)
 	case "opa-parity":
 		return runOpaParity(rest, w)
+	case "rego-shard":
+		return runRegoShard(rest, w)
+	case "entry-check":
+		return runEntryCheck(rest, w)
 	case "verify-result":
 		return runVerifyResult(rest, w)
 	case "plan":

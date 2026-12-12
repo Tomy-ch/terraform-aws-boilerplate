@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -88,6 +89,11 @@ func judgeVerify(report []byte, want int) (int, []string, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+
+	return judgeEntries(entries, want)
+}
+
+func judgeEntries(entries []verifyEntry, want int) (int, []string, error) {
 	passed := 0
 	var failed []string
 	for _, e := range entries {
@@ -111,13 +117,10 @@ func judgeVerify(report []byte, want int) (int, []string, error) {
 }
 
 // slowest は、時間のかかったケースを長い順に n 件返します。上限との余裕を読むための表示で、判定には使いません。
-func slowest(report []byte, n int) []string {
-	entries, err := parseVerify(report)
-	if err != nil {
-		return nil
-	}
+func slowest(entries []verifyEntry, n int) []string {
+	entries = slices.Clone(entries)
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Duration > entries[j].Duration })
-	var out []string
+	out := make([]string, 0, min(n, len(entries)))
 	for _, e := range entries[:min(n, len(entries))] {
 		out = append(out, fmt.Sprintf("%s.%s %s", strings.TrimPrefix(e.Package, "data."), e.Name, time.Duration(e.Duration).Round(time.Millisecond)))
 	}
@@ -130,11 +133,12 @@ func runVerifyResult(args []string, w io.Writer) error {
 	fset.SetOutput(w)
 	policy := fset.String("policy", "", "Policy の木（conftest/plan）")
 	reportPath := fset.String("report", "", "`opa test -f json` の出力")
+	reportDir := fset.String("report-dir", "", "shard ごとの `opa test -f json` の出力（verify-<番号>-of-<本数>.json）の置き場")
 	if err := fset.Parse(args); err != nil {
 		return xerrors.Wrapf(errUsage, "%v", err)
 	}
-	if *policy == "" || *reportPath == "" || fset.NArg() > 0 {
-		return xerrors.Wrap(errUsage, "tf-policy verify-result -policy <dir> -report <path>")
+	if *policy == "" || (*reportPath == "") == (*reportDir == "") || fset.NArg() > 0 {
+		return xerrors.Wrap(errUsage, "tf-policy verify-result -policy <dir> {-report <path> | -report-dir <dir>}")
 	}
 	files, err := readPolicy(*policy)
 	if err != nil {
@@ -144,23 +148,35 @@ func runVerifyResult(args []string, w io.Writer) error {
 	if want == 0 {
 		return xerrors.Wrapf(errNoInput, "Rego のテストが0件です（%s）", *policy)
 	}
-	raw, err := os.ReadFile(filepath.Clean(*reportPath))
-	if err != nil {
-		return xerrors.Wrapf(errRead, "%s: %v", *reportPath, err)
+	var entries []verifyEntry
+	if *reportDir != "" {
+		ids, err := declaredTests(files)
+		if err != nil {
+			return err
+		}
+		if entries, err = readShardReports(*reportDir, ids, w); err != nil {
+			return err
+		}
+	} else {
+		raw, err := os.ReadFile(filepath.Clean(*reportPath))
+		if err != nil {
+			return xerrors.Wrapf(errRead, "%s: %v", *reportPath, err)
+		}
+		if entries, err = parseVerify(raw); err != nil {
+			fmt.Fprintf(w, "%s\n", strings.TrimSpace(string(raw)))
+
+			return err
+		}
 	}
-	passed, failed, err := judgeVerify(raw, want)
+	passed, failed, err := judgeEntries(entries, want)
 	for _, f := range failed {
 		fmt.Fprintf(w, "  %s\n", f)
 	}
 	if err != nil {
-		if len(failed) == 0 && !xerrors.Is(err, errFailed) {
-			fmt.Fprintf(w, "%s\n", strings.TrimSpace(string(raw)))
-		}
-
 		return err
 	}
 	fmt.Fprintf(w, "✅ Rego のテスト %d 件\n", passed)
-	for _, l := range slowest(raw, 3) {
+	for _, l := range slowest(entries, 3) {
 		fmt.Fprintf(w, "  遅いケース: %s\n", l)
 	}
 

@@ -107,20 +107,28 @@ func Test_judgeVerify(t *testing.T) {
 func Test_slowest(t *testing.T) {
 	t.Parallel()
 
-	t.Run("時間の長い順に n 件を返す", func(t *testing.T) {
+	parse := func(t *testing.T, report string) []verifyEntry {
+		t.Helper()
+		entries, err := parseVerify([]byte(report))
+		require.NoError(t, err)
+		return entries
+	}
+
+	t.Run("時間の長い順に n 件を返し、渡した並びは変えない", func(t *testing.T) {
 		t.Parallel()
-		report := "[" + opaPass("test_a", 1_000_000) + "," + opaPass("test_b", 3_000_000) + "," + opaPass("test_c", 2_000_000) + "]"
-		assert.Equal(t, []string{"p_test.test_b 3ms", "p_test.test_c 2ms"}, slowest([]byte(report), 2))
+		entries := parse(t, "["+opaPass("test_a", 1_000_000)+","+opaPass("test_b", 3_000_000)+","+opaPass("test_c", 2_000_000)+"]")
+		assert.Equal(t, []string{"p_test.test_b 3ms", "p_test.test_c 2ms"}, slowest(entries, 2))
+		assert.Equal(t, "test_a", entries[0].Name, "集めた報告の並びは、続く判定と表示が使う")
 	})
 
 	t.Run("n より少なければあるだけ返す", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"p_test.test_a 1ms"}, slowest([]byte("["+opaPass("test_a", 1_000_000)+"]"), 3))
+		assert.Equal(t, []string{"p_test.test_a 1ms"}, slowest(parse(t, "["+opaPass("test_a", 1_000_000)+"]"), 3))
 	})
 
-	t.Run("読めない結果なら何も返さない", func(t *testing.T) {
+	t.Run("要素が無ければ何も返さない", func(t *testing.T) {
 		t.Parallel()
-		assert.Empty(t, slowest([]byte("x"), 3))
+		assert.Empty(t, slowest(nil, 3))
 	})
 }
 
@@ -239,4 +247,23 @@ func Test_parseVerify(t *testing.T) {
 			require.ErrorIs(t, err, errRead)
 		})
 	}
+}
+
+func Test_judgeEntries(t *testing.T) {
+	t.Parallel()
+
+	t.Run("集めた要素を、落ちたテストと宣言の数で判定する", func(t *testing.T) {
+		t.Parallel()
+		entries := []verifyEntry{{Package: "data.p_test", Name: "test_a"}, {Package: "data.p_test", Name: "test_b", Fail: true}}
+		passed, failed, err := judgeEntries(entries, 2)
+		require.ErrorIs(t, err, errFailed)
+		assert.Equal(t, 1, passed)
+		assert.Equal(t, []string{"p_test.test_b"}, failed)
+	})
+
+	t.Run("要素が0件なら、宣言の数とずれて errFailed", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := judgeEntries(nil, 1)
+		require.ErrorIs(t, err, errFailed)
+	})
 }
