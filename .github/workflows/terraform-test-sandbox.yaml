@@ -837,8 +837,181 @@ jobs:
 
   # 規則は .github/workflows/README.md の「sandbox の検証の job」の「掃除」。検証が落ちても走るが、検出が成功しなかった run では
   # 資格情報を取らない（ADR-0602 決定14）。
+  test-sandbox-security-tooling:
+    needs: test-infra-code-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: sandbox-integration
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner
+        id: harden-runner
+        continue-on-error: true
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            mise.jdx.dev
+            mise-versions.jdx.dev
+            mise.run
+            mise.en.dev
+            aquaproj.github.io
+            proxy.golang.org
+            sum.golang.org
+            index.golang.org
+            storage.googleapis.com
+            dl.google.com
+            go.dev
+            golang.org
+            nodejs.org
+            registry.npmjs.org
+            tuf-repo-cdn.sigstore.dev
+            rekor.sigstore.dev
+            fulcio.sigstore.dev
+            awscli.amazonaws.com
+            registry.terraform.io
+            releases.hashicorp.com
+            github-releases.githubusercontent.com
+            sts.ap-northeast-1.amazonaws.com
+            events.ap-northeast-1.amazonaws.com
+            sqs.ap-northeast-1.amazonaws.com
+            sns.ap-northeast-1.amazonaws.com
+            kms.ap-northeast-1.amazonaws.com
+            monitoring.ap-northeast-1.amazonaws.com
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo -n true 2>/dev/null || { echo "::warning::sudo is unavailable; skipping the preparation"; exit 0; }
+          sudo timeout --kill-after=5 20 apt-get update || echo "::warning::apt-get update did not finish; keeping the current index"
+          list=/etc/apt/apt-mirrors.txt
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          grep -qs "mirror+file:$list" "$sources" || echo "::warning::apt does not read $list; the fallback mirror has no effect"
+          if grep -qsE '^[^#]*azure\.archive\.ubuntu\.com' "$list"; then
+            fallback=http://us-east-1.ec2.archive.ubuntu.com/ubuntu/
+          else
+            fallback=http://azure.archive.ubuntu.com/ubuntu/
+          fi
+          if [ -n "$(tail -c1 "$list" 2>/dev/null)" ]; then echo | sudo tee -a "$list" >/dev/null || echo "::warning::could not end the apt mirror list with a newline"; fi
+          printf '%s\tpriority:0\n' "$fallback" | sudo tee -a "$list" >/dev/null || echo "::warning::could not add the fallback apt mirror"
+          for wait in 0 10 15 20; do
+            sleep "$wait"
+            if curl --fail --silent --show-error --location --max-time 8 https://github.com/bullfrogsec/agent/releases/download/v0.11.2/agent-amd64.tar.gz | gzip --test; then
+              exit 0
+            fi
+          done
+          echo "::warning::the agent download source did not respond; retrying anyway"
+          exit 1
+      - name: Harden the runner (retry)
+        id: harden-runner-retry
+        if: steps.harden-runner.outcome != 'success'
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            mise.jdx.dev
+            mise-versions.jdx.dev
+            mise.run
+            mise.en.dev
+            aquaproj.github.io
+            proxy.golang.org
+            sum.golang.org
+            index.golang.org
+            storage.googleapis.com
+            dl.google.com
+            go.dev
+            golang.org
+            nodejs.org
+            registry.npmjs.org
+            tuf-repo-cdn.sigstore.dev
+            rekor.sigstore.dev
+            fulcio.sigstore.dev
+            awscli.amazonaws.com
+            registry.terraform.io
+            releases.hashicorp.com
+            github-releases.githubusercontent.com
+            sts.ap-northeast-1.amazonaws.com
+            events.ap-northeast-1.amazonaws.com
+            sqs.ap-northeast-1.amazonaws.com
+            sns.ap-northeast-1.amazonaws.com
+            kms.ap-northeast-1.amazonaws.com
+            monitoring.ap-northeast-1.amazonaws.com
+
+      # skip ではなく失敗にする（ADR-0602 決定14）。environment sandbox-integration は保護ブランチを許すので、入力の無い
+      # 手動の起動と定期の起動のほかで、デフォルトブランチのほかの workflow の定義から検証の role を取らせない。
+      - name: Refuse runs outside the default branch
+        id: refuse-off-default
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in schedule | workflow_dispatch) ;; *) echo "❌ $GITHUB_EVENT_NAME の起動では検証しません"; exit 1 ;; esac
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          test -n "$auth" || { echo "❌ token から認証の header を組めません"; exit 1; }
+          echo "::add-mask::$auth"
+          default=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote --symref "https://github.com/$REPO.git" HEAD \
+            | awk '$1 == "ref:" && $3 == "HEAD" { n++; ref = $2 } END { if (n != 1) exit 1; print ref }') \
+            || { echo "❌ git ls-remote でデフォルトブランチを1つに決められません"; exit 1; }
+          test "$REF" = "$default" || { echo "❌ $REF はデフォルトブランチ（$default）ではないので検証しません"; exit 1; }
+          test -n "$ACCOUNT_ID" || { echo "❌ environment sandbox-integration の secret AWS_ACCOUNT_ID がありません"; exit 1; }
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # go: tf-local・replica-test・replica-probe-security-tooling は scripts/ からビルドする。
+      - name: Setup mise and required tools
+        uses: ./.github/actions/setup-mise
+        with:
+          tools: aqua:hashicorp/terraform aqua:aws/aws-cli go
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Assume the integration role
+        env:
+          CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: make ci-aws-credentials CI_ENV=sandbox CI_ROLE=integration RUNNER_MODE=host
+
+      - name: Create, check and destroy the security-tooling replica
+        env:
+          CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: make ci-test-sandbox-security-tooling RUNNER_MODE=host
+
   cleanup-sandbox-state-backend:
-    needs: [test-infra-code-gate, test-sandbox-state-backend, test-sandbox-audit-evidence, test-sandbox-private-aws-access, test-sandbox-image-registry, test-sandbox-account-baseline]
+    needs: [test-infra-code-gate, test-sandbox-state-backend, test-sandbox-audit-evidence, test-sandbox-private-aws-access, test-sandbox-image-registry, test-sandbox-account-baseline, test-sandbox-security-tooling]
     if: ${{ always() && needs.test-infra-code-gate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1191,10 +1364,10 @@ jobs:
 
   # 検証は誰も見ていない時に走る。失敗と取り消しを通知する（README.md の「通知の起動条件」）。
   notify-failure:
-    needs: [test-infra-code-gate, test-sandbox-state-backend, cleanup-sandbox-state-backend, test-sandbox-audit-evidence, test-sandbox-private-aws-access, test-sandbox-image-registry, test-sandbox-account-baseline]
-    if: ${{ always() && (contains(fromJSON('["failure", "cancelled"]'), needs.test-infra-code-gate.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-state-backend.result) || contains(fromJSON('["failure", "cancelled"]'), needs.cleanup-sandbox-state-backend.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-audit-evidence.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-private-aws-access.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-image-registry.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-account-baseline.result)) }}
+    needs: [test-infra-code-gate, test-sandbox-state-backend, cleanup-sandbox-state-backend, test-sandbox-audit-evidence, test-sandbox-private-aws-access, test-sandbox-image-registry, test-sandbox-account-baseline, test-sandbox-security-tooling]
+    if: ${{ always() && (contains(fromJSON('["failure", "cancelled"]'), needs.test-infra-code-gate.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-state-backend.result) || contains(fromJSON('["failure", "cancelled"]'), needs.cleanup-sandbox-state-backend.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-audit-evidence.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-private-aws-access.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-image-registry.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-account-baseline.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-security-tooling.result)) }}
     uses: ./.github/workflows/notify.yaml
     with:
-      failed-job: ${{ needs.test-infra-code-gate.result != 'success' && 'test-infra-code-gate' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-state-backend.result) && 'test-sandbox-state-backend' || (contains(fromJSON('["failure", "cancelled"]'), needs.cleanup-sandbox-state-backend.result) && 'cleanup-sandbox-state-backend' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-audit-evidence.result) && 'test-sandbox-audit-evidence' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-private-aws-access.result) && 'test-sandbox-private-aws-access' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-image-registry.result) && 'test-sandbox-image-registry' || 'test-sandbox-account-baseline'))))) }}
+      failed-job: ${{ needs.test-infra-code-gate.result != 'success' && 'test-infra-code-gate' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-state-backend.result) && 'test-sandbox-state-backend' || (contains(fromJSON('["failure", "cancelled"]'), needs.cleanup-sandbox-state-backend.result) && 'cleanup-sandbox-state-backend' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-audit-evidence.result) && 'test-sandbox-audit-evidence' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-private-aws-access.result) && 'test-sandbox-private-aws-access' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-image-registry.result) && 'test-sandbox-image-registry' || (contains(fromJSON('["failure", "cancelled"]'), needs.test-sandbox-account-baseline.result) && 'test-sandbox-account-baseline' || 'test-sandbox-security-tooling')))))) }}
     secrets:
       slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_VALIDATION }}

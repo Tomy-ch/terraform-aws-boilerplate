@@ -114,6 +114,8 @@
 //	                            detector を消し、Security Hub を無効にする。finding の在る detector は消さない
 //	sectool-dlq-read            読み手の permission set の role の資格情報で、dead-letter queue の message を受け取り、失敗の理由と
 //	                            finding の ID を出す。消さない（-usecase）
+//	sectool-alarm-notify        security の break-glass の role の資格情報で、使用の alarm を1つ（-kind <種類>、省けば宣言の先頭）
+//	                            ALARM にし、Slack を見るよう促し、OK に戻ったことを確かめる。届くことは人が Slack で見る（-usecase）
 //
 // 入口（account-baseline の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
 // -usecase は usecases/account-baseline）:
@@ -185,7 +187,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-kind <種類>] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -226,6 +228,8 @@ type options struct {
 	denyAWS      []*client
 	// since は、audit-writer-check が Config の配信を「この時刻以後」に限る UTC の時刻。空なら限らない。
 	since string
+	// kind は、sectool-alarm-notify が状態を倒す使用の alarm の種類。空なら宣言の先頭。
+	kind string
 
 	environments string
 	repo         string
@@ -263,6 +267,8 @@ type entry struct {
 	needsDenyProfiles bool
 	// since は、その入口が -since（省ける）を受けるか。
 	since bool
+	// kind は、その入口が -kind（省ける）を受けるか。
+	kind bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -525,6 +531,12 @@ var entries = map[string]entry{
 		writes: []string{"guardduty delete-detector", "securityhub disable-security-hub"}, terraform: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return disableRetiredRegions(o, c, t)
+		},
+	},
+	"sectool-alarm-notify": {
+		writes: []string{"cloudwatch set-alarm-state"}, terraform: true, account: true, kind: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkUsageAlarmNotify(o, c, t)
 		},
 	},
 	"sectool-dlq-read": {
@@ -825,6 +837,11 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.orgProfile, "org-profile", "", "")
 	fs.StringVar(&o.denyProfiles, "deny-profiles", "", "")
 	fs.StringVar(&o.since, "since", "", "")
+
+	// make は省いた KIND も -kind "" で渡すので、受ける入口にだけ定義し、ほかの入口では空でも使い方の誤りにする。
+	if e.kind {
+		fs.StringVar(&o.kind, "kind", "", "")
+	}
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())

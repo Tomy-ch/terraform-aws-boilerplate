@@ -36,6 +36,10 @@ TF_GATES_ROOTS_FLAG ?=
 TF_VALIDATE_CANARY_DIR = tmp/tf-validate-canary
 TF_VALIDATE_CANARY_FLAGS = -canary-data "$(abspath $(TF_VALIDATE_CANARY_DIR))/data" -canary-work "$(TF_VALIDATE_CANARY_DIR)/work" -canary-reference usecases/state-backend/reference
 TF_GATES = $(call RUN_SCRIPT_HOST,tf-gates,$(1) -base "$(TF_BASE)" $(TF_GATES_ROOTS_FLAG) $(2) $(TF_ROOTS))
+# validate と test が同時に起動する terraform の数の上限。空なら tf-gates が CPU の数を使う。手元で絞るときに渡す
+# （例: make tf-validate tf-test TF_GATES_JOBS=2）。
+TF_GATES_JOBS ?=
+TF_GATES_JOBS_FLAG = $(if $(TF_GATES_JOBS),-jobs $(TF_GATES_JOBS))
 
 .PHONY: tf-fmt ## Terraform の書式を整える
 tf-fmt:
@@ -71,12 +75,12 @@ tf-providers-lock:
 
 .PHONY: tf-validate ## Terraform の構成を検査し、エラーと抑止されない警告で落とす（provider の取得を伴う）
 tf-validate: tf-init
-	@$(call TF_GATES,validate,-data "$(TF_GATES_DATA)" -out "$(TF_VALIDATE_OUT)" $(TF_VALIDATE_CANARY_FLAGS))
+	@$(call TF_GATES,validate,-data "$(TF_GATES_DATA)" -out "$(TF_VALIDATE_OUT)" $(TF_GATES_JOBS_FLAG) $(TF_VALIDATE_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-gates,result -base $(TF_BASE) -manifest $(TF_VALIDATE_OUT)/manifest.tsv -ignore $(TF_VALIDATE_IGNORE))
 
 .PHONY: tf-test ## terraform test を実行（*.tftest.hcl を持つディレクトリ）
 tf-test: tf-init
-	@$(call TF_GATES,test,-data "$(TF_GATES_DATA)")
+	@$(call TF_GATES,test,-data "$(TF_GATES_DATA)" $(TF_GATES_JOBS_FLAG))
 
 .PHONY: tf-lint ## TFLint で Terraform を検査
 tf-lint: tool-cooldown-check

@@ -289,3 +289,24 @@ func TestCheck(t *testing.T) {
 		}, got)
 	})
 }
+
+func TestIsRoot(t *testing.T) {
+	t.Parallel()
+
+	for rel, want := range map[string]bool{
+		"env/dev":                true,
+		"env/dev/identity":       true,
+		"usecases/x/reference":   true,
+		"env/dev/other":          false,
+		"env":                    false,
+		"usecases/x":             false,
+		"usecases/x/reference/m": false,
+		"modules/a":              false,
+		"modules/x/reference":    false,
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, tflock.IsRoot(rel))
+		})
+	}
+}

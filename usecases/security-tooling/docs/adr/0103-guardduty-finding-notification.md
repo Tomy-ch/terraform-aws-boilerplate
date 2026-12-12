@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Scope: security-tooling
-- Related: repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0401, ops-notification/ADR-0101, organization-baseline/ADR-0202, organization-baseline/ADR-0204, security-tooling/ADR-0001, security-tooling/ADR-0102, security-tooling/ADR-0201, deployment-identity/ADR-0201
+- Related: repository-wide/ADR-0102, repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0401, ops-notification/ADR-0101, organization-baseline/ADR-0202, organization-baseline/ADR-0204, security-tooling/ADR-0001, security-tooling/ADR-0102, security-tooling/ADR-0201, deployment-identity/ADR-0201
 
 ## Context
 
@@ -52,7 +52,7 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 ## 検討した代替案
 
-通知を置くリージョンの範囲について、3つを比べた。dead-letter queue の暗号化と、実環境テストは、範囲と独立の選択なので、下に分けて書く。
+通知を置くリージョンの範囲について、3つを比べた。dead-letter queue の暗号化と、実環境テストの範囲は、範囲と独立の選択なので、下に分けて書く。
 
 ### 案A: 使うリージョンの us-east-1 から provider の region の bus へ転送する
 
@@ -80,22 +80,27 @@ repository-wide/ADR-0207 (default-value-policy) 決定11 の記録。
 
 SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むのに鍵の権限が要らない。復号を、queue を読む IAM の権限と別に絞れない。SQS の管理の鍵の queue に EventBridge が書けることを述べる文は見つかっていない。顧客管理の鍵を採った。
 
+### 実環境テストの範囲
+
+複製の経路に試しの finding を流して配送まで見る形は、常駐の detector に試しの finding を書かせ、本物の通知へ流れうる操作を、定期の CI の合否に使うことになる。複製は、作成・在ること・drift 0・配線の読み取り・破棄・残存の照合までを見て、配送を見ない。配送は、人の毎月の確かめ（決定7）が見る。複製の fixture は `internal/finding-notification` だけを呼び（repository-wide/ADR-0102 (use-case-centric-scope) 決定12 のただし書き。security-tooling は Macie の型の `singletons` の持ち主である）、通知先の Topic とその鍵、dead-letter queue の鍵と alias を前提の resource として持つ。
+
 ## 意図的に捨てるもの
 
 - us-east-1（provider の region でないとき）の finding の通知
 - リージョンをまたぐ転送、転送の role、経路の心拍
 - dead-letter queue の message の送り直し
-- 経路が働くことの、CI による繰り返しの確かめ（検証方法）
+- 配送が働くことの、CI による繰り返しの確かめ（検証方法。複製の実環境テストは、作成・配線・破棄までを見る）
 
 ## 保証範囲
 
-- 保証すること（どれも、reference と env の plan の上の保証である。Unit Test と Policy Test）
+- 保証すること（最後の項のほかは、reference と env の plan の上の保証である。Unit Test と Policy Test）
   - rule・target・dead-letter queue が1つずつで、rule が default の event bus に在り、event pattern が決定1 の形であること
   - target が、同じリージョン・同じアカウントの Topic 1つを向き、role と input transformer を持たず、dead-letter queue がこの queue の ARN であること
   - queue が標準で、保持期間が 14 日で、鍵を alias の名前で指すこと。queue policy の Allow が決定3 の1つで、TLS でない要求の Deny を持つこと
   - Key Policy の文が決定4 のとおりで、読み手の文が、入力を渡したときにだけ在ること
   - alarm が4つで、metric・式・閾値・周期・評価・欠測・action が決定5 のとおりであること
   - 名前が、security-tooling/ADR-0201 (detection-stop-denied-by-scp) 決定1 の表の名前と接頭辞に入ること（Unit Test が名前を固定する。SCP の側の名前は、organization-baseline の `PLAN-ORG-12` が見る。2つの対応は、名前の文字列の一致である）
+  - sandbox の複製で、経路の作成・drift 0・破棄が実際の Provider と AWS の API で通り、破棄の後の残りが2つの鍵の削除の待ちだけであること。複製の配線が、検証方法の実環境テストの項に挙げた形であること（rule の状態と event pattern、target が1つで複製の Topic と dead-letter queue と再試行の値を持つこと、queue の鍵の alias とその参照先と queue policy、Topic の鍵、4つの alarm の3つの action）。queue の保持期間と visibility timeout、alarm の metric・式・閾値・周期・評価・欠測は、上の Unit Test と Policy Test の保証であり、複製は読まない（実環境テスト。security の実体の保証ではない）
 - 保証しないこと
   - GuardDuty が有効であること。この ADR は有効化を決めず、detector が無ければ rule に当たる event は無い
   - provider の region のほかのリージョンの finding の通知（公式推奨からの逸脱）。global のサービスに由来する finding が provider の region で生成されること
@@ -110,6 +115,8 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
   - 通知がちょうど1回届くこと。後続の発生の通知の速さ。抑止の規則で自動 archive された finding（EventBridge に出ない）。メンバーのアカウントの finding が通知されること（人の確かめは security 自身の sample finding である）
   - `-success-rate` が、失敗の在った周期に必ず鳴ること、finding の無い周期に鳴らないこと
   - 新しい環境で、検知の有効化より先に通知が置かれていること
+  - 複製が写した前提（通知先の Topic の Topic Policy と鍵の Key Policy、dead-letter queue の鍵の Key Policy）と、security の実体の差。写しが `modules/sns`・`modules/kms` に同じ入力を渡したときの文書と同じことは mock の test が見るが、実体（`ops-notification` の Topic は送り手が4つで心拍の role の文を持ち、dead-letter queue の鍵は読み手の permission set の文を持ちうる）とは比べない
+  - 実環境テストが Release の契機で走ること（repository-wide/ADR-0401 (testing-policy) 決定8。検証の job は schedule と手動の起動だけで走る。#816）
 
 ## 検証方法
 
@@ -130,18 +137,25 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 - Policy Test は、reference の plan と、security の workload の実 plan に掛かる（`plan.kms_key_policy` は reference の plan だけ）。期待の partition・リージョン・アカウントと project は、通知の module の外の値（CloudTrail が引き受ける role の inline policy と、trail の Log Group の名前）から取る
 - target が queue policy の後に作られることは、`depends_on` の宣言で見る（`conftest/hcl/resource_order`）。queue が鍵の alias と Key Policy の後に作られることは、queue の precondition が鍵の ARN を参照することに依り、検査は無い。実際の AWS での作成と破棄の順は、見ない
 - 実環境（人）: 経路を置いた後と、毎月の break-glass の試験で、`make setup-security-tooling-notification-check` で構成物を読み、`make setup-security-tooling-sample-findings` で sample finding を打ち、Slack に届くことを見る。`make setup-security-tooling-dlq-read` を読み手の role で打ち、読めて、message が消えないことを見る（message が在るとき）。結果を Pull Request か試験の記録に書く。3つの入口は、通知の経路と同じ時に入る別の変更が足す
-- 実環境テスト（Integration Test）は置いていない。通知の経路は、複製を作れる構成で、repository-wide/ADR-0401 (testing-policy) 決定14 の表の第1行は、実行ごとに複製を作成・破棄する形を定める。その形を採っていない。同 決定17 の様式で記録する。
-  - 置くのに要るもの（費用）: 検証の role に、rule・target・queue・鍵・alarm の作成と破棄と、sample finding か試しの event を作る権限。検証の fixture（Topic と、その購読の代わり）。破棄に失敗した複製の掃除と、削除の猶予に入る鍵の期待残存の宣言。配送の照合（届いた message を読む主体）
-  - 検出できなくなる故障モードと、残る観測。**残る観測は、実環境テストの代わりにならない**（人が月に1回、成功の経路を1通だけ見る）
+- 実環境テスト（Integration Test）は、repository-wide/ADR-0401 (testing-policy) 決定14 の表の第1行の形（実行ごとに複製を作成・破棄する）を採る。`terraform-test-sandbox.yaml` の `test-sandbox-security-tooling`（`make ci-test-sandbox-security-tooling`）が、検証の fixture（`tests/integration/replica/`）を sandbox の検証の role で apply し、在ることと drift 0 を見て、検証の中身（`scripts/replica-probe-security-tooling` の `wiring`）で次を読み取りで確かめ、destroy し、残りを期待残存の宣言（`scripts/replica-test/expected/security-tooling.json`）と照らす。
+  - rule が default の event bus で有効で、event pattern が決定1 の形ちょうどで、role と時刻の式を持たないこと
+  - target が1つで、複製の Topic を向き、dead-letter queue が複製の queue で、再試行が決定2 の値で、role と event の加工を持たないこと
+  - queue が複製の alias で鍵を指し、その alias の参照先が複製の DLQ の鍵で、queue policy が決定3 の2つの文だけであること。Topic が複製の Topic の鍵で暗号化されていること
+  - 4つの alarm の3つの action が、どれも複製の Topic 1つだけであること
 
-    | 故障モード | 残る観測 |
-    | --- | --- |
-    | Provider と AWS の API の組み合わせの誤り（作成の順、破棄の順） | security への最初の apply が通れば、その1回の作成は成功している。順の保証ではない。破棄は、何も見ない |
-    | 作成の後の drift | env の root の定期の drift の検出（実環境の1つの実体だけ） |
-    | 破棄の失敗と残存 | 何も見ない |
-    | EventBridge が Topic へ publish できること | 人の確かめ（毎月） |
-    | EventBridge が、顧客管理の鍵の dead-letter queue へ書けること | 何も見ない（sample finding は成功の経路だけを通る。`dlq-read` は、既に message が在るときの読み手の確かめである） |
-    | 後の変更で経路が壊れたこと | 人の確かめ（毎月）。その間は、配送の alarm だけである。finding が届かないことは、finding が無いことと区別できない |
+  複製は GuardDuty を呼ばず、finding も試しの event も作らず、Topic に購読を置かず、dead-letter queue の message を送りも受けもしない。前提の Topic Policy と2つの Key Policy は `modules/sns`・`modules/kms` の写しで、写しが元の module に同じ入力を渡したときの文書と同じことは、fixture の `tests/policies.tftest.hcl`（mock）が見る。
+- 配送を見ないことで検出できない故障モードと、残る観測。**残る観測は、実環境テストの代わりにならない**（人が月に1回、成功の経路を1通だけ見る）
+
+  | 故障モード | 残る観測 |
+  | --- | --- |
+  | Provider と AWS の API の組み合わせの誤り（作成の順、破棄の順） | 複製の実環境テスト（毎日）。security の実体の作成の順（queue の precondition に依る順）は、複製の fixture の順（`depends_on`）と同じではない |
+  | 作成の後の drift | 複製の実環境テストの drift 0（毎日）と、env の root の定期の drift の検出 |
+  | 破棄の失敗と残存 | 複製の実環境テストの残存の照合（毎日）。security の実体は破棄しない |
+  | EventBridge が Topic へ publish できること | 人の確かめ（毎月） |
+  | EventBridge が、顧客管理の鍵の dead-letter queue へ書けること | 何も見ない（複製は message を送らない。sample finding は成功の経路だけを通る。`dlq-read` は、既に message が在るときの読み手の確かめである） |
+  | メンバーのアカウントの finding が通知されること | 何も見ない（人の確かめは security 自身の sample finding である） |
+  | 後の変更で経路が壊れたこと | 配線の形の崩れは、複製の実環境テスト（毎日）。配送の崩れは、人の確かめ（毎月）と、その間の配送の alarm だけである。finding が届かないことは、finding が無いことと区別できない |
+  | security の実体が、写した前提（Topic Policy・Key Policy）と違うこと | 何も見ない。写しと元の module の一致は mock の test が見る |
 
 ## 影響
 
@@ -158,7 +172,9 @@ SQS の管理の鍵を使う形は、鍵の資源が要らず、人が読むの�
 - Security Hub のリージョンをまたぐ集約を採るとき
 - 組織として使うリージョンを SCP で絞るとき
 - provider の region のほかのリージョンで finding が出たと分かったとき
-- 検証の role と fixture を持つユースケースが、通知の経路の複製を作れるようになったとき（実環境テストを置く）
+- 常駐の detector と本物の通知を刺激せずに、複製の rule にだけ当たる event を作れると分かったとき（実環境テストを配送まで広げる）
+- `ops-notification` の Topic か、dead-letter queue の鍵の入力の形が変わり、複製の前提の写しが security の実体の形から離れたとき
+- security-tooling が `singletons` の持ち主でなくなり、fixture が `internal/finding-notification` を呼べなくなったとき（repository-wide/ADR-0102 (use-case-centric-scope) 決定12）
 - dead-letter queue への書き込みか、Topic への publish が、実環境で失敗したと分かったとき
 - AWS が、EventBridge が dead-letter queue への書き込みに載せる要求元のキーを文書にしたとき
 - 通知がほかの警報を埋もれさせたとき
