@@ -54,10 +54,13 @@ env_of(name) := e if {
 	endswith(name, sprintf("-%s-external", [e]))
 }
 
+# account-baseline の analyzer は type が ACCOUNT のもの（account-baseline/ADR-0101）。同じ型の、組織を対象にする analyzer
+# （security-tooling/ADR-0303。type が ORGANIZATION）は、instance の目印にしない。
 instances contains {"path": c.path, "instance": instance_of(c.rc.address), "name": object.get(c.rc.change.after, "analyzer_name", null)} if {
 	some c in lib.changes
 	c.rc.type == anchor_type
 	is_object(c.rc.change.after)
+	object.get(c.rc.change.after, "type", null) == "ACCOUNT"
 }
 
 configs(path, instance) := [c |
