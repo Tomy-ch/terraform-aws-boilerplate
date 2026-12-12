@@ -13,7 +13,7 @@ GuardDuty は、生成した finding を 90 日だけ持つ（GuardDuty User Gui
 
 書き出しを受ける側は、log-archive の audit-evidence の GuardDuty の受けの Bucket と証跡の鍵で、受けの Bucket は同じリージョンの複製で保管庫（Object Lock の Bucket）へ運ぶ（audit-evidence/ADR-0106 (config-landing-bucket)）。受けの Bucket の Bucket Policy と鍵の Key Policy は、`writers.guardduty` で渡した detector の ARN からの書き込みだけを許す（audit-evidence/ADR-0102 (archive-bucket-policy)、audit-evidence/ADR-0201 (archive-key)）。受けの Bucket も保管庫も、サービスでない主体の `s3:PutObject` を拒む（受けの Bucket は folder の key だけを、log-archive の CI の apply の role に許す）。
 
-公式の頁は、書き出しの前に `AWSLogs/<account>/GuardDuty/<Region>` の folder を作ると書き（"GuardDuty does not create any folders on your behalf."）、書き出しを設定する主体に GuardDuty の Action のほか `s3:GetBucketLocation` と `s3:PutObject` を求める。Object Lock には触れない。AWS Config は、Object Lock の既定の保持を持つ同じ保管庫へ配信できなかった（audit-evidence/ADR-0106 (config-landing-bucket)）。
+公式の頁は、書き出しの前に `AWSLogs/<account>/GuardDuty/<Region>` の folder を作ると書き（"GuardDuty does not create any folders on your behalf."）、書き出しを設定する主体に GuardDuty の Action のほか `s3:GetBucketLocation` と `s3:PutObject` を求める。Object Lock には触れない。AWS Config は、Object Lock の既定の保持を持つ同じ保管庫へ配信できなかった（audit-evidence/ADR-0106 (config-landing-bucket)）。2026-12-12 の作成の失敗では、受けの Bucket のアクセスログに、GuardDuty の service principal の `REST.GET.LOCATION`（200）と `REST.HEAD.BUCKET`（403 `AccessDenied`）が在り、`PutObject` と KMS の呼び出しは無かった。HeadBucket に要る `s3:ListBucket` は公式の頁の Bucket Policy の例に無く、audit-evidence が公式推奨からの逸脱として受けの Bucket に足した（audit-evidence/ADR-0102）。
 
 この ADR は、どのリージョンの finding を、どこへ、誰の権限で書き出し、書き出せていることを何で知るかを決める。
 
@@ -55,7 +55,7 @@ us-east-1 の委任管理者の finding とメンバーの finding が、90 日�
   - security の CI の role の書き出し先の権限が、決定4 の Action と、このアカウントの detector と書き出し先の ARN（resource 型を持たない `CreatePublishingDestination` と `ListDetectors` は `*`）に限り、plan と apply の role の Deny が使うリージョンの外の要求を拒むこと（repository-wide/ADR-0209 決定4）
 - 保証しないこと
   - GuardDuty が、folder の在る受けの Bucket へ書けること。最初の finding の後に人が確かめる
-  - 作成の時に、GuardDuty が呼び手の資格情報で受けの Bucket を確かめないこと。確かめるなら、受けの Bucket の Bucket Policy に呼び手の role の Allow が要る
+  - 作成の時に、GuardDuty が呼び手の資格情報で受けの Bucket を確かめないこと。GuardDuty は自分の service principal で `GetBucketLocation` と `HeadBucket` を打つ（Context）。HeadBucket が通った後に呼び手の資格情報で確かめるかは、作成が通るまで分からない。確かめるなら、受けの Bucket の Bucket Policy に呼び手の role の Allow が要る
   - 受けの Bucket に書かれてから保管庫へ複製されるまでの間、finding の object が WORM であること（audit-evidence/ADR-0106「意図的に捨てるもの」）
   - 入力 `finding_export_bucket_name` が、log-archive の GuardDuty の受けの Bucket を指すこと。env/security が名前の規則から組み、それを log-archive の root の値と突き合わせる検査は無い
   - 保管庫の Bucket Policy と鍵の Key Policy が許す detector の集合（log-archive の `writers.guardduty`）と、この usecase の集合が一致すること。別の root の値で、それを突き合わせる検査は無い。ずれたリージョンは書き出せず、状態の読みで分かる
