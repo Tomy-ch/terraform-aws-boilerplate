@@ -41,6 +41,8 @@ locals {
     bucket_name = "tabp-log-archive-audit-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
     kms_key_arn = data.aws_kms_key.archive.arn
   }
+  # GuardDuty の finding の書き出しを受ける Bucket の名前の規則（audit-evidence の README の公開契約）。
+  finding_export_bucket_name = "tabp-log-archive-audit-gd-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
 }
 
 # audit-evidence の鍵の ARN は作るまで決まらないので、固定の alias の ARN から引く（audit-evidence/ADR-0201 決定5）。
@@ -60,11 +62,12 @@ locals {
 module "security_tooling" {
   source = "../../usecases/security-tooling"
 
-  project                  = "tabp"
-  archive                  = local.archive
-  permissions_boundary_arn = local.security_tooling_boundary_arn
-  log_retention_days       = 365
-  notify_topic_arn         = module.ops_notification.topic_arn
+  project                    = "tabp"
+  archive                    = local.archive
+  finding_export_bucket_name = local.finding_export_bucket_name
+  permissions_boundary_arn   = local.security_tooling_boundary_arn
+  log_retention_days         = 365
+  notify_topic_arn           = module.ops_notification.topic_arn
 
   dlq_reader_permission_set_name   = local.dlq_reader_permission_set_name
   audit_reader_permission_set_name = local.audit_reader_permission_set_name

@@ -161,7 +161,8 @@ hosts = [
 ]
 
 # security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue と、
-# 使うリージョンの Macie の組織の設定と session（security-tooling）の型の宛先。identity root の job には持たせない。
+# 使うリージョンの Macie の組織の設定と session と、finding の書き出し先（security-tooling）の型の宛先。identity root の job には
+# 持たせない。書き出し先は repository-wide/ADR-0209 の使うリージョンの各リージョンに置く。
 [class.aws-trail]
 includes = ["aws"]
 hosts = [
@@ -170,6 +171,7 @@ hosts = [
   "cloudtrail.ap-northeast-1.amazonaws.com",
   "events.ap-northeast-1.amazonaws.com",
   "sqs.ap-northeast-1.amazonaws.com",
+  "guardduty.{used-regions}.amazonaws.com",
   "macie2.{used-regions}.amazonaws.com",
 ]
 
