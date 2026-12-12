@@ -15,7 +15,7 @@ define SETUP_AUDIT_RUN
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/$(SETUP_AUDIT_ROOT)")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region"$(2)
 endef
 
-.PHONY: setup-audit-evidence-vault-check ## 書き手の前の確認: 保管庫の Object Lock の既定の保持・Bucket Policy の文・配信の途絶の alarm・アクセスログの delivery と、Config と GuardDuty の受けの Bucket の Object Lock・Bucket Policy の文・複製のルール・複製の alarm、GuardDuty の folder（PROFILE=<log-archive の read-only の profile>）
+.PHONY: setup-audit-evidence-vault-check ## 書き手の前の確認: 保管庫の Object Lock の既定の保持・Bucket Policy の文・配信の途絶の alarm・アクセスログの delivery と、Config の受けの Bucket の Object Lock・Bucket Policy の文・複製のルール・複製の alarm（PROFILE=<log-archive の read-only の profile>）
 setup-audit-evidence-vault-check:
 	$(call SETUP_AUDIT_RUN,audit-vault-check, -usecase "$(SETUP_AUDIT_ROOT)")
 
@@ -31,14 +31,6 @@ setup-audit-evidence-writer-check:
 setup-audit-evidence-config-replication-retry:
 	$(call SETUP_AUDIT_RUN,audit-config-replication-retry,)
 
-.PHONY: setup-audit-evidence-config-replication-retry-check ## 複製の失敗の後: config-replication-retry が作った最新の job が Complete で、失敗した task が無く、運んだ版が在る（PROFILE=<log-archive の read-only の profile>）
+.PHONY: setup-audit-evidence-config-replication-retry-check ## 複製の失敗の後: config-replication-retry が作った最新の job が Complete で、失敗した task が無い（PROFILE=<log-archive の read-only の profile>）
 setup-audit-evidence-config-replication-retry-check:
 	$(call SETUP_AUDIT_RUN,audit-config-replication-retry-check,)
-
-.PHONY: setup-audit-evidence-guardduty-replication-retry ## GuardDuty の受けの Bucket の複製の失敗の後: 複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作る（PROFILE=<log-archive の break-glass の role の profile>）
-setup-audit-evidence-guardduty-replication-retry:
-	$(call SETUP_AUDIT_RUN,audit-guardduty-replication-retry,)
-
-.PHONY: setup-audit-evidence-guardduty-replication-retry-check ## GuardDuty の受けの Bucket の複製の失敗の後: guardduty-replication-retry が作った最新の job が Complete で、失敗した task が無く、運んだ版が在る（PROFILE=<log-archive の read-only の profile>）
-setup-audit-evidence-guardduty-replication-retry-check:
-	$(call SETUP_AUDIT_RUN,audit-guardduty-replication-retry-check,)
