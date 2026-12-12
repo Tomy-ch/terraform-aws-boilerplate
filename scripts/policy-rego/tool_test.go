@@ -35,7 +35,7 @@ func Test_opaTest(t *testing.T) {
 		log := fakeTools(t, report(pass("test_pass_a")))
 		t.Setenv("FAKE_OPA_EXIT", "2")
 		dir := t.TempDir()
-		got, err := opaTest(context.Background(), dir, `^data\..*[a]$`)
+		got, err := opaTest(context.Background(), dir, "60s", `^data\..*[a]$`)
 		require.NoError(t, err)
 		assert.Equal(t, report(pass("test_pass_a")), string(got))
 		raw, err := os.ReadFile(filepath.Clean(log))

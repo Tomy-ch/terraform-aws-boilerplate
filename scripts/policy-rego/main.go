@@ -26,10 +26,9 @@ const (
 	policyDir = "conftest/plan"
 	// layerDecl は、Policy が data として読む層の宣言です（conftest/plan/README.md の「入力」）。
 	layerDecl = "conftest/hcl/layer/decl.json"
-	// testTimeout は、ケースごとの上限（opa test --timeout）です。暴走した評価を、job の打ち切りより前に、どのテストかを
-	// 名指して落とすための値で、最も重いケースより1桁以上大きく置く（余裕は shard が出す遅いケースの時間で読む）。
-	// 上げても違反のテストが通るようにはならない。
-	testTimeout = "60s"
+	// timeoutDecl は、ケースごとの上限（opa test --timeout）を宣言する make のファイルです（ADR-0402 の検証方法は、上限を
+	// .makefiles/ が宣言することを求める）。手元も CI も、この1行を読む。
+	timeoutDecl = ".makefiles/terraform/policy.mk"
 	reportsDir  = "tmp/tf-policy/reports"
 )
 

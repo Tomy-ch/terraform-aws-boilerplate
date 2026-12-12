@@ -32,9 +32,9 @@ func conftestVersion(ctx context.Context, dir string) (string, error) {
 
 // opaTest は、Policy の木の Rego のテストのうち、selector に一致するものを走らせ、`-f json` の出力を返します。opa の
 // 終了コードは捨てる —— 合否は出力を読む側が、宣言と名前で突き合わせて決める。
-func opaTest(ctx context.Context, dir, selector string) ([]byte, error) {
-	//nolint:gosec // G204: 道具と option はリテラル。selector は ShardRegex が識別子の文字だけで組んだ選択式で、--run の値にだけ置く
-	return output(exec.CommandContext(ctx, "opa", "test", policyDir, layerDecl, "-f", "json", "--timeout", testTimeout, "--run", selector), dir)
+func opaTest(ctx context.Context, dir, timeout, selector string) ([]byte, error) {
+	//nolint:gosec // G204: 道具と option はリテラル。timeout は readTimeout が形を確かめた値、selector は ShardRegex が識別子の文字だけで組んだ選択式で、それぞれ option の値にだけ置く
+	return output(exec.CommandContext(ctx, "opa", "test", policyDir, layerDecl, "-f", "json", "--timeout", timeout, "--run", selector), dir)
 }
 
 // output は、cmd を dir で走らせて stdout を返します。stderr はそのまま出す（opa のコンパイルの誤りの位置が出る）。

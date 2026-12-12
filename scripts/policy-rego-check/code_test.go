@@ -80,10 +80,16 @@ func Test_checkCode(t *testing.T) {
 			"Args への代入は使えません"},
 		"tool.go が exec.Cmd を直接作る": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\nvar _ = &exec.Cmd{Path: \"/usr/bin/terraform\"}\n",
-			"exec.Cmd を直接作れません"},
+			"exec.Cmd は output の引数の型のほかで使えません"},
 		"tool.go が new で exec.Cmd を作る": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\nvar _ = new(exec.Cmd)\n",
-			"exec.Cmd を直接作れません"},
+			"exec.Cmd は output の引数の型のほかで使えません"},
+		"tool.go が exec.Cmd に別名を付ける": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\ntype alias = exec.Cmd\n",
+			"exec.Cmd は output の引数の型のほかで使えません"},
+		"tool.go が exec.Cmd をスライスで返す": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nfunc leak() []*exec.Cmd { return nil }\n",
+			"exec.Cmd は output の引数の型のほかで使えません"},
 		"共有の helper に init 関数を置く": {"scripts/lib/helper/helper.go",
 			"package helper\n\nconst X = 1\n\nfunc init() {}\n",
 			"helper.go:5: init 関数は使えません"},
@@ -101,13 +107,13 @@ func Test_checkCode(t *testing.T) {
 			"Path は参照できません"},
 		"tool.go が exec.Cmd を返す（別のファイルで欄を書き換えられる）": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\nfunc leak() *exec.Cmd { return exec.Command(\"opa\", \"version\") }\n",
-			"exec.Cmd を返せません"},
+			"exec.Cmd は output の引数の型のほかで使えません"},
 		"tool.go が exec.Cmd を変数に持つ": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\nvar held *exec.Cmd\n",
-			"exec.Cmd を変数に持てません"},
+			"exec.Cmd は output の引数の型のほかで使えません"},
 		"tool.go が exec.Cmd を構造体の欄に持つ": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\ntype box struct{ c *exec.Cmd }\n",
-			"exec.Cmd を構造体の欄に持てません"},
+			"exec.Cmd は output の引数の型のほかで使えません"},
 		"reflect を import する": {"scripts/lib/helper/helper.go",
 			"package helper\n\nimport _ \"reflect\"\n\nconst X = 1\n",
 			"helper.go:3: reflect は使えません"},
@@ -129,6 +135,17 @@ func Test_checkCode(t *testing.T) {
 			assert.True(t, contains(violations, c.want), "%q に %q が無い", violations, c.want)
 		})
 	}
+
+	t.Run("初期化で、標準と同じ名前のリポジトリのパッケージの関数を呼ぶのは違反", func(t *testing.T) {
+		t.Parallel()
+		root := fixture(t, map[string]string{
+			"scripts/strings/strings.go":   "package strings\n\nfunc Join(a []string, s string) string { return s }\n",
+			"scripts/lib/helper/helper.go": "package helper\n\nimport \"example.com/m/strings\"\n\nconst X = 1\n\nvar y = strings.Join(nil, \"\")\n",
+		})
+		violations, _, err := checkCode(root)
+		require.NoError(t, err)
+		assert.True(t, contains(violations, "パッケージの変数の初期化で strings.Join を呼べません"), "%q", violations)
+	})
 
 	t.Run("module 直下のパッケージもたどる", func(t *testing.T) {
 		t.Parallel()
@@ -316,14 +333,14 @@ func Test_importPaths(t *testing.T) {
 	t.Run("import の名前から import のパスへ。このリポジトリのパッケージは module からの相対", func(t *testing.T) {
 		t.Parallel()
 		_, f := parse(t, "package p\n\nimport (\n\t\"strings\"\n\tx \"regexp\"\n\t\"example.com/m/lib/xerrors\"\n)\n")
-		assert.Equal(t, map[string]string{"strings": "strings", "x": "regexp", "xerrors": "lib/xerrors"}, importPaths(f, "example.com/m"))
+		assert.Equal(t, map[string]string{"strings": "strings", "x": "regexp", "xerrors": "<module>/lib/xerrors"}, importPaths(f, "example.com/m"))
 	})
 }
 
 func Test_initAllowed(t *testing.T) {
 	t.Parallel()
 
-	imports := map[string]string{"strings": "strings", "regexp": "regexp", "xerrors": "lib/xerrors", "re": "example.com/evil"}
+	imports := map[string]string{"strings": "strings", "regexp": "regexp", "xerrors": "<module>/lib/xerrors", "re": "example.com/evil", "mystr": "<module>/strings"}
 	expr := func(t *testing.T, s string) ast.Expr {
 		t.Helper()
 		e, err := parser.ParseExpr(s)
@@ -340,7 +357,7 @@ func Test_initAllowed(t *testing.T) {
 
 	t.Run("ほかの関数、関数を受け取る関数、組み込み、別のパッケージ、メソッドの呼び出しは許さない", func(t *testing.T) {
 		t.Parallel()
-		for _, s := range []string{`run()`, `re.MustCompile("x")`, `regexp.Compile("x")`, `v.String()`, `f()()`, `strings.Map(f, "x")`, `make([]int, 0)`, `len(a)`} {
+		for _, s := range []string{`run()`, `re.MustCompile("x")`, `regexp.Compile("x")`, `v.String()`, `f()()`, `strings.Map(f, "x")`, `make([]int, 0)`, `len(a)`, `mystr.Join(a, "|")`} {
 			assert.False(t, initAllowed(expr(t, s), imports), s)
 		}
 	})

@@ -80,7 +80,11 @@ type stepSpec struct {
 	run  runStep
 }
 
-const localMise = "./.github/actions/setup-mise"
+const (
+	localMise = "./.github/actions/setup-mise"
+	// miseAuthExpr は、setup-mise に渡す、Actions が job ごとに発行する読み取りの権限の式です（値そのものではない）。
+	miseAuthExpr = "${{ secrets.GITHUB_TOKEN }}"
+)
 
 // reportsWith は、shard の報告を渡す artifact の入力です。検査した木の外の置き場や、別の run の報告を読ませない。
 var (
@@ -89,15 +93,19 @@ var (
 	downloadWith = map[string]string{"pattern": "tf-policy-rego-*", "path": reportsTemp, "merge-multiple": "true"}
 )
 
-// jobSpec は、job の step の並びを返します。hardening と setup-mise の入力は限らない —— hardening の入力は egress-check が、
-// setup-mise に terraform を足すことは tf-job-lint が（その job を terraform の job とみなして artifact の action で）落とす。
+// jobSpec は、job の step の並びを返します。hardening の入力は限らない（egress-check が持つ）。setup-mise の入力は job
+// ごとの道具に固定する —— 式で tools を差し替えれば、tf-job-lint の字面の判定にも当たらずに導入する道具を変えられる。
 func jobSpec(id string, entry runStep) []stepSpec {
+	tools := "go"
+	if id == regoJob {
+		tools = "aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go"
+	}
 	head := []stepSpec{
 		{kind: kindHarden, uses: "bullfrogsec/bullfrog@"},
 		{kind: kindRecovery},
 		{kind: kindHarden, uses: "bullfrogsec/bullfrog@"},
 		{kind: kindCheckout, uses: "actions/checkout@", with: checkoutWith},
-		{kind: kindMise, uses: localMise},
+		{kind: kindMise, uses: localMise, with: map[string]string{"tools": tools, "github-token": miseAuthExpr}},
 	}
 	runs := []stepSpec{{kind: kindRun, run: runStep{run: buildCheck}}, {kind: kindRun, run: runStep{run: runCheck}},
 		{kind: kindRun, run: runStep{run: buildCommand}}, {kind: kindRun, run: entry}}

@@ -57,7 +57,7 @@ var _ *exec.ExitError
 	fixtureHelper = "package helper\n\nconst X = 1\n"
 )
 
-func head() []string {
+func head(tools string) []string {
 	out := []string{
 		"      - name: Harden the runner",
 		"        id: harden-runner",
@@ -76,7 +76,8 @@ func head() []string {
 		"      - name: Setup mise",
 		"        uses: ./.github/actions/setup-mise",
 		"        with:",
-		"          tools: go",
+		"          tools: "+tools,
+		"          github-token: ${{ secrets.GITHUB_TOKEN }}",
 	)
 }
 
@@ -113,7 +114,7 @@ func fixtureWorkflowLines() []string {
 		"        shard: [1, 2]",
 		"    steps:",
 	}
-	out = append(out, head()...)
+	out = append(out, head("aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go")...)
 	out = append(out, runSteps(`./tmp/bin/policy-rego shard -shard "$SHARD"`, `SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}`)...)
 	out = append(out,
 		"      - name: Upload",
@@ -130,7 +131,7 @@ func fixtureWorkflowLines() []string {
 		"    runs-on: ubuntu-24.04",
 		"    steps:",
 	)
-	out = append(out, head()...)
+	out = append(out, head("go")...)
 	out = append(out,
 		"      - name: Download",
 		"        uses: actions/download-artifact@x",

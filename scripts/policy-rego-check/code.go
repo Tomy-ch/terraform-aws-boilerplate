@@ -39,9 +39,10 @@ var (
 	// cmdFieldsBanned は、tool.go が参照もしてはならない exec.Cmd の欄です。参照を持ち出せば、要素の書き換えでも起動する
 	// ものを変えられる。
 	cmdFieldsBanned = []string{"Path", "Args", "Env", "SysProcAttr", "ExtraFiles", "Process", "Cancel", "WaitDelay"}
-	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>）。初期化は検査の main より先に
+	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>。このリポジトリのパッケージは
+	// <module>/ で始める）。初期化は検査の main より先に
 	// 走るので、関数を受け取らない、副作用の無い構築だけを許す。
-	initCalls    = []string{"regexp.MustCompile", "errors.New", "lib/xerrors.New", "strings.Join", "strings.ReplaceAll"}
+	initCalls    = []string{"regexp.MustCompile", "errors.New", "strings.Join", "strings.ReplaceAll", "<module>/lib/xerrors.New"}
 	moduleLine   = regexp.MustCompile(`(?m)^module\s+(\S+)\s*$`)
 	goModReplace = regexp.MustCompile(`(?m)^\s*replace\b`)
 	directive    = regexp.MustCompile(`^//go:(linkname|cgo_)`)
@@ -188,8 +189,8 @@ func checkFile(rel string, fset *token.FileSet, f *ast.File, module string) ([]s
 	return violations, deps
 }
 
-// importPaths は、ファイルの import の名前から import のパスへの写しを返します。このリポジトリのパッケージは module
-// からの相対で表す。
+// importPaths は、ファイルの import の名前から import のパスへの写しを返します。このリポジトリのパッケージは
+// `<module>/` に続けて module からの相対で表す。
 func importPaths(f *ast.File, module string) map[string]string {
 	out := map[string]string{}
 	for _, imp := range f.Imports {
@@ -198,7 +199,11 @@ func importPaths(f *ast.File, module string) map[string]string {
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
-		out[name] = strings.TrimPrefix(p, module+"/")
+		// このリポジトリのパッケージは <module>/ の印を付け、同じ名前の標準のパッケージと取り違えない。
+		if strings.HasPrefix(p, module+"/") {
+			p = "<module>/" + strings.TrimPrefix(p, module+"/")
+		}
+		out[name] = p
 	}
 
 	return out
@@ -268,28 +273,26 @@ func callName(e ast.Expr) string {
 	return ""
 }
 
-// checkExec は、os/exec と os.StartProcess の使い方を見ます。tool では、exec.Cmd の直接の作成と、決めた欄のほかへの
-// 代入も落とす。
+// checkExec は、os/exec と os.StartProcess の使い方を見ます。tool では、exec.Cmd の型を output の引数のほかで書く
+// ことと、決めた欄のほかへの代入も落とす。
 func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, tool bool) []string {
 	var violations []string
 	checked := map[ast.Expr]bool{}
-	fieldOwner := map[*ast.Field]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if s, ok := n.(*ast.StructType); ok && s.Fields != nil {
-			for _, fl := range s.Fields.List {
-				fieldOwner[fl] = true
+	// exec.Cmd の型を書けるのは、output の引数の型の位置だけ。返す・変数や欄に持つ・別名を付ける・コンテナに入れると、
+	// 同じパッケージの別のファイルが os/exec を import せずに欄を書き換えられる。
+	paramCmd := map[ast.Expr]bool{}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil || fd.Name.Name != "output" {
+			continue
+		}
+		for _, p := range fd.Type.Params.List {
+			e := p.Type
+			if s, ok := e.(*ast.StarExpr); ok {
+				e = s.X
 			}
+			paramCmd[e] = true
 		}
-
-		return true
-	})
-	isCmd := func(e ast.Expr) bool {
-		if s, ok := e.(*ast.StarExpr); ok {
-			e = s.X
-		}
-		sel, ok := e.(*ast.SelectorExpr)
-
-		return ok && isPkg(sel.X, execName) && sel.Sel.Name == "Cmd"
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -299,26 +302,6 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 				if v := checkToolCall(x, sel.Sel.Name == "CommandContext"); v != "" {
 					violations = append(violations, at(x)+": "+v)
 				}
-			}
-			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "new" && len(x.Args) == 1 && isCmd(x.Args[0]) {
-				violations = append(violations, at(x)+": exec.Cmd を直接作れません")
-			}
-		case *ast.CompositeLit:
-			if isCmd(x.Type) {
-				violations = append(violations, at(x)+": exec.Cmd を直接作れません")
-			}
-		case *ast.FuncType:
-			// 作った exec.Cmd を返せば、同じパッケージの別のファイルが os/exec を import せずに欄を書き換えられる。
-			if x.Results != nil && slices.ContainsFunc(x.Results.List, func(f *ast.Field) bool { return isCmd(f.Type) }) {
-				violations = append(violations, at(x)+": exec.Cmd を返せません（output の中だけで使う）")
-			}
-		case *ast.ValueSpec:
-			if x.Type != nil && isCmd(x.Type) {
-				violations = append(violations, at(x)+": exec.Cmd を変数に持てません（output の中だけで使う）")
-			}
-		case *ast.Field:
-			if _, isStruct := fieldOwner[x]; isStruct && isCmd(x.Type) {
-				violations = append(violations, at(x)+": exec.Cmd を構造体の欄に持てません")
 			}
 		case *ast.AssignStmt:
 			if tool {
@@ -333,6 +316,10 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 				violations = append(violations, at(x)+": "+x.Sel.Name+" は参照できません（起動するものを変えうる）")
 			}
 			switch {
+			case isPkg(x.X, execName) && x.Sel.Name == "Cmd":
+				if !tool || !paramCmd[x] {
+					violations = append(violations, at(x)+": exec.Cmd は output の引数の型のほかで使えません")
+				}
 			case isPkg(x.X, execName) && (x.Sel.Name == "Command" || x.Sel.Name == "CommandContext"):
 				if !checked[x] {
 					violations = append(violations, at(x)+": exec."+x.Sel.Name+" を呼び出しのほかで使っています")

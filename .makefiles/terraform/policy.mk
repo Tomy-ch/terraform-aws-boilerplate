@@ -10,6 +10,11 @@
 ##
 ## init は gates.mk の tf-init を共有するので、tf-validate / tf-test と1回の make で一緒に呼ぶ。
 
+# Rego のテストのケースごとの上限（opa test --timeout）。暴走した評価を、job の打ち切りより前に、どのテストかを
+# 名指して落とすための値で、最も重いケースより1桁以上大きく置く（余裕は policy-rego shard が出す遅いケースの時間で
+# 読む）。上げても違反のテストが通るようにはならない。手元と CI の policy-rego がこの行を読む。
+POLICY_TEST_TIMEOUT = 60s
+
 POLICY_PLAN_DIR = conftest/plan
 POLICY_PLAN_DECL = conftest/plan/decl.json
 # ADR-0402 決定17 の引数の一部は、ADR-0102 決定18 の宣言（層の検査の宣言）から導く（conftest/plan/README.md の「入力」）。

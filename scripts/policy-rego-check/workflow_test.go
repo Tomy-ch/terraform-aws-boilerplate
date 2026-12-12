@@ -78,6 +78,8 @@ func Test_checkWorkflow(t *testing.T) {
 			"この step の continue-on-error: は使えません"},
 		"upload の条件を変える": {replaceLine(t, base, "        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()", "        if: always()"),
 			"job tf-policy-rego の 10 番目の step（upload-artifact）: if: は"},
+		"setup-mise の tools を式で差し替える": {replaceLine(t, base, "          tools: go", "          tools: ${{ inputs.tools }}"),
+			"job tf-policy の 5 番目の step（setup-mise）: with: は"},
 		"go.work と vendor の自動の選択を許す": {replaceLine(t, base, "        run: GOWORK=off go -C scripts build -mod=readonly -o ../tmp/bin/policy-rego-check ./policy-rego-check", "        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check"),
 			"job tf-policy-rego の 6 番目の step（run）: run: は"},
 		"集約の報告の置き場を変える": {replaceLine(t, base, "          REPORTS: ${{ runner.temp }}/tf-policy-reports", "          REPORTS: tmp/tf-policy/reports"),

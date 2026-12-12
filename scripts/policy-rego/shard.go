@@ -7,12 +7,30 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
 	"terraform-aws-boilerplate/scripts/lib/regotest"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
+
+var timeoutLine = regexp.MustCompile(`(?m)^POLICY_TEST_TIMEOUT[ \t]*=[ \t]*([0-9]+(?:ms|s|m))[ \t]*$`)
+
+// readTimeout は、timeoutDecl の POLICY_TEST_TIMEOUT の値を返します。行が無いか、値が opa の時間の形（数と ms・s・m）で
+// なければ ErrRead です。
+func readTimeout(root string) (string, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, timeoutDecl)))
+	if err != nil {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s: %v", timeoutDecl, err)
+	}
+	m := timeoutLine.FindAllSubmatch(raw, -1)
+	if len(m) != 1 {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s に POLICY_TEST_TIMEOUT = <数>{ms,s,m} の行がちょうど1つ要ります（%d 行）", timeoutDecl, len(m))
+	}
+
+	return string(m[0][1]), nil
+}
 
 // cpuModel は、/proc/cpuinfo の最初の model name を返します。読めなければ空です。runner の性能で所要が2群に分かれる
 // ので、比べる材料に出す。
@@ -73,6 +91,10 @@ func runShard(args []string, w io.Writer, root string) error {
 
 		return xerrors.Wrapf(regotest.ErrFailed, "Policy の形の違反 %d 種", len(problems))
 	}
+	timeout, err := readTimeout(root)
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
 	conftestOut, err := conftestVersion(ctx, root)
 	if err != nil {
@@ -105,7 +127,7 @@ func runShard(args []string, w io.Writer, root string) error {
 	if err := clearReports(reports); err != nil {
 		return err
 	}
-	out, err := opaTest(ctx, root, regotest.ShardRegex(regotest.ShardClasses(ids, n)[k-1]))
+	out, err := opaTest(ctx, root, timeout, regotest.ShardRegex(regotest.ShardClasses(ids, n)[k-1]))
 	if err != nil {
 		return err
 	}

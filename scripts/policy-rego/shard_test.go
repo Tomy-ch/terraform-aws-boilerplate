@@ -14,11 +14,41 @@ import (
 
 func repo(t *testing.T, extra map[string]string) string {
 	t.Helper()
-	files := map[string]string{"conftest/plan/p.rego": policyOK, "conftest/plan/p_test.rego": policyTestOK}
+	files := map[string]string{"conftest/plan/p.rego": policyOK, "conftest/plan/p_test.rego": policyTestOK, timeoutDecl: "X = 1\nPOLICY_TEST_TIMEOUT = 60s\n"}
 	for k, v := range extra {
 		files[k] = v
 	}
 	return tree(t, files)
+}
+
+func Test_readTimeout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の POLICY_TEST_TIMEOUT の値を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := readTimeout(repo(t, nil))
+		require.NoError(t, err)
+		assert.Equal(t, "60s", got)
+	})
+
+	for name, body := range map[string]string{
+		"行が無い":    "X = 1\n",
+		"形が違う":    "POLICY_TEST_TIMEOUT = 60\n",
+		"2行ある":    "POLICY_TEST_TIMEOUT = 60s\nPOLICY_TEST_TIMEOUT = 5s\n",
+		"式で組んでいる": "POLICY_TEST_TIMEOUT = $(X)\n",
+	} {
+		t.Run(name+"なら ErrRead", func(t *testing.T) {
+			t.Parallel()
+			_, err := readTimeout(repo(t, map[string]string{timeoutDecl: body}))
+			require.ErrorIs(t, err, regotest.ErrRead)
+		})
+	}
+
+	t.Run("宣言のファイルが無ければ ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, err := readTimeout(t.TempDir())
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
 }
 
 func Test_cpuModel(t *testing.T) {
@@ -60,7 +90,7 @@ func Test_runShard(t *testing.T) {
 		assert.Contains(t, w.String(), "✅ shard 2/2 の報告が、割り当てと名前で一致しました\n✅ Rego のテスト 1 件\n")
 		raw, err := os.ReadFile(filepath.Clean(log))
 		require.NoError(t, err)
-		assert.Contains(t, string(raw), `--run ^data\..*[b]$`)
+		assert.Contains(t, string(raw), `--timeout 60s --run ^data\..*[b]$`)
 		written, err := os.ReadFile(filepath.Join(root, reportsDir, "verify-2-of-2.json"))
 		require.NoError(t, err)
 		assert.Equal(t, report(pass("test_violation_b")), string(written))
@@ -97,6 +127,12 @@ func Test_runShard(t *testing.T) {
 		root := repo(t, map[string]string{"conftest/plan/p.rego": policyOK + "\nwarn contains \"w\" if false\n"})
 		require.ErrorIs(t, runShard([]string{"-shard", "1/1"}, &w, root), regotest.ErrFailed)
 		assert.Contains(t, w.String(), "❌ deny contains 以外の形")
+		assert.NoFileExists(t, log)
+	})
+
+	t.Run("上限の宣言が読めなければ、opa test を起動せずに ErrRead", func(t *testing.T) {
+		log := fakeTools(t, "[]")
+		require.ErrorIs(t, runShard([]string{"-shard", "1/1"}, &bytes.Buffer{}, repo(t, map[string]string{timeoutDecl: "X = 1\n"})), regotest.ErrRead)
 		assert.NoFileExists(t, log)
 	})
 
