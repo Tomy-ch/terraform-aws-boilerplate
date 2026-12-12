@@ -660,10 +660,13 @@ deny contains msg if {
 }
 
 # GuardDuty の Allow の Principal は GuardDuty の service principal だけで、Action ごとにちょうど1文（audit-evidence/ADR-0102 決定2）。
+# GuardDuty の受けの Bucket の Allow は GuardDuty の文だけ（audit-evidence/ADR-0106 決定6）。
 deny contains msg if {
-	some s in guardduty_allows(guardduty_body)
+	some s in lib.statements(guardduty_body)
+	s.Effect == "Allow"
+	is_object(s.Principal)
 	as_set(object.get(s.Principal, "Service", [])) != {"guardduty.amazonaws.com"}
-	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の Principal が、guardduty.amazonaws.com だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+	msg := sprintf("[PLAN-AUDIT-07] %s の Allow %v の Principal が、guardduty.amazonaws.com だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
 }
 
 deny contains msg if {

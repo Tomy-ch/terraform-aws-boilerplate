@@ -1021,11 +1021,13 @@ test_violation_guardduty_list_condition_drift if {
 	every cond in [
 		{"StringLike": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector]}},
 		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector], "aws:SourceOrgID": "o-x"}},
-		{"StringEquals": {"aws:SourceAccount": "555555555555", "aws:SourceArn": [detector]}},
+		{"StringEquals": {"aws:SourceAccount": "444444444444", "aws:SourceArn": [detector]}, "StringLike": {"s3:prefix": "AWSLogs/*"}},
 	] {
 		broken := json.patch(guardduty_list([detector]), [{"op": "replace", "path": "/Condition", "value": cond}])
-		said07(guardduty_with_allows([guardduty_location([detector]), broken, guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket", [decl.guardduty_landing_bucket_policy]))
+		said07(guardduty_with_allows([guardduty_location([detector]), broken, guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket の条件が、StringEquals", [decl.guardduty_landing_bucket_policy]))
 	}
+	other_account := json.patch(guardduty_list([detector]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "555555555555"}])
+	said07(guardduty_with_allows([guardduty_location([detector]), other_account, guardduty_write([detector])]), sprintf("%s の GuardDuty の Allow AWSGuardDutyListBucket の aws:SourceAccount", [decl.guardduty_landing_bucket_policy]))
 }
 
 test_violation_guardduty_allow_principal_with_other_service if {
@@ -1033,13 +1035,32 @@ test_violation_guardduty_allow_principal_with_other_service if {
 		st := {"location": guardduty_location([detector]), "list": guardduty_list([detector]), "write": guardduty_write([detector])}[make]
 		broken := json.patch(st, [{"op": "replace", "path": "/Principal/Service", "value": ["guardduty.amazonaws.com", "s3.amazonaws.com"]}])
 		allows := [x | some y in [guardduty_location([detector]), guardduty_list([detector]), guardduty_write([detector])]; x := object.get({st.Sid: broken}, y.Sid, y)]
-		said07(guardduty_with_allows(allows), sprintf("%s の GuardDuty の Allow %s の Principal が", [decl.guardduty_landing_bucket_policy, st.Sid]))
+		said07(guardduty_with_allows(allows), sprintf("%s の Allow %s の Principal が、guardduty.amazonaws.com だけではありません", [decl.guardduty_landing_bucket_policy, st.Sid]))
 	}
 }
 
-test_violation_guardduty_list_split_into_two_statements if {
-	second := json.patch(guardduty_list([other_detector]), [{"op": "replace", "path": "/Sid", "value": "AWSGuardDutyListBucket2"}])
-	said07(guardduty_with_allows([guardduty_location([detector, other_detector]), guardduty_list([detector]), second, guardduty_write([detector, other_detector])]), sprintf("%s の GuardDuty の Allow のうち s3:listbucket を持つ文が 2 件です", [decl.guardduty_landing_bucket_policy]))
+test_violation_guardduty_allow_split_into_two_statements if {
+	both := [detector, other_detector]
+	every make in ["location", "list", "write"] {
+		one := {"location": guardduty_location([detector]), "list": guardduty_list([detector]), "write": guardduty_write([detector])}[make]
+		two := json.patch({"location": guardduty_location([other_detector]), "list": guardduty_list([other_detector]), "write": guardduty_write([other_detector])}[make], [{"op": "replace", "path": "/Sid", "value": "Second"}])
+		rest := [x | some x in [guardduty_location(both), guardduty_list(both), guardduty_write(both)]; x.Sid != one.Sid]
+		action := {"location": "s3:getbucketlocation", "list": "s3:listbucket", "write": "s3:putobject"}[make]
+		said07(guardduty_with_allows(array.concat(rest, [one, two])), sprintf("%s の GuardDuty の Allow のうち %s を持つ文が 2 件です", [decl.guardduty_landing_bucket_policy, action]))
+	}
+}
+
+test_violation_guardduty_landing_allows_other_service if {
+	other := {"Sid": "OtherService", "Effect": "Allow", "Principal": {"Service": "logging.s3.amazonaws.com"}, "Action": "s3:PutObject", "Resource": sprintf("%s/*", [guardduty_arn]), "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}}
+	said07(guardduty_with_allows([guardduty_location([detector]), guardduty_list([detector]), guardduty_write([detector]), other]), sprintf("%s の Allow OtherService の Principal が、guardduty.amazonaws.com だけではありません", [decl.guardduty_landing_bucket_policy]))
+}
+
+test_violation_guardduty_list_compared_with_write if {
+	rcs := replace(
+		replace(valid_gd, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector]), guardduty_list([detector]), guardduty_write([other_detector])]))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([other_detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "Bucket の確かめ（s3:ListBucket）を許す GuardDuty の detector")
 }
 
 test_violation_guardduty_one_statement_without_source_arn if {
