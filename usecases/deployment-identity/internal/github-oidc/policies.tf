@@ -1843,9 +1843,11 @@ locals {
       ] : { Sid = "Ec2${a}", Effect = "Allow", Action = "ec2:${a}", Resource = "*", Condition = local.private_access_replica_region_condition }],
       [
         { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = local.private_access_replica_region_condition },
-        # Topic と alarm は資源の tag の条件 key を受けない。作成と tag 付けは要求の tag で、ほかは名前で限る。
+        # 作成と tag 付けは要求の tag の対で、変更と削除は資源の tag の対で限る。読み取りは名前だけで限る。資源の tag の条件は、
+        # 無い対象への要求を NotFound でなく拒否にするので、破棄の後の読み直しが読めなくなる。
         { Sid = "CreatePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.private_access_replica_topic_arn, Condition = local.private_access_replica_request_condition },
-        { Sid = "ManagePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = local.private_access_replica_topic_arn },
+        { Sid = "ManagePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:SetTopicAttributes"], Resource = local.private_access_replica_topic_arn, Condition = local.replica_key_tag_condition["private-aws-access"] },
+        { Sid = "ReadPrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = local.private_access_replica_topic_arn },
         # alarm の通知先を複製の Topic に限る。PutMetricAlarm は既に在る alarm の設定を上書きでき、そのとき Tags は無視される。
         {
           Sid       = "CreatePrivateAccessReplicaAlarms"
@@ -1854,7 +1856,8 @@ locals {
           Resource  = local.private_access_replica_alarm_arns
           Condition = merge(local.private_access_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.private_access_replica_topic_arn } })
         },
-        { Sid = "ManagePrivateAccessReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = local.private_access_replica_alarm_arns },
+        { Sid = "ManagePrivateAccessReplicaAlarms", Effect = "Allow", Action = "cloudwatch:DeleteAlarms", Resource = local.private_access_replica_alarm_arns, Condition = local.replica_key_tag_condition["private-aws-access"] },
+        { Sid = "ReadPrivateAccessReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = local.private_access_replica_alarm_arns },
       ],
     ),
   ]
@@ -1955,7 +1958,9 @@ locals {
     { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = local.security_tooling_replica_region_condition },
     { Sid = "SqsListQueues", Effect = "Allow", Action = "sqs:ListQueues", Resource = "*", Condition = local.security_tooling_replica_region_condition },
     { Sid = "CreateFindingReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.security_tooling_replica_topic_arn, Condition = local.security_tooling_replica_request_condition },
-    { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn },
+    # Topic と alarm の変更と削除の限り方は private_access_integration_pages の SNS の文と同じ。
+    { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn, Condition = local.replica_key_tag_condition["security-tooling"] },
+    { Sid = "ReadFindingReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = local.security_tooling_replica_topic_arn },
     { Sid = "ManageFindingReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = concat(local.security_tooling_replica_alias_arns, [local.replica_key_arn]) },
     # PutMetricAlarm は既存 alarm を上書きでき、その場合は Tags が無視される。
     {
@@ -1965,7 +1970,8 @@ locals {
       Resource  = local.security_tooling_replica_alarm_arns
       Condition = merge(local.security_tooling_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.security_tooling_replica_topic_arn } })
     },
-    { Sid = "ManageFindingReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], Resource = local.security_tooling_replica_alarm_arns },
+    { Sid = "ManageFindingReplicaAlarms", Effect = "Allow", Action = "cloudwatch:DeleteAlarms", Resource = local.security_tooling_replica_alarm_arns, Condition = local.replica_key_tag_condition["security-tooling"] },
+    { Sid = "ReadFindingReplicaAlarms", Effect = "Allow", Action = "cloudwatch:ListTagsForResource", Resource = local.security_tooling_replica_alarm_arns },
   ]]
 
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が

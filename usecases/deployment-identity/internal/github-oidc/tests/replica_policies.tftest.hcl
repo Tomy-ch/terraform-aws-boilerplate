@@ -285,7 +285,17 @@ run "replica_policies_in_sandbox" {
         {
           Sid      = "ManageFindingReplicaTopic"
           Effect   = "Allow"
-          Action   = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"]
+          Action   = ["sns:DeleteTopic", "sns:SetTopicAttributes"]
+          Resource = "arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"
+          Condition = {
+            StringLike   = { "aws:ResourceTag/tabp:run" = "itst*" }
+            StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
+          }
+        },
+        {
+          Sid      = "ReadFindingReplicaTopic"
+          Effect   = "Allow"
+          Action   = ["sns:GetTopicAttributes", "sns:ListTagsForResource"]
           Resource = "arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"
         },
         {
@@ -309,7 +319,17 @@ run "replica_policies_in_sandbox" {
         {
           Sid      = "ManageFindingReplicaAlarms"
           Effect   = "Allow"
-          Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"]
+          Action   = "cloudwatch:DeleteAlarms"
+          Resource = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"]
+          Condition = {
+            StringLike   = { "aws:ResourceTag/tabp:run" = "itst*" }
+            StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
+          }
+        },
+        {
+          Sid      = "ReadFindingReplicaAlarms"
+          Effect   = "Allow"
+          Action   = "cloudwatch:ListTagsForResource"
           Resource = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"]
         },
       ]
@@ -640,7 +660,14 @@ run "replica_policies_in_sandbox" {
             Resource  = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify"
             Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } }
           },
-          { Sid = "ManagePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"], Resource = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" },
+          {
+            Sid       = "ManagePrivateAccessReplicaTopic"
+            Effect    = "Allow"
+            Action    = ["sns:DeleteTopic", "sns:SetTopicAttributes"]
+            Resource  = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify"
+            Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+          },
+          { Sid = "ReadPrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" },
           {
             Sid       = "CreatePrivateAccessReplicaAlarms"
             Effect    = "Allow"
@@ -649,9 +676,16 @@ run "replica_policies_in_sandbox" {
             Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }, "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" } }
           },
           {
-            Sid      = "ManagePrivateAccessReplicaAlarms"
+            Sid       = "ManagePrivateAccessReplicaAlarms"
+            Effect    = "Allow"
+            Action    = "cloudwatch:DeleteAlarms"
+            Resource  = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
+            Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+          },
+          {
+            Sid      = "ReadPrivateAccessReplicaAlarms"
             Effect   = "Allow"
-            Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
+            Action   = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
             Resource = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
           },
         ],
@@ -964,10 +998,12 @@ run "audit_evidence_prefix_follows_input" {
     condition = { for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid => s.Resource if !startswith(s.Sid, "Ec2Describe") && s.Sid != "SnsListTopics" && !strcontains(jsonencode(s.Resource), ":ec2:") } == {
       CreatePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
       ManagePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
+      ReadPrivateAccessReplicaTopic    = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
       CreatePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
       ManagePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
+      ReadPrivateAccessReplicaAlarms   = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
     }
-    error_message = "接頭辞の入力を変えたとき、Topic と alarm の4文の Resource が、入力の接頭辞の複製の名前の ARN とちょうど同じではありません。"
+    error_message = "接頭辞の入力を変えたとき、Topic と alarm の6文の Resource が、入力の接頭辞の複製の名前の ARN とちょうど同じではありません。"
   }
 
   assert {
@@ -1059,8 +1095,8 @@ run "private_aws_access_tag_conditions_follow_input" {
       for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) :
       length(s.Condition.StringLike) > 0 && alltrue([for v in values(s.Condition.StringLike) : v == "zzaccess*"])
       if can(s.Condition.StringLike)
-    ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 10
-    error_message = "private-aws-access の tag の条件を持つ 10 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
+    ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 12
+    error_message = "private-aws-access の tag の条件を持つ 12 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
   }
 }
 
@@ -1363,7 +1399,11 @@ run "replica_policy_length" {
         StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
       }],
-      ["ManageFindingReplicaTopic", "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification", null],
+      ["ManageFindingReplicaTopic", "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification", {
+        StringLike   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
+        StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
+      }],
+      ["ReadFindingReplicaTopic", "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification", null],
       ["ManageFindingReplicaKeyAliases", [
         "arn:aws-us-gov:kms:us-isof-south-1:123456789012:alias/itstitst*-security-ops-notification",
         "arn:aws-us-gov:kms:us-isof-south-1:123456789012:alias/itstitst*-security-sec-guardduty-dlq",
@@ -1375,7 +1415,11 @@ run "replica_policy_length" {
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
         "ForAllValues:StringLike"   = { "cloudwatch:AlarmActions" = "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification" }
       }],
-      ["ManageFindingReplicaAlarms", [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"], null],
+      ["ManageFindingReplicaAlarms", [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"], {
+        StringLike   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
+        StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
+      }],
+      ["ReadFindingReplicaAlarms", [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"], null],
     ]
     error_message = "境界の入力で、security-tooling の頁の Resource と条件が、入力の接頭辞・partition・リージョン・アカウントから組まれていません。"
   }
