@@ -415,8 +415,9 @@ jobs:
       - name: Run terraform validate, terraform test and the bootstrap plan expectation check
         run: make -k tf-validate tf-test check-plan-expected RUNNER_MODE=host
 
-  # Rego のテストは CPU で律速するので、shard に分けて別の runner で走らせる。合否は tf-policy の job が報告を集めて決める
-  # （opa の終了コードは捨てる）。shard の本数は matrix の値の数で、policy-rego-shard へ「番号/本数」で渡す。
+  # Rego のテストは CPU で律速するので、shard に分けて別の runner で走らせる。各 shard は自分の報告を宣言と突き合わせて
+  # 落ち、tf-policy の job が全 shard の報告を集めて突き合わせる。shard の本数は matrix の値の数で、policy-rego shard へ
+  # 「番号/本数」で渡す。
   tf-policy-rego:
     name: tf-policy-rego (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
@@ -543,21 +544,21 @@ jobs:
           tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # 速い runner と遅い runner で所要が2群に分かれる。比べる材料に、CPU の数と型を出す。
-      - name: Show the runner's CPU
-        run: echo "nproc=$(nproc) $(grep -m1 'model name' /proc/cpuinfo)"
+      # この job の run: は、policy-rego check が決めた3つの起動に限る（terraform を走らせないことの根拠）。
+      - name: Build the Rego test command
+        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego
 
-      - name: Check that the Rego entries run only the allowed commands
-        env:
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: make policy-rego-entry-check TF_POLICY_SHARD="$SHARD" RUNNER_MODE=host
+      - name: Check that the command starts only opa and Conftest
+        run: ./tmp/bin/policy-rego check
 
       - name: Run the shard of the Rego tests
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: make policy-rego-shard TF_POLICY_SHARD="$SHARD" RUNNER_MODE=host
+        run: ./tmp/bin/policy-rego shard -shard "$SHARD"
 
+      # 失敗した shard の報告も上げる。集める job は前の job の失敗で落ちるが、報告は調べる材料になる。
       - name: Upload the shard's report
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tf-policy-rego-${{ matrix.shard }}
@@ -822,14 +823,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require the shards and the plan to have succeeded
-        env:
-          REGO: ${{ needs.tf-policy-rego.result }}
-          PLAN: ${{ needs.tf-policy-plan.result }}
-        run: |
-          echo "tf-policy-rego: $REGO, tf-policy-plan: $PLAN"
-          [ "$REGO" = success ] && [ "$PLAN" = success ]
-
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
@@ -843,11 +836,20 @@ jobs:
           path: tmp/tf-policy/reports
           merge-multiple: true
 
-      - name: Check that the Rego entries run only the allowed commands
-        run: make policy-rego-entry-check RUNNER_MODE=host
+      # この job の run: は、policy-rego check が決めた3つの起動に限る。
+      - name: Build the Rego test command
+        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego
 
+      - name: Check that the command starts only opa and Conftest
+        run: ./tmp/bin/policy-rego check
+
+      # 本数は tf-policy-rego の matrix の値の数。報告の名前から読まずにここで渡し、全件を入れた1本の報告を通さない。
       - name: Verify the Rego tests across the shards
-        run: make policy-rego-verify RUNNER_MODE=host
+        env:
+          TF_POLICY_SHARDS: 2
+          REGO: ${{ needs.tf-policy-rego.result }}
+          PLAN: ${{ needs.tf-policy-plan.result }}
+        run: ./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"
 
   infra-code-gate:
     runs-on: ubuntu-24.04

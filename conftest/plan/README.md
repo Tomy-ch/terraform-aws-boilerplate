@@ -1,6 +1,6 @@
 # Policy Test
 
-[ADR-0402](../../docs/adr/0402-policy-test-scope-and-verification.md) の Policy 層である。本リポジトリの ADR を読まなければ書けない invariant だけを持つ（同 決定1-3）。`make tf-policy` が実行し、本走査の前にその検査自体を canary で検査する（[`.makefiles/terraform/policy.mk`](../../.makefiles/terraform/policy.mk)）。Rego の形の検査、Rego のテストの件数の突き合わせ、reference の root ごとの plan の取得と取り出し、canary は [`scripts/tf-policy`](../../scripts/README.md) が持つ。CI は Rego のテストを shard に分けて別の runner で走らせ、`tf-policy` の job が報告を集めて、宣言のテストと名前で突き合わせる（[`.github/workflows/terraform-gates.yaml`](../../.github/workflows/terraform-gates.yaml)）。opa test は CPU で律速し、1つの runner の中で分けても速くならないためである。
+[ADR-0402](../../docs/adr/0402-policy-test-scope-and-verification.md) の Policy 層である。本リポジトリの ADR を読まなければ書けない invariant だけを持つ（同 決定1-3）。`make tf-policy` が実行し、本走査の前にその検査自体を canary で検査する（[`.makefiles/terraform/policy.mk`](../../.makefiles/terraform/policy.mk)）。Rego のテスト（形の検査、opa test の起動、宣言のテストとの突き合わせ）は [`scripts/policy-rego`](../../scripts/README.md) が、reference の root ごとの plan の取得と取り出し、canary は [`scripts/tf-policy`](../../scripts/README.md) が持つ。CI は同じ policy-rego で、Rego のテストを shard に分けて別の runner で走らせ、各 shard が自分の報告を、`tf-policy` の job が全 shard の報告を、宣言のテストと名前で突き合わせる（[`.github/workflows/terraform-gates.yaml`](../../.github/workflows/terraform-gates.yaml)）。opa test は CPU で律速し、1つの runner の中で分けても速くならないためである。
 
 ## 入力
 

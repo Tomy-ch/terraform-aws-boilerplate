@@ -1,0 +1,54 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+// policy-rego が子プロセスを起動するのは、このファイルの3つの関数だけです。check がそれを確かめる —— このファイルの外で
+// os/exec を使うこと、ここで opa version・opa test・conftest --version 以外を起動することを落とす。CI はこのコマンドを
+// terraform を走らせない job から呼ぶので（tf-job-lint の対象の外）、その根拠をここに閉じる。
+
+// errTool は、道具を起動できない、またはシグナルで終わったことを表します。終了コードは 2 です。
+var errTool = xerrors.New("道具を起動できません")
+
+func opaVersion(ctx context.Context, dir string) (string, error) {
+	out, err := output(exec.CommandContext(ctx, "opa", "version"), dir)
+
+	return string(out), err
+}
+
+func conftestVersion(ctx context.Context, dir string) (string, error) {
+	out, err := output(exec.CommandContext(ctx, "conftest", "--version"), dir)
+
+	return string(out), err
+}
+
+// opaTest は、Policy の木の Rego のテストのうち、selector に一致するものを走らせ、`-f json` の出力を返します。opa の
+// 終了コードは捨てる —— 合否は出力を読む側が、宣言と名前で突き合わせて決める。
+func opaTest(ctx context.Context, dir, selector string) ([]byte, error) {
+	//nolint:gosec // G204: 道具と option はリテラル。selector は ShardRegex が識別子の文字だけで組んだ選択式で、--run の値にだけ置く
+	return output(exec.CommandContext(ctx, "opa", "test", policyDir, layerDecl, "-f", "json", "--timeout", testTimeout, "--run", selector), dir)
+}
+
+// output は、cmd を dir で走らせて stdout を返します。0 以外の終了コードはエラーにしない。起動できない、またはシグナルで
+// 終わったときは errTool です。
+func output(cmd *exec.Cmd, dir string) ([]byte, error) {
+	cmd.Dir = dir
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr) && exitErr.ProcessState != nil && exitErr.Exited():
+	default:
+		return nil, xerrors.Wrapf(errTool, "%s: %v", cmd.Path, err)
+	}
+
+	return stdout.Bytes(), nil
+}

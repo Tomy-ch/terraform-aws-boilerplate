@@ -34,8 +34,8 @@ const (
 )
 
 // canaryTestTimeout は、canary の Rego のテストのケースごとの上限です。canary が確かめるのは、通るはずの木がこの上限で
-// 落ちないことと、上限を超えたテストを opa が error で返すこと（stepVerifyTimeout）で、本走査の上限（policy.mk の
-// POLICY_TEST_TIMEOUT）との一致は要りません。値がずれても canary の判定は変わりません。
+// 落ちないことと、上限を超えたテストを opa が error で返すこと（stepVerifyTimeout）で、本走査の上限（policy-rego の
+// testTimeout）との一致は要りません。値がずれても canary の判定は変わりません。
 const canaryTestTimeout = "60s"
 
 // policyInput は、reference の root が Policy の入力を出す terraform test のファイルです。

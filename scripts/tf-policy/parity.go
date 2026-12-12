@@ -6,21 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"terraform-aws-boilerplate/scripts/lib/regotest"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
-
-// versionLine は、text の行のうち prefix で始まる最初の行の残りを返します。
-func versionLine(text, prefix string) (string, bool) {
-	for line := range strings.SplitSeq(text, "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v), true
-		}
-	}
-
-	return "", false
-}
 
 // runOpaParity は、`conftest --version` の OPA の版と、`opa version` の版を突き合わせます。Rego のテストを走らせる
 // opa と、適用で評価する Conftest の内蔵の OPA が違うと、テストが通ったのと別の意味論で適用することになります。
@@ -35,31 +24,29 @@ func runOpaParity(args []string, w io.Writer) error {
 	if *conftestPath == "" || *opaPath == "" || fset.NArg() > 0 {
 		return xerrors.Wrap(errUsage, "tf-policy opa-parity -conftest <path> -opa <path>")
 	}
-	embedded, err := readVersion(*conftestPath, "OPA:")
+	conftestOut, err := readOutput(*conftestPath)
 	if err != nil {
 		return err
 	}
-	cli, err := readVersion(*opaPath, "Version:")
+	opaOut, err := readOutput(*opaPath)
 	if err != nil {
 		return err
 	}
-	if embedded != cli {
-		return xerrors.Wrapf(errFailed, "opa の版 %s が、Conftest の内蔵の OPA の版 %s と違います（mise.toml の opa を Conftest に合わせる）", cli, embedded)
+	cli, err := regotest.Parity(conftestOut, opaOut)
+	if err != nil {
+		return err
 	}
 	fmt.Fprintf(w, "✅ opa %s は Conftest の内蔵の OPA と同じ版です\n", cli)
 
 	return nil
 }
 
-func readVersion(p, prefix string) (string, error) {
+// readOutput は、make が書いた道具の出力を読みます。
+func readOutput(p string) (string, error) {
 	raw, err := os.ReadFile(filepath.Clean(p))
 	if err != nil {
 		return "", xerrors.Wrapf(errRead, "%s: %v", p, err)
 	}
-	v, ok := versionLine(string(raw), prefix)
-	if !ok {
-		return "", xerrors.Wrapf(errRead, "%s に %q の行がありません: %s", p, prefix, strings.TrimSpace(string(raw)))
-	}
 
-	return v, nil
+	return string(raw), nil
 }
