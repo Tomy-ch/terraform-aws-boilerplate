@@ -120,10 +120,11 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
-          Sid      = "ReadOpsReplicaTopics"
-          Effect   = "Allow"
-          Action   = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
-          Resource = ["arn:aws:sns:ap-northeast-1:111111111111:iton*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"]
+          Sid       = "ReadOpsReplicaTopics"
+          Effect    = "Allow"
+          Action    = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
+          Resource  = ["arn:aws:sns:ap-northeast-1:111111111111:iton*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"]
+          Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "iton*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "ops-notification" } }
         },
         { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } } },
         { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["ap-northeast-1", "us-east-1"] } } },
@@ -321,10 +322,11 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
-          Sid      = "ReadFindingReplicaTopicAndAlarms"
-          Effect   = "Allow"
-          Action   = ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"]
-          Resource = concat(["arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"])
+          Sid       = "ReadFindingReplicaTopicAndAlarms"
+          Effect    = "Allow"
+          Action    = ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"]
+          Resource  = concat(["arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"])
+          Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "itst*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "security-tooling" } }
         },
       ]
     }
@@ -597,10 +599,11 @@ run "replica_policies_in_sandbox" {
           Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itae*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } }
         },
         {
-          Sid      = "ReadAuditReplicaAlarms"
-          Effect   = "Allow"
-          Action   = "cloudwatch:ListTagsForResource"
-          Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
+          Sid       = "ReadAuditReplicaAlarms"
+          Effect    = "Allow"
+          Action    = "cloudwatch:ListTagsForResource"
+          Resource  = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
+          Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "itae*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } }
         },
       ]
     }
@@ -668,7 +671,7 @@ run "replica_policies_in_sandbox" {
             Resource  = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify"
             Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
           },
-          { Sid = "ReadPrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify" },
+          { Sid = "ReadPrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify", Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } } },
           {
             Sid       = "CreatePrivateAccessReplicaAlarms"
             Effect    = "Allow"
@@ -684,10 +687,11 @@ run "replica_policies_in_sandbox" {
             Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
           },
           {
-            Sid      = "ReadPrivateAccessReplicaAlarms"
-            Effect   = "Allow"
-            Action   = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
-            Resource = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
+            Sid       = "ReadPrivateAccessReplicaAlarms"
+            Effect    = "Allow"
+            Action    = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
+            Resource  = [for n in ["ecr-api", "ecr-dkr", "logs", "secretsmanager"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-${n}-packets-dropped"]
+            Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
           },
         ],
       )
@@ -1040,11 +1044,12 @@ run "audit_evidence_prefix_follows_input" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-3"].policy).Statement : s.Condition if contains(["CreateAuditReplicaAlarms", "ManageAuditReplicaAlarms"], s.Sid)] == [
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-3"].policy).Statement : s.Condition if contains(["CreateAuditReplicaAlarms", "ManageAuditReplicaAlarms", "ReadAuditReplicaAlarms"], s.Sid)] == [
       { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }, "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = "arn:aws:sns:ap-northeast-1:111111111111:zzauditz*-sandbox-audit-notify" } },
       { StringLike = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
+      { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
     ]
-    error_message = "alarm の作成の文の要求の tag と通知先の条件か、削除の文の資源の tag の条件が、入力の接頭辞になっていません。"
+    error_message = "alarm の作成の文の要求の tag と通知先の条件か、削除の文の資源の tag の条件か、読み取りの文の IfExists の資源の tag の条件が、入力の接頭辞になっていません。"
   }
 }
 
@@ -1099,6 +1104,14 @@ run "private_aws_access_tag_conditions_follow_input" {
       if can(s.Condition.StringLike)
     ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 12
     error_message = "private-aws-access の tag の条件を持つ 12 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s.Condition if contains(["ReadPrivateAccessReplicaTopic", "ReadPrivateAccessReplicaAlarms"], s.Sid)] == [
+      { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "zzaccess*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } },
+      { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "zzaccess*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } },
+    ]
+    error_message = "private-aws-access の読み取りの2文の IfExists の資源の tag の条件が、入力の接頭辞になっていません。"
   }
 }
 
@@ -1158,10 +1171,11 @@ run "ops_notification_follows_inputs" {
         }
       },
       {
-        Sid      = "ReadOpsReplicaTopics"
-        Effect   = "Allow"
-        Action   = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
-        Resource = ["arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification-us-east-1"]
+        Sid       = "ReadOpsReplicaTopics"
+        Effect    = "Allow"
+        Action    = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
+        Resource  = ["arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification-us-east-1"]
+        Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "zzopszz*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "ops-notification" } }
       },
       { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
       { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
@@ -1426,7 +1440,10 @@ run "replica_policy_length" {
         StringLike   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
         StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
       }],
-      ["ReadFindingReplicaTopicAndAlarms", concat(["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"]), null],
+      ["ReadFindingReplicaTopicAndAlarms", concat(["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"]), {
+        StringLikeIfExists   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
+        StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
+      }],
     ]
     error_message = "境界の入力で、security-tooling の頁の Resource と条件が、入力の接頭辞・partition・リージョン・アカウントから組まれていません。"
   }
@@ -1492,10 +1509,11 @@ run "replica_policy_length" {
         }
       },
       {
-        Sid      = "ReadOpsReplicaTopics"
-        Effect   = "Allow"
-        Action   = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
-        Resource = ["arn:aws-us-gov:sns:us-isof-south-1:123456789012:iton*-sandbox-ops-notification"]
+        Sid       = "ReadOpsReplicaTopics"
+        Effect    = "Allow"
+        Action    = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
+        Resource  = ["arn:aws-us-gov:sns:us-isof-south-1:123456789012:iton*-sandbox-ops-notification"]
+        Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "iton*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "ops-notification" } }
       },
       { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
       { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
@@ -1637,10 +1655,11 @@ run "ops_notification_in_aws_cn" {
         }
       },
       {
-        Sid      = "ReadOpsReplicaTopics"
-        Effect   = "Allow"
-        Action   = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
-        Resource = ["arn:aws-cn:sns:cn-north-1:111111111111:iton*-sandbox-ops-notification"]
+        Sid       = "ReadOpsReplicaTopics"
+        Effect    = "Allow"
+        Action    = ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"]
+        Resource  = ["arn:aws-cn:sns:cn-north-1:111111111111:iton*-sandbox-ops-notification"]
+        Condition = { StringLikeIfExists = { "aws:ResourceTag/tabp:run" = "iton*" }, StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = "ops-notification" } }
       },
     ]
     error_message = "aws-cn の instance の ops-notification の topic の作成の文と管理の文が、Action・Resource・Condition の分け方のとおりではありません。"

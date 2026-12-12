@@ -647,6 +647,16 @@ resource_tag_condition(u, prefix) := {
 	is_string(prefix)
 }
 
+# 読み取りの資源の tag の対。欠けた key は要求しない（無い対象への読み取りを NotFound にする）。
+read_tag_condition(u, prefix) := {
+	"StringLikeIfExists": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+	"StringEqualsIfExists": {sprintf("aws:ResourceTag/%s", [tags.usecase]): u},
+} if {
+	is_string(tags.run)
+	is_string(tags.usecase)
+	is_string(prefix)
+}
+
 # endpoint の接続先に許す service（usecase が置く interface 型の4つと、S3 の gateway 型）。region は instance の region。
 ec2_endpoint_services := [sprintf("com.amazonaws.%s.%s", [region, n]) | some n in ["ecr.api", "ecr.dkr", "logs", "s3", "secretsmanager"]]
 
@@ -928,7 +938,7 @@ page_expected("audit-evidence", 1, prefix) := ({
 page_expected("audit-evidence", 2, prefix) := {
 	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(request_tag_condition("audit-evidence", prefix), {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": sprintf("arn:%s:sns:%s:%s:%s-notify", [partition, region, account, name])}})),
 	statement(["cloudwatch:DeleteAlarms"], alarms, resource_tag_condition("audit-evidence", prefix)),
-	statement(["cloudwatch:ListTagsForResource"], alarms, {}),
+	statement(["cloudwatch:ListTagsForResource"], alarms, read_tag_condition("audit-evidence", prefix)),
 	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
 } if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
@@ -954,10 +964,10 @@ create_condition("ec2:CreateVpcEndpoint", req) := object.union(req, {"StringEqua
 page_expected("private-aws-access", 1, prefix) := {
 	statement(["sns:CreateTopic", "sns:TagResource"], [topic], req),
 	statement(["sns:DeleteTopic", "sns:SetTopicAttributes"], [topic], resource_tag_condition("private-aws-access", prefix)),
-	statement(["sns:GetTopicAttributes", "sns:ListTagsForResource"], [topic], {}),
+	statement(["sns:GetTopicAttributes", "sns:ListTagsForResource"], [topic], read_tag_condition("private-aws-access", prefix)),
 	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(req, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": topic}})),
 	statement(["cloudwatch:DeleteAlarms"], alarms, resource_tag_condition("private-aws-access", prefix)),
-	statement(["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], alarms, {}),
+	statement(["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], alarms, read_tag_condition("private-aws-access", prefix)),
 } | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in [
 	"ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaces", "ec2:DescribePrefixLists", "ec2:DescribeRouteTables", "ec2:DescribeSecurityGroupRules",
 	"ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints", "ec2:DescribeVpcs", "sns:ListTopics",
@@ -1007,7 +1017,7 @@ ops_arns(regional, east) := array.concat([regional], [east | some _ in ops_east_
 page_expected("ops-notification", 0, prefix) := ({
 	statement(["sns:CreateTopic", "sns:TagResource"], topics, request_tag_condition("ops-notification", prefix)),
 	statement(["sns:DeleteTopic", "sns:SetTopicAttributes"], topics, resource_tag_condition("ops-notification", prefix)),
-	statement(["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"], topics, {}),
+	statement(["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"], topics, read_tag_condition("ops-notification", prefix)),
 	statement(
 		["kms:CreateAlias", "kms:DeleteAlias"],
 		array.concat(
@@ -1081,7 +1091,7 @@ page_expected("security-tooling", 0, prefix) := {
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s", [partition, region, account, n]) | some n in [notification, sprintf("%s-dlq", [name])]], [key_arn]), {}),
 	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(req, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": topic}})),
 	statement(["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"], array.concat([topic], alarms), resource_tag_condition("security-tooling", prefix)),
-	statement(["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], array.concat([topic], alarms), {}),
+	statement(["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], array.concat([topic], alarms), read_tag_condition("security-tooling", prefix)),
 } | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["events:ListRules", "sqs:ListQueues"]} if {
 	req := request_tag_condition("security-tooling", prefix)
 	name := sprintf("%s*-security-sec-guardduty", [prefix])
