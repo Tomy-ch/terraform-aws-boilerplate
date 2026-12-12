@@ -106,8 +106,16 @@ resource "aws_s3_bucket_replication_configuration" "this" {
     }
   }
 
-  # 版管理の前の複製のルールは拒まれ、role の権限の前の複製は失敗する。
-  depends_on = [aws_s3_bucket_versioning.this, aws_iam_role_policies_exclusive.replication]
+  # 版管理の前の複製のルールは拒まれ、role の権限の前の複製は失敗する。同じ Bucket の他の設定の要求と重ねない
+  # （audit-evidence/ADR-0106 決定3）。
+  depends_on = [
+    aws_s3_bucket_versioning.this,
+    aws_iam_role_policies_exclusive.replication,
+    aws_s3_bucket_public_access_block.this,
+    aws_s3_bucket_ownership_controls.this,
+    aws_s3_bucket_server_side_encryption_configuration.this,
+    aws_s3_bucket_policy.this,
+  ]
 }
 
 # S3 が生成する manifest の job は、複製元の Bucket の inventory の設定を書く（Amazon S3 User Guide

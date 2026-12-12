@@ -17,6 +17,7 @@ const (
 	replicaDataDir = work + "/replica"
 	bwDataDir      = work + "/backend-write"
 	statePathFlag  = "-state=" + work + "/replica.tfstate"
+	driftPlanFlag  = "-out=" + work + "/drift.tfplan"
 	bucketAddress  = "module.state_backend.module.s3.aws_s3_bucket.this"
 )
 
@@ -426,7 +427,10 @@ func Test_job_drift(t *testing.T) {
 	t.Parallel()
 
 	plan := func(code int, out string) replicatest.TFStep {
-		return replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag), Code: code, Out: out}
+		return replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag), Code: code, Out: out}
+	}
+	show := func(code int, out string) replicatest.TFStep {
+		return replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"show", "-json", work + "/drift.tfplan"}, Code: code, Out: out}
 	}
 
 	drift := func(t *testing.T, h *harness) (string, error, error) {
@@ -440,7 +444,11 @@ func Test_job_drift(t *testing.T) {
 		return out.String(), err, j.r.Result()
 	}
 
-	t.Run("差分が無い（0）なら通す", func(t *testing.T) {
+	const failed = "❌ apply の直後の plan に差分がある（読み戻しが宣言と違う）\n診断: kind=core; exit=2\n"
+
+	update := map[string]any{"actions": []string{"update"}, "before": map[string]any{"name": "q", "tags": map[string]any{}}, "after": map[string]any{"name": "q", "tags": map[string]any{"a": "b"}}}
+
+	t.Run("差分が無い（0）なら通し、plan を読まない", func(t *testing.T) {
 		t.Parallel()
 
 		out, err, res := drift(t, newHarness(t, nil, plan(0, "")).withRecord(t, testRecord()))
@@ -449,13 +457,36 @@ func Test_job_drift(t *testing.T) {
 		assert.Equal(t, "✅ apply の直後の plan に差分が無い\n診断: kind=core; exit=0\n", out)
 	})
 
-	t.Run("差分がある（2）なら NG", func(t *testing.T) {
+	t.Run("差分がある（2）なら NG にし、保存した plan の差分の資源を続けて出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, err, res := drift(t, newHarness(t, nil, plan(2, "")).withRecord(t, testRecord()))
+		saved := toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "module.finding_notification.aws_sqs_queue.dlq", "change": update}}})
+
+		out, err, res := drift(t, newHarness(t, nil, plan(2, ""), show(0, saved)).withRecord(t, testRecord()))
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
-		assert.Contains(t, out, "❌ apply の直後の plan に差分がある")
+		assert.Equal(t, failed+"診断: kind=change; address=module.finding_notification.aws_sqs_queue.dlq; change=update; attributes=tags\n", out)
+	})
+
+	t.Run("差分の資源を読めなくても、NG のままにし、読めないことを出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := drift(t, newHarness(t, nil, plan(2, ""), show(0, "{}")).withRecord(t, testRecord()))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, failed+"⚠️ 保存した plan から差分の資源を読めない\n", out)
+	})
+
+	t.Run("show を起動できなくても、NG のままにし、読めないことを出す", func(t *testing.T) {
+		t.Parallel()
+
+		step := show(0, "")
+		step.Err = replica.ErrTerraform
+
+		out, err, res := drift(t, newHarness(t, nil, plan(2, ""), step).withRecord(t, testRecord()))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, failed+"⚠️ 保存した plan から差分の資源を読めない\n", out)
 	})
 
 	t.Run("plan の失敗（1）は diagnostic を出して replica.ErrTerraform", func(t *testing.T) {
@@ -482,6 +513,355 @@ func Test_job_drift(t *testing.T) {
 		_, err, _ := drift(t, newHarness(t, nil))
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
+}
+
+func Test_job_driftChanges(t *testing.T) {
+	t.Parallel()
+
+	show := func(code int, out string) replicatest.TFStep {
+		return replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"show", "-json", work + "/drift.tfplan"}, Code: code, Out: out}
+	}
+
+	changes := func(t *testing.T, h *harness) (string, error) {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		err := h.job(t, tfOpts("drift"), &out).driftChanges(work + "/drift.tfplan")
+
+		return out.String(), err
+	}
+
+	update := map[string]any{"actions": []string{"update"}, "before": map[string]any{"name": "q", "tags": map[string]any{}}, "after": map[string]any{"name": "q", "tags": map[string]any{"a": "b"}}}
+
+	t.Run("差分の資源を、外での変更・計画した変更・output の順に出し、no-op を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		saved := toJSON(t, map[string]any{
+			"resource_drift": []any{
+				map[string]any{"address": "module.finding_notification.aws_sqs_queue.dlq", "change": map[string]any{
+					"actions": []string{"update"},
+					"before":  map[string]any{"name": "q", "policy": "p1", "tags": nil},
+					"after":   map[string]any{"name": "q", "policy": "p2", "tags": nil},
+				}},
+			},
+			"resource_changes": []any{
+				map[string]any{"address": "module.finding_notification.aws_sqs_queue.dlq", "change": update},
+				map[string]any{"address": "aws_kms_key.dlq", "change": map[string]any{"actions": []string{"no-op"}, "before": map[string]any{"a": 1}, "after": map[string]any{"a": 1}}},
+				map[string]any{"address": "module.finding_notification.aws_cloudwatch_metric_alarm.count[\"failed\"]", "change": map[string]any{
+					"actions":       []string{"update"},
+					"before":        map[string]any{"tags_all": map[string]any{"k": "v"}, "threshold": 1},
+					"after":         map[string]any{"tags_all": map[string]any{"k": "v"}, "threshold": 1},
+					"after_unknown": map[string]any{"tags_all": map[string]any{"k": true}, "threshold": false},
+				}},
+				map[string]any{"address": "aws_sns_topic.this", "change": map[string]any{"actions": []string{"delete", "create"}, "before": map[string]any{"name": "t"}, "after": map[string]any{"name": "t2"}}},
+				map[string]any{"address": "aws_kms_alias.dlq", "change": map[string]any{"actions": []string{"create"}, "before": nil, "after": map[string]any{"name": "a"}}},
+			},
+			"output_changes": map[string]any{
+				"topic_name": map[string]any{"actions": []string{"update"}, "before": "a", "after": "b"},
+				"region":     map[string]any{"actions": []string{"no-op"}, "before": "r", "after": "r"},
+			},
+		})
+
+		out, err := changes(t, newHarness(t, nil, show(0, saved)))
+		require.NoError(t, err)
+		assert.Equal(t,
+			"診断: kind=drift; address=module.finding_notification.aws_sqs_queue.dlq; change=update; attributes=policy\n"+
+				"診断: kind=change; address=module.finding_notification.aws_sqs_queue.dlq; change=update; attributes=tags\n"+
+				"診断: kind=change; address=module.finding_notification.aws_cloudwatch_metric_alarm.count[<伏せた key>]; change=update; attributes=tags_all\n"+
+				"診断: kind=change; address=aws_sns_topic.this; change=delete-create; attributes=name\n"+
+				"診断: kind=change; address=aws_kms_alias.dlq; change=create\n"+
+				"診断: kind=change; address=output.topic_name; change=update\n", out)
+	})
+
+	t.Run("output は、値が object でも属性の名前を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		saved := toJSON(t, map[string]any{"output_changes": map[string]any{"alarm_names": map[string]any{
+			"actions": []string{"update"},
+			"before":  map[string]any{"internalbucket": "a"},
+			"after":   map[string]any{"internalbucket": "b"},
+		}}})
+
+		out, err := changes(t, newHarness(t, nil, show(0, saved)))
+		require.NoError(t, err)
+		assert.Equal(t, "診断: kind=change; address=output.alarm_names; change=update\n", out)
+	})
+
+	t.Run("actions が no-op でも、address の違う移動は move、取り込みは import として出す", func(t *testing.T) {
+		t.Parallel()
+
+		noop := map[string]any{"actions": []string{"no-op"}, "before": map[string]any{"a": 1}, "after": map[string]any{"a": 1}}
+		importing := map[string]any{"actions": []string{"no-op"}, "before": map[string]any{"a": 1}, "after": map[string]any{"a": 1}, "importing": map[string]any{"id": "x"}}
+		notImporting := map[string]any{"actions": []string{"no-op"}, "importing": nil}
+		saved := toJSON(t, map[string]any{"resource_changes": []any{
+			map[string]any{"address": "aws_sqs_queue.new", "previous_address": "aws_sqs_queue.old", "change": noop},
+			map[string]any{"address": "aws_sqs_queue.imported", "change": importing},
+			map[string]any{"address": "aws_sqs_queue.same", "change": notImporting},
+			map[string]any{"address": "aws_sqs_queue.here", "previous_address": "aws_sqs_queue.here", "change": noop},
+		}})
+
+		out, err := changes(t, newHarness(t, nil, show(0, saved)))
+		require.NoError(t, err)
+		assert.Equal(t, "診断: kind=change; address=aws_sqs_queue.new; change=move\n診断: kind=change; address=aws_sqs_queue.imported; change=import\n", out)
+	})
+
+	t.Run("属性の値は出さない", func(t *testing.T) {
+		t.Parallel()
+
+		saved := toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "aws_sqs_queue.dlq", "change": map[string]any{
+			"actions": []string{"update"},
+			"before":  map[string]any{"policy": "arn:aws:iam::111111111111:root"},
+			"after":   map[string]any{"policy": "secret-value"},
+		}}}})
+
+		out, err := changes(t, newHarness(t, nil, show(0, saved)))
+		require.NoError(t, err)
+		assert.Equal(t, "診断: kind=change; address=aws_sqs_queue.dlq; change=update; attributes=policy\n", out)
+	})
+
+	t.Run("保存した plan に no-op でない差分が1つも無ければ replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		saved := toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "aws_kms_key.dlq", "change": map[string]any{"actions": []string{"no-op"}}}}})
+
+		for name, body := range map[string]string{"no-op だけ": saved, "空の plan": "{}"} {
+			_, err := changes(t, newHarness(t, nil, show(0, body)))
+			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+
+	t.Run("変更に actions が無いか、知らない actions の組なら、前に読めた差分があっても replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		known := map[string]any{"address": "aws_sqs_queue.dlq", "change": update}
+		withKnown := func(bad map[string]any) string {
+			return toJSON(t, map[string]any{"resource_changes": []any{known, bad}})
+		}
+		actions := func(a ...string) map[string]any {
+			return map[string]any{"address": "a.b", "change": map[string]any{"actions": a}}
+		}
+
+		for name, body := range map[string]string{
+			"actions が空の配列":        withKnown(actions([]string{}...)),
+			"actions が null":       withKnown(actions()),
+			"外での変更の change が無い":    toJSON(t, map[string]any{"resource_drift": []any{known, map[string]any{"address": "a.b"}}}),
+			"change が無い":           withKnown(map[string]any{"address": "a.b"}),
+			"知らない action":          withKnown(actions("unknown")),
+			"空の文字列の action":        withKnown(actions("")),
+			"つないだ語の action":        withKnown(actions("delete-create")),
+			"カンマを含む要素":             withKnown(actions("delete,create")),
+			"カンマを含む要素（逆順）":         withKnown(actions("create,delete")),
+			"知らない組":                withKnown(actions("update", "update")),
+			"output の actions が無い": toJSON(t, map[string]any{"resource_changes": []any{known}, "output_changes": map[string]any{"o": map[string]any{"before": "a"}}}),
+		} {
+			_, err := changes(t, newHarness(t, nil, show(0, body)))
+			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+
+	t.Run("決めた actions の組は、どれも change の語で出す", func(t *testing.T) {
+		t.Parallel()
+
+		for want, a := range map[string][]string{
+			"create": {"create"}, "read": {"read"}, "update": {"update"}, "delete": {"delete"}, "forget": {"forget"},
+			"delete-create": {"delete", "create"}, "create-delete": {"create", "delete"},
+		} {
+			saved := toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": a}}}})
+
+			out, err := changes(t, newHarness(t, nil, show(0, saved)))
+			require.NoError(t, err, want)
+			assert.Equal(t, "診断: kind=change; address=a.b; change="+want+"\n", out, want)
+		}
+	})
+
+	t.Run("保存した plan を JSON として読めなければ replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for name, body := range map[string]string{
+			"JSON でない":   "not json",
+			"変更の欄が壊れている": `{"resource_changes":[{"address":"a.b","change":{"actions":["update"],"before":{"x":1,"y"},"after":{"x":2}}}]}`,
+		} {
+			_, err := changes(t, newHarness(t, nil, show(0, body)))
+			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+
+	t.Run("show が失敗すれば終了コードを出して replica.ErrTerraform", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := changes(t, newHarness(t, nil, show(1, "")))
+		require.ErrorIs(t, err, replica.ErrTerraform)
+		assert.Equal(t, "診断: kind=core; exit=1\n", out)
+	})
+
+	t.Run("show を起動できなければその error", func(t *testing.T) {
+		t.Parallel()
+
+		step := show(0, "")
+		step.Err = replica.ErrTerraform
+
+		_, err := changes(t, newHarness(t, nil, step))
+		require.ErrorIs(t, err, replica.ErrTerraform)
+	})
+}
+
+func Test_changedAttributes(t *testing.T) {
+	t.Parallel()
+
+	raw := func(t *testing.T, v any) json.RawMessage {
+		t.Helper()
+
+		return json.RawMessage(toJSON(t, v))
+	}
+
+	t.Run("値の違う属性と、after で決まらない属性を名前の順に返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := changedAttributes(&planChange{
+			Before:       raw(t, map[string]any{"b": 1, "a": "x", "same": []any{1}, "gone": 1}),
+			After:        raw(t, map[string]any{"b": 2, "a": "x", "same": []any{1}, "new": 1}),
+			AfterUnknown: raw(t, map[string]any{"a": false, "same": []any{false, map[string]any{"k": true}}}),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"b", "gone", "new", "same"}, got)
+	})
+
+	t.Run("大きな数を丸めずに比べ、null と欠けを区別する", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := changedAttributes(&planChange{
+			Before: json.RawMessage(`{"big":9007199254740992,"n":null,"same":1}`),
+			After:  json.RawMessage(`{"big":9007199254740993,"same":1}`),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"big", "n"}, got)
+	})
+
+	t.Run("同じなら空", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := changedAttributes(&planChange{Before: raw(t, map[string]any{"a": 1}), After: raw(t, map[string]any{"a": 1}), AfterUnknown: raw(t, map[string]any{"a": false})})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("before か after が object でなければ返さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]*planChange{
+			"作成":     {Before: raw(t, nil), After: raw(t, map[string]any{"a": 1})},
+			"削除":     {Before: raw(t, map[string]any{"a": 1}), After: raw(t, nil)},
+			"output": {Before: raw(t, "a"), After: raw(t, "b")},
+			"欄が無い":   {},
+		} {
+			got, err := changedAttributes(c)
+			require.NoError(t, err, name)
+			assert.Empty(t, got, name)
+		}
+	})
+
+	t.Run("before・after・after_unknown のどれかが壊れていれば replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		ok, broken := raw(t, map[string]any{}), json.RawMessage(`{"a":}`)
+		for name, c := range map[string]*planChange{
+			"before":        {Before: broken, After: ok},
+			"after":         {Before: ok, After: broken},
+			"after_unknown": {Before: ok, After: ok, AfterUnknown: broken},
+		} {
+			_, err := changedAttributes(c)
+			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+}
+
+func Test_decodeObject(t *testing.T) {
+	t.Parallel()
+
+	t.Run("数を json.Number のまま読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := decodeObject(json.RawMessage(`{"n":9007199254740993,"s":"a"}`), "before")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"n": json.Number("9007199254740993"), "s": "a"}, got)
+	})
+
+	t.Run("読めなければ replica.ErrResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for name, raw := range map[string]string{"壊れた object": `{"a":}`, "配列": "[1]", "空": ""} {
+			_, err := decodeObject(json.RawMessage(raw), "before")
+			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+}
+
+func Test_isPresent(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"object":        {`{"id":"x"}`, true},
+		"空の object":     {"{}", true},
+		"null":          {"null", false},
+		"前後に空白のある null": {" null\n", false},
+		"欄が無い":          {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, isPresent(json.RawMessage(tc.raw)))
+		})
+	}
+}
+
+func Test_isObject(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"object":         {`{"a":1}`, true},
+		"前に空白のある object": {" \n{}", true},
+		"null":           {"null", false},
+		"文字列":            {`"a"`, false},
+		"配列":             {"[]", false},
+		"空":              {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, isObject(json.RawMessage(tc.raw)))
+		})
+	}
+}
+
+func Test_hasTrue(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		v    any
+		want bool
+	}{
+		"true":              {true, true},
+		"false":             {false, false},
+		"無い":                {nil, false},
+		"配列の中の true":        {[]any{false, true}, true},
+		"配列が false だけ":      {[]any{false}, false},
+		"object の入れ子の true": {map[string]any{"a": map[string]any{"b": []any{true}}}, true},
+		"object が false だけ": {map[string]any{"a": false}, false},
+		"真偽でない値（文字列の true）": {"true", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, hasTrue(tc.v))
+		})
+	}
 }
 
 func Test_job_destroy(t *testing.T) {

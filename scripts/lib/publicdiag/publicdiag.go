@@ -23,7 +23,7 @@ type Field struct {
 
 // grammars の欄の名前は、この一覧に閉じる。
 var grammars = map[string]*regexp.Regexp{
-	"kind": regexp.MustCompile(`^(?:iam-deny|api-error|waiter|bpa-default-state|condition|core|cli|policy|unparsed|residue)$`),
+	"kind": regexp.MustCompile(`^(?:iam-deny|api-error|waiter|bpa-default-state|condition|core|cli|policy|unparsed|residue|change|drift)$`),
 	// 資源の種類と、KMS の鍵の状態（AWS の KeyState の語彙）。
 	"resource": regexp.MustCompile(`^(?:s3-bucket|kms-key|kms-alias|iam-role|log-group|log-delivery-source|log-delivery-destination|metric-alarm|cloudtrail-trail|vpc|subnet|route-table|security-group|vpc-endpoint|sns-topic|iam-policy|scheduler-schedule-group|scheduler-schedule|chatbot-slack-channel|sns-subscription|ecr-repository|config-recorder|config-delivery-channel|events-rule|events-target|sqs-queue)$`),
 	"state":    regexp.MustCompile(`^(?:Creating|Enabled|Disabled|PendingDeletion|PendingImport|PendingReplicaDeletion|Unavailable|Updating)$`),
@@ -44,6 +44,10 @@ var grammars = map[string]*regexp.Regexp{
 	"file":    regexp.MustCompile(`^(?:\.\./)*(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.tf$`),
 	"line":    regexp.MustCompile(`^[1-9][0-9]{0,5}$`),
 	"address": addressPattern,
+	// plan の資源の変更の action（Terraform の JSON の plan の actions を `-` でつないだものと、移動・取り込みだけの変更の move・import）と、before と after で違う最上位の属性の名前。
+	// attributes の長さは maxAttributes で限る。
+	"change":     regexp.MustCompile(`^(?:create|read|update|delete|delete-create|create-delete|forget|move|import)$`),
+	"attributes": regexp.MustCompile(`^[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*$`),
 	// Policy の規則の ID と名前空間。
 	"rule":      regexp.MustCompile(`^\[PLAN-[A-Z0-9]+-[0-9]{2}\]$`),
 	"namespace": regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){0,3}$`),
@@ -54,7 +58,7 @@ var grammars = map[string]*regexp.Regexp{
 }
 
 // order は、Format が欄を並べる順です。Valid はこの順を要求しない。
-var order = []string{"kind", "resource", "state", "time", "region", "source", "address", "file", "line", "summary", "service", "operation", "status", "code", "action", "reason", "rule", "namespace", "elapsed", "count", "exit", "masked"}
+var order = []string{"kind", "resource", "state", "time", "region", "source", "address", "change", "attributes", "file", "line", "summary", "service", "operation", "status", "code", "action", "reason", "rule", "namespace", "elapsed", "count", "exit", "masked"}
 
 var (
 	// identifierPattern は、文法に当たった後でも出さない識別子（12桁の数字のアカウント ID と、`@` を含むメール）。
@@ -83,6 +87,9 @@ const addressSegment = `[A-Za-z_][A-Za-z0-9_-]*(?:\[[0-9]{1,6}\]|\["[a-z][a-z0-9
 
 // maxAddress は、公開する address の長さの上限。
 const maxAddress = 512
+
+// maxAttributes は、公開する attributes の長さの上限。
+const maxAttributes = 1024
 
 // reasonTypes は、AccessDenied の文の policy の型の語と、公開する種類。
 var reasonTypes = map[string]string{
@@ -154,7 +161,7 @@ func Valid(line string) bool {
 func allowed(name, value string) bool {
 	g, ok := grammars[name]
 
-	return ok && (name != "address" || len(value) <= maxAddress) && g.MatchString(value) && !identifierPattern.MatchString(value)
+	return ok && (name != "address" || len(value) <= maxAddress) && (name != "attributes" || len(value) <= maxAttributes) && g.MatchString(value) && !identifierPattern.MatchString(value)
 }
 
 // SDK は、aws-sdk-go-v2 の error の文から、service・operation・status・code と、AccessDenied なら Action と理由の
