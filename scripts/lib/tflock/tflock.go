@@ -358,3 +358,19 @@ func sortedKeys[V any](m map[string]V) []string {
 
 	return keys
 }
+
+// IsRoot は、リポジトリ直下からの `/` 区切りの相対パスの形が root か（env/<x>、env/<x>/identity、usecases/<x>/reference）を
+// 返します（ADR-0604 決定5、ADR-0102 決定12）。root の lock だけを追跡し、root でない module の lock は init が置く写しです。
+func IsRoot(rel string) bool {
+	seg := strings.Split(rel, "/")
+	switch {
+	case len(seg) == 2 && seg[0] == "env":
+		return true
+	case len(seg) == 3 && seg[0] == "env" && seg[2] == "identity":
+		return true
+	case len(seg) == 3 && seg[0] == "usecases" && seg[2] == "reference":
+		return true
+	}
+
+	return false
+}
