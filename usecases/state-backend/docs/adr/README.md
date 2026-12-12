@@ -9,6 +9,7 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0001](0001-management-account-placement.md) | 管理アカウント自身の state Bucket を管理アカウントに置く | Accepted |
+| [0002](0002-service-state-backend.md) | サービス基盤のリポジトリの state と出力の Bucket と鍵を、専用の internal module で払い出す | Accepted |
 
 ### 01 state の保護
 

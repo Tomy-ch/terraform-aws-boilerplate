@@ -49,6 +49,7 @@ include .makefiles/terraform/infra-code.mk
 include .makefiles/terraform/resource-order.mk
 include .makefiles/terraform/layer.mk
 include .makefiles/terraform/root.mk
+include .makefiles/terraform/policy-timeout.mk
 include .makefiles/terraform/policy.mk
 include .makefiles/terraform/check-plan.mk
 include .makefiles/terraform/partitions-drift.mk

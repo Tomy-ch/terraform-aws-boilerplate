@@ -14,57 +14,20 @@ const (
 	opaVersion      = "Version: 1.21.1\nBuild Commit: x\nRego Version: v1\n"
 )
 
-func Test_versionLine(t *testing.T) {
+func Test_readOutput(t *testing.T) {
 	t.Parallel()
 
-	t.Run("prefix で始まる最初の行の残りを返す", func(t *testing.T) {
-		t.Parallel()
-		got, ok := versionLine("Conftest: 0.71.1\nOPA: 1.21.1\n", "OPA:")
-		require.True(t, ok)
-		assert.Equal(t, "1.21.1", got)
-	})
-
-	t.Run("prefix を行の途中に含む行は当たらず、行頭の行を返す", func(t *testing.T) {
-		t.Parallel()
-		got, ok := versionLine("Rego Version: v1\nVersion: 1.21.1\n", "Version:")
-		require.True(t, ok)
-		assert.Equal(t, "1.21.1", got)
-	})
-
-	t.Run("値の無い行は当たらない", func(t *testing.T) {
-		t.Parallel()
-		_, ok := versionLine("OPA:\n", "OPA:")
-		assert.False(t, ok)
-	})
-
-	t.Run("行が無ければ当たらない", func(t *testing.T) {
-		t.Parallel()
-		_, ok := versionLine("Conftest: 0.71.1\n", "OPA:")
-		assert.False(t, ok)
-	})
-}
-
-func Test_readVersion(t *testing.T) {
-	t.Parallel()
-
-	t.Run("ファイルの版の行を返す", func(t *testing.T) {
+	t.Run("ファイルの中身を返す", func(t *testing.T) {
 		t.Parallel()
 		dir := tree(t, map[string]string{"v.txt": opaVersion})
-		got, err := readVersion(filepath.Join(dir, "v.txt"), "Version:")
+		got, err := readOutput(filepath.Join(dir, "v.txt"))
 		require.NoError(t, err)
-		assert.Equal(t, "1.21.1", got)
-	})
-
-	t.Run("空のファイルは errRead（道具を起動できなかった）", func(t *testing.T) {
-		t.Parallel()
-		dir := tree(t, map[string]string{"v.txt": ""})
-		_, err := readVersion(filepath.Join(dir, "v.txt"), "Version:")
-		require.ErrorIs(t, err, errRead)
+		assert.Equal(t, opaVersion, got)
 	})
 
 	t.Run("ファイルが無ければ errRead", func(t *testing.T) {
 		t.Parallel()
-		_, err := readVersion(filepath.Join(t.TempDir(), "none"), "Version:")
+		_, err := readOutput(filepath.Join(t.TempDir(), "none"))
 		require.ErrorIs(t, err, errRead)
 	})
 }

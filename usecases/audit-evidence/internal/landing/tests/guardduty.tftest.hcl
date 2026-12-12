@@ -145,9 +145,10 @@ run "bucket_policy" {
       { Sid = "DenyGuardDutyUnencryptedObjectUploads", Effect = "Deny", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } } },
       { Sid = "DenyGuardDutyIncorrectEncryptionHeader", Effect = "Deny", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } } },
       { Sid = "AWSGuardDutyGetBucketLocation", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:GetBucketLocation", Resource = var.landing, Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
+      { Sid = "AWSGuardDutyListBucket", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:ListBucket", Resource = var.landing, Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
       { Sid = "AWSGuardDutyWrite", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/AWSLogs/444444444444/GuardDuty/*", Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
     ]
-    error_message = "GuardDuty の受けの Bucket Policy が、folder を書く role を folder の key に限った例外の Deny と、GuardDuty の Deny 2文と Allow 2文になっていません（audit-evidence/ADR-0106 決定6、ADR-0102 決定1・2）。"
+    error_message = "GuardDuty の受けの Bucket Policy が、folder を書く role を folder の key に限った例外の Deny と、GuardDuty の Deny 2文と Allow 3文になっていません（audit-evidence/ADR-0106 決定6、ADR-0102 決定1・2）。"
   }
 }
 
@@ -156,7 +157,7 @@ run "document_known_at_plan" {
   command = plan
 
   assert {
-    condition     = length(jsondecode(aws_s3_bucket_policy.this.policy).Statement) == 8
+    condition     = length(jsondecode(aws_s3_bucket_policy.this.policy).Statement) == 9
     error_message = "GuardDuty の受けの Bucket Policy の文書が plan の時点で決まっていません。"
   }
 }
