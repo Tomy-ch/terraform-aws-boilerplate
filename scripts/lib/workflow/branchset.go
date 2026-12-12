@@ -25,14 +25,16 @@ var GeneratedRefPaths = []string{
 var (
 	// SetMarker は、生成する行の印。行末のコメントとして置く。1つ目の部分一致が集合の名前である。
 	SetMarker = regexp.MustCompile(`#\s*branch-set:\s*(\S+)\s*$`)
+	// refContext は RefContext の式です。ContainsSet と PrefixGroup も同じ式を埋め込む。
+	refContext = `(?i:github\.(?:` + strings.ReplaceAll(strings.Join(GeneratedRefPaths, "|"), ".", `\.`) + `))\b`
 	// RefContext は、生成する項が名指せる ref の context。Actions の式は context と property の名前の大文字小文字を
 	// 区別しないので、ここも区別しない。
-	RefContext = regexp.MustCompile(`(?i:github\.(?:` + strings.ReplaceAll(strings.Join(GeneratedRefPaths, "|"), ".", `\.`) + `))\b`)
+	RefContext = regexp.MustCompile(refContext)
 	// ContainsSet は、完全一致の集合を名指す項 contains(fromJSON('[...]'), <ref>)。1つ目の部分一致が配列の字面、
 	// 2つ目が ref の context である。
-	ContainsSet = regexp.MustCompile(`contains\(fromJSON\('(\[[^']*\])'\),\s*(` + RefContext.String() + `)\)`)
+	ContainsSet = regexp.MustCompile(`contains\(fromJSON\('(\[[^']*\])'\),\s*(` + refContext + `)\)`)
 	// PrefixGroup は、前方一致の集合を名指す項 (startsWith(<ref>, '<prefix>') || ...)。
-	PrefixGroup = regexp.MustCompile(`\(startsWith\((` + RefContext.String() + `),\s*'[^']*'\)(?:\s*\|\|\s*startsWith\((?:` + RefContext.String() + `),\s*'[^']*'\))*\)`)
+	PrefixGroup = regexp.MustCompile(`\(startsWith\((` + refContext + `),\s*'[^']*'\)(?:\s*\|\|\s*startsWith\((?:` + refContext + `),\s*'[^']*'\))*\)`)
 )
 
 // StripComment は、YAML の1行をコードと行末のコメント（空白と `#` から始まる部分）へ分けます。引用符の中の

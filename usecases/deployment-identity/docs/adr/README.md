@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | [0001](0001-ci-roles-in-management-account.md) | 管理アカウントに、IAM を変更できる CI の role を置く | Accepted |
 | [0002](0002-account-prerequisite-service-linked-roles.md) | workload root の usecase が前提にする service-linked role を、identity root で先に作る | Accepted |
+| [0003](0003-service-ci-roles.md) | サービス基盤のリポジトリの CI の role と boundary を、dev・stg・prd・sandbox の identity root で払い出す | Accepted |
 
 ### 01 信頼条件
 
