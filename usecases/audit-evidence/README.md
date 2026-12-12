@@ -61,7 +61,7 @@ supported:
 - 組織の trail（管理アカウントが所有する1本）の配信の保管
 - AWS Config の配信の保管（受けの Bucket で受け、アカウントごとの prefix で保管庫へ複製する）
 - GuardDuty の finding の書き出しの保管（委任管理者のリージョンごとの detector が GuardDuty の受けの Bucket の `AWSLogs/<委任管理者のアカウント>/GuardDuty/` へ書き、保管庫へ複製する）
-- 複製に失敗した Config の版を、人が S3 Batch Replication の job で保管庫へ運ぶこと（`make setup-audit-evidence-config-replication-retry`。[`docs/setup/audit-evidence.md`](../../docs/setup/audit-evidence.md)）
+- 複製に失敗した Config と GuardDuty の版を、人が S3 Batch Replication の job で保管庫へ運ぶこと（`make setup-audit-evidence-config-replication-retry`・`make setup-audit-evidence-guardduty-replication-retry`。[`docs/setup/audit-evidence.md`](../../docs/setup/audit-evidence.md)）
 - log-archive での COMPLIANCE の保持と、sandbox での GOVERNANCE の1日の保持
 - Bucket の S3 サーバーアクセスログの CloudWatch Logs への配送
 - 配信の途絶の通知
@@ -127,7 +127,7 @@ mock では検出できない故障モードと、それを見るもの:
 - Config がアカウントごとの文で受けの Bucket へ配信できること —— 複製は見ない（Config を置かない）。log-archive で人が同じ入口で
 - 受けの Bucket から保管庫へ複製が届くこと（trust に条件を付けない複製の role と、Key Policy の Action の組で）。replica の retain-until-date の起点と所有、request metrics の `PutRequests` が replica を数えるか —— 複製は、複製のルール・2つの role・その role を名指す Key Policy の作成が通ることだけを見る（Integration）。受けの Bucket に object が流れないので、複製が届くことは見ない。log-archive で人が同じ入口で。`PutRequests` が replica を数えるかは、どこも見ない
 - 複製の metrics が出て、複製の alarm が欠けた data を前の状態のまま読むこと —— 複製は alarm の作成だけを見る（Integration）。metrics と状態は、log-archive で人が同じ入口で
-- S3 Batch Replication の job が、生成した manifest で `FAILED` の版を運ぶこと —— 複製は見ない。人が `make setup-audit-evidence-config-replication-retry-check` で
+- S3 Batch Replication の job が、生成した manifest で `FAILED` の版を運ぶこと —— 複製は見ない。人が `make setup-audit-evidence-config-replication-retry-check`（GuardDuty の受けの Bucket は `make setup-audit-evidence-guardduty-replication-retry-check`）で、その入口が作った最新の job が `Complete` で、失敗した task が無く、運んだ版が1件以上在ることを読む。運んだ版の replica が保管庫に在ることは、入口は見ない
 - 配信された object に既定の保持（mode と retain-until-date）が付くこと —— 複製は、fixture の trail が配信した版の保持が GOVERNANCE で、期限が最終更新から1日であることを見る（Integration）。COMPLIANCE・365日は、log-archive で人が同じ入口で
 - 削除・サービスでない主体の書き込み・保持の延長・別の mode・hold が実 API で拒まれること —— 複製が、2つの Bucket へのサービスでない主体の書き込みと TLS でない要求（対照は https の同じ要求）、配信された版への legal hold の書き込み・保持の延長・版の削除・bypass を付けた版の削除・別の mode が、resource-based policy の明示の Deny で拒まれることを見る（Integration）。どの文が効いたかは見ない（文の Action と条件は Unit と Policy が持つ）。版を指定しない削除と、`PutObject` に hold の header を載せる経路は試さない
 - lifecycle の失効が Bucket Policy の Deny に当たらず、保持の後に版と delete marker が消えること —— 見ない。保持と失効に日数が掛かり、実行ごとに作って消す複製と両立しない
@@ -152,7 +152,6 @@ mock では検出できない故障モードと、それを見るもの:
 - replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、複製の遅れの分だけ現行の版が保持の切れる前に delete marker で隠れる。版は消えない
 - `FAILED` の版が自動で保管庫へ届くこと。人が Batch Replication の job を作るまで受けの Bucket に残る。job は完了の report を保存しない
 - `writers.guardduty.detectors` のリージョンを減らす変更が、そのままで apply できること。外したリージョンの folder の削除は Bucket Policy の削除の Deny に当たるので、その folder を `removed`（`destroy = false`）で管理から外す変更と一緒に当てる
-- GuardDuty の受けの Bucket の `FAILED` の版を運ぶ人の入口。`make setup-audit-evidence-config-replication-retry` は Config の受けの Bucket だけを扱う（audit-evidence/ADR-0106 決定8 の入口のうち、GuardDuty の受けの Bucket の分は無い）
 - Batch Replication の role が保管庫の inventory の設定を書けないこと。`protect-log-vault` は inventory の文でその role を例外にし、その role の IAM の権限と boundary が拒む
 - `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。log-archive の root の配線のテストは、集合が使うリージョン（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) 決定8）の写しの ap-northeast-1 と us-east-1 とちょうど一致することまでを見る。security の側の委任管理者の指定の集合とは突き合わせない
 - GuardDuty の finding が保管庫に届くこと。書けることは確かめていない（上の故障モード）

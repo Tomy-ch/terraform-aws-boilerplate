@@ -28,7 +28,7 @@ const (
 // 書き出し先の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ集合と
 // 違う宣言を、読めたものとして進めない）。
 func readExportRegions(o options) ([]string, error) {
-	body, err := parseFile(o.readFile, path.Join(o.usecase, exportFile))
+	body, merged, err := parseWithRegions(o, exportFile)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func readExportRegions(o options) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, exportResource+" の for_each が var."+exportRegionsVariable+" でないか、region が each.key ではありません")
 	}
 
-	regions, err := moduleRegions(o, body, module, exportRegionsVariable)
+	regions, err := moduleRegions(o, merged, module, exportRegionsVariable)
 	if err != nil {
 		return nil, err
 	}
@@ -94,17 +94,17 @@ type exportRegion struct {
 	destinations []publishingDestination
 }
 
-// vaultARN は、audit-evidence の保管庫の ARN（audit-evidence の README の名前の規則
-// `<project>-log-archive-audit-<account>-<region>-an`。env/security が書き出し先へ渡す値と同じ組み方）。partition は、
-// 書き出し先を置く partition（modules/default-regions の used_by_partition の aws）である。
-func vaultARN(project, logArchive, region string) string {
-	return "arn:aws:s3:::" + project + "-log-archive-audit-" + logArchive + "-" + region + "-an"
+// destinationBucketARN は、書き出し先の宛先の、audit-evidence の GuardDuty の受けの Bucket の ARN（audit-evidence の README の
+// 名前の規則 `<project>-log-archive-audit-gd-<account>-<region>-an`。env/security が書き出し先へ渡す値と同じ組み方）。
+// partition は、書き出し先を置く partition（modules/default-regions の used_by_partition の aws）である。
+func destinationBucketARN(project, logArchive, region string) string {
+	return "arn:aws:s3:::" + project + "-log-archive-audit-gd-" + logArchive + "-" + region + "-an"
 }
 
-// healthy は、detector がちょうど1つで、書き出し先がちょうど1つ在り、それが vault へ書き出せている状態か。
-func (r exportRegion) healthy(vault string) bool {
+// healthy は、detector がちょうど1つで、書き出し先がちょうど1つ在り、それが dest へ書き出せている状態か。
+func (r exportRegion) healthy(dest string) bool {
 	return len(r.detectors) == 1 && len(r.destinations) == 1 &&
-		r.destinations[0].status == publishingStatus && r.destinations[0].destinationARN == vault
+		r.destinations[0].status == publishingStatus && r.destinations[0].destinationARN == dest
 }
 
 // readDestination は、応答に Status が無ければ errAWSResponse を返す。
@@ -174,7 +174,7 @@ func readExportRegion(c *client, region string) (exportRegion, error) {
 	return r, nil
 }
 
-func describeExport(r exportRegion, vault string) string {
+func describeExport(r exportRegion, dest string) string {
 	switch {
 	case len(r.detectors) != 1:
 		return fmt.Sprintf("%s: GuardDuty の detector が %d 個（1つのはず）", r.region, len(r.detectors))
@@ -187,8 +187,8 @@ func describeExport(r exportRegion, vault string) string {
 	d := r.destinations[0]
 	line := fmt.Sprintf("%s: 書き出し先 %s が %s", r.region, d.destinationARN, d.status)
 
-	if d.destinationARN != vault {
-		line += "（期待する保管庫の ARN と一致しない）"
+	if d.destinationARN != dest {
+		line += "（期待する GuardDuty の受けの Bucket の ARN と一致しない）"
 	}
 
 	if d.failureStart > 0 {
@@ -199,7 +199,7 @@ func describeExport(r exportRegion, vault string) string {
 }
 
 // checkFindingExport は、使うリージョンの各リージョンに detector と書き出し先が1つずつ在り、状態が PUBLISHING で、宛先の ARN が
-// 保管庫の ARN と一致することを、読み取りだけで確かめる（security-tooling/ADR-0104）。保管庫の object は読まない。
+// GuardDuty の受けの Bucket の ARN と一致することを、読み取りだけで確かめる（security-tooling/ADR-0104）。object は読まない。
 func checkFindingExport(o options, c *client, w io.Writer) error {
 	if err := requireSecurityAccount(o, c); err != nil {
 		return err
@@ -220,7 +220,7 @@ func checkFindingExport(o options, c *client, w io.Writer) error {
 		return xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+auditEnv+" がありません")
 	}
 
-	vault := vaultARN(o.project, logArchive, o.region)
+	dest := destinationBucketARN(o.project, logArchive, o.region)
 
 	regions, err := readExportRegions(o)
 	if err != nil {
@@ -237,7 +237,7 @@ func checkFindingExport(o options, c *client, w io.Writer) error {
 			continue
 		}
 
-		r.check(s.healthy(vault), describeExport(s, vault))
+		r.check(s.healthy(dest), describeExport(s, dest))
 	}
 
 	return r.result()

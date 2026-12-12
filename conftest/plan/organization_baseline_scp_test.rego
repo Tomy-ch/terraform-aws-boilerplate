@@ -1120,13 +1120,24 @@ test_pass_baseline_stop_follows_project if {
 	baseline_clean(replace_rc(baseline_rcs(statements), change(baseline_address, "aws_organizations_policy", after)))
 }
 
-test_violation_baseline_stop_missing_action if {
-	every i, s in valid_statements {
-		every a in s.Action {
-			got := baseline_violations(swap(i, with_actions(s, [x | some x in s.Action; x != a])))
-			got == {r6(i, set(), {lower(a)}), r7(lower(a))}
-		}
+# 文 i から Action を1つずつ欠くと、その Action についての 09 の2つ（文の Action の一覧との不一致と、全体での拒否の欠け）だけになる。
+baseline_stop_missing_action(i) if {
+	s := valid_statements[i]
+	every a in s.Action {
+		got := baseline_violations(swap(i, with_actions(s, [x | some x in s.Action; x != a])))
+		got == {r6(i, set(), {lower(a)}), r7(lower(a))}
 	}
+}
+
+test_violation_baseline_stop_missing_action if {
+	count(valid_statements) == 2
+	valid_statements[0].Sid == "DenyBaselineStop"
+	baseline_stop_missing_action(0)
+}
+
+test_violation_baseline_config_stop_missing_action if {
+	valid_statements[1].Sid == "DenyBaselineConfigStop"
+	baseline_stop_missing_action(1)
 }
 
 test_violation_baseline_stop_config_action_in_both if {
@@ -1916,13 +1927,26 @@ test_violation_detection_extra_operator_narrows if {
 macie_index := count(detection_statements) - 1
 
 # Macie の Action を1つずつ外し、外した Action だけが名指されることを見る（1つでも残れば黙る回帰を落とす）。
-test_violation_detection_each_macie_action_missing if {
+# Macie の文の Action のうち、添字が from 以上 to 未満のものを1つずつ欠くと、その Action を名指す 12 になる。
+detection_macie_action_missing(from, to) if {
 	s := detection_statements[macie_index]
 	s.Sid == "Macie"
-	every a in s.Action {
+	part := array.slice(s.Action, from, to)
+	count(part) > 0
+	every a in part {
 		stmts := detection_with(macie_index, with_key(s, "Action", [x | some x in s.Action; x != a]))
 		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を any について拒んでいません", [lower(a)]))
 	}
+}
+
+macie_half := floor(count(detection_statements[macie_index].Action) / 2)
+
+test_violation_detection_macie_action_missing_first_half if {
+	detection_macie_action_missing(0, macie_half)
+}
+
+test_violation_detection_macie_action_missing_second_half if {
+	detection_macie_action_missing(macie_half, count(detection_statements[macie_index].Action))
 }
 
 test_violation_detection_wildcard_outside_detection_services_in_macie if {
