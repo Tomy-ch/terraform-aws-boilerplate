@@ -134,7 +134,7 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 ### 3.6 GuardDuty の finding の書き出し先を確かめる
 
-security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ることを、log-archive の read-only の profile で確かめておく（どちらも 404 でなく読めること）。
+security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ることを、log-archive の read-only の profile で確かめておく（どちらも 404 でなく読めること）。受けの Bucket の Bucket Policy（`aws s3api get-bucket-policy`）に、GuardDuty の Allow の `AWSGuardDutyGetBucketLocation`・`AWSGuardDutyListBucket`・`AWSGuardDutyWrite` の3文が在ることも読む（audit-evidence/ADR-0102 決定2）。
 
 ```sh
 aws s3api head-object --profile <log-archive の read-only の profile> --bucket <project>-log-archive-audit-gd-<log-archive のアカウント>-<region>-an --key AWSLogs/<security のアカウント>/GuardDuty/<region>/
