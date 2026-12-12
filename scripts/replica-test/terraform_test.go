@@ -588,7 +588,7 @@ func Test_job_driftChanges(t *testing.T) {
 		assert.Equal(t, "診断: kind=change; address=output.alarm_names; change=update\n", out)
 	})
 
-	t.Run("actions が no-op でも、移動は move、取り込みは import として出す", func(t *testing.T) {
+	t.Run("actions が no-op でも、address の違う移動は move、取り込みは import として出す", func(t *testing.T) {
 		t.Parallel()
 
 		noop := map[string]any{"actions": []string{"no-op"}, "before": map[string]any{"a": 1}, "after": map[string]any{"a": 1}}
@@ -598,6 +598,7 @@ func Test_job_driftChanges(t *testing.T) {
 			map[string]any{"address": "aws_sqs_queue.new", "previous_address": "aws_sqs_queue.old", "change": noop},
 			map[string]any{"address": "aws_sqs_queue.imported", "change": importing},
 			map[string]any{"address": "aws_sqs_queue.same", "change": notImporting},
+			map[string]any{"address": "aws_sqs_queue.here", "previous_address": "aws_sqs_queue.here", "change": noop},
 		}})
 
 		out, err := changes(t, newHarness(t, nil, show(0, saved)))
@@ -630,20 +631,45 @@ func Test_job_driftChanges(t *testing.T) {
 		}
 	})
 
-	t.Run("変更に actions が無いか、知らない actions の組なら replica.ErrResponse", func(t *testing.T) {
+	t.Run("変更に actions が無いか、知らない actions の組なら、前に読めた差分があっても replica.ErrResponse", func(t *testing.T) {
 		t.Parallel()
 
+		known := map[string]any{"address": "aws_sqs_queue.dlq", "change": update}
+		withKnown := func(bad map[string]any) string {
+			return toJSON(t, map[string]any{"resource_changes": []any{known, bad}})
+		}
+		actions := func(a ...string) map[string]any {
+			return map[string]any{"address": "a.b", "change": map[string]any{"actions": a}}
+		}
+
 		for name, body := range map[string]string{
-			"actions が空":           toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": []string{}}}}}),
-			"change が無い":           toJSON(t, map[string]any{"resource_drift": []any{map[string]any{"address": "a.b"}}}),
-			"output の actions が無い": toJSON(t, map[string]any{"output_changes": map[string]any{"o": map[string]any{"before": "a"}}}),
-			"知らない action":          toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": []string{"unknown"}}}}}),
-			"空の文字列の action":        toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": []string{""}}}}}),
-			"つないだ語の action":        toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": []string{"delete-create"}}}}}),
-			"知らない組":                toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": []string{"update", "update"}}}}}),
+			"actions が空":           withKnown(actions()),
+			"change が無い":           withKnown(map[string]any{"address": "a.b"}),
+			"知らない action":          withKnown(actions("unknown")),
+			"空の文字列の action":        withKnown(actions("")),
+			"つないだ語の action":        withKnown(actions("delete-create")),
+			"カンマを含む要素":             withKnown(actions("delete,create")),
+			"カンマを含む要素（逆順）":         withKnown(actions("create,delete")),
+			"知らない組":                withKnown(actions("update", "update")),
+			"output の actions が無い": toJSON(t, map[string]any{"resource_changes": []any{known}, "output_changes": map[string]any{"o": map[string]any{"before": "a"}}}),
 		} {
 			_, err := changes(t, newHarness(t, nil, show(0, body)))
 			require.ErrorIs(t, err, replica.ErrResponse, name)
+		}
+	})
+
+	t.Run("決めた actions の組は、どれも change の語で出す", func(t *testing.T) {
+		t.Parallel()
+
+		for want, a := range map[string][]string{
+			"create": {"create"}, "read": {"read"}, "update": {"update"}, "delete": {"delete"}, "forget": {"forget"},
+			"delete-create": {"delete", "create"}, "create-delete": {"create", "delete"},
+		} {
+			saved := toJSON(t, map[string]any{"resource_changes": []any{map[string]any{"address": "a.b", "change": map[string]any{"actions": a}}}})
+
+			out, err := changes(t, newHarness(t, nil, show(0, saved)))
+			require.NoError(t, err, want)
+			assert.Equal(t, "診断: kind=change; address=a.b; change="+want+"\n", out, want)
 		}
 	})
 

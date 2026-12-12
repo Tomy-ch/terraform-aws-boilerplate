@@ -232,14 +232,15 @@ func (j *job) driftChanges(planFile string) error {
 	}
 
 	shown := 0
-	// moved は previous_address を持つ変更、resource は output でない変更（output の値の key は属性の名前でない）。
+	// moved は address と違う previous_address を持つ変更、resource は output でない変更（output の値の key は属性の名前でない）。
 	emit := func(kind, address string, moved, resource bool, c *planChange) error {
 		if c == nil {
 			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更に change が無い")
 		}
 
+		// 要素の中のカンマは、つないだ後に組の区切りと見分けられない。
 		action, ok := planActions[strings.Join(c.Actions, ",")]
-		if !ok {
+		if !ok || slices.ContainsFunc(c.Actions, func(a string) bool { return strings.Contains(a, ",") }) {
 			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更の actions を読めない")
 		}
 
@@ -283,7 +284,7 @@ func (j *job) driftChanges(planFile string) error {
 	}
 
 	for _, rc := range plan.ResourceChanges {
-		if err := emit("change", rc.Address, rc.PreviousAddress != "", true, rc.Change); err != nil {
+		if err := emit("change", rc.Address, rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address, true, rc.Change); err != nil {
 			return err
 		}
 	}
