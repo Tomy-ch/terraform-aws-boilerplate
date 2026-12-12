@@ -7,7 +7,7 @@ partition ごとの、AWS が既定で有効とするリージョン（opt-in �
 | 出力 | 値 | 使う側 |
 | --- | --- | --- |
 | `by_partition` | partition を key にした、既定で有効なリージョンの set。`aws` の17だけを持つ | `account-baseline`（Config の記録の外のリージョンごとの設定の `for_each` と `region = each.key`）、`deployment-identity`（CI の role の `aws:RequestedRegion` の Deny と `ec2:Region` の条件）、`organization-baseline`（対応する partition の確かめ）、`audit-evidence`（GuardDuty の書き出しのリージョンが opt-in でないことの確かめ） |
-| `used_by_partition` | partition を key にした、使うリージョン（入力 `home_region` と us-east-1）の set。`aws` だけを持つ | `organization-baseline`（`deny-enable-region` の `DenyUnusedRegions` の `aws:RequestedRegion`、`organization_admin` の Deny、委任管理者の指定）、`account-baseline`（Config の記録）、`security-tooling`（GuardDuty の finding の書き出し先の `for_each`） |
+| `used_by_partition` | partition を key にした、使うリージョン（入力 `home_region` と us-east-1）の set。`aws` だけを持つ | `organization-baseline`（`deny-enable-region` の `DenyUnusedRegions` の `aws:RequestedRegion`、`organization_admin` の Deny、委任管理者の指定）、`account-baseline`（Config の記録） |
 
 入力は `home_region`（必須。呼ぶ側の provider のリージョン。`data.aws_region` の値を渡す）だけで、集合そのものは入力にしない。`make egress-check` は、`home_region` に渡した `data.aws_region.<name>.region` を root の aws の provider の region として解く
 
