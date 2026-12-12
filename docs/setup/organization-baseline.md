@@ -12,7 +12,7 @@
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。3.16 の `inspector-status` と `inspector-check` は security のアカウントの `<project>-read-only` の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に、`inspector-member-status` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。`inspector-status` と `inspector-member-status` は判定の記号を出さない観測である。3.17 の `guardduty-check` は管理アカウントの profile を、`guardduty-member-check` は対象のアカウント（メンバーか管理アカウント）の `<project>-read-only` の profile を `PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` と 3.18 の `deny-probe` は、sandbox のアカウントの break-glass の role の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。3.16 の `inspector-status` と `inspector-check` は security のアカウントの `<project>-read-only` の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に、`inspector-member-status` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。`inspector-status` と `inspector-member-status` は判定の記号を出さない観測である。3.17 の `guardduty-check` は管理アカウントの profile を、`guardduty-member-check` は対象のアカウント（メンバーか管理アカウント）の `<project>-read-only` の profile を `PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
@@ -178,13 +178,13 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging で試している policy（`local.attachments` の PolicyStaging の一覧）に EC2 の declarative policy が在るときは、移すと sandbox にその値が新しく置かれるので、昇格の前に sandbox について account status report を見る（3.15）。最終の付け先に Sandbox を含む policy の写しは、sandbox に既に効いているので当たらない。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く、組織で有効にした型（`usecases/organization-baseline/internal/organization/main.tf` の `enabled_policy_types`）の policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging で試している policy（`local.attachments` の PolicyStaging の一覧）に EC2 の declarative policy が在るときは、移すと sandbox にその値が新しく置かれるので、昇格の前に sandbox について account status report を見る（3.15）。最終の付け先に Sandbox を含む policy の写しは、sandbox に既に効いているので当たらない。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く、組織で有効にした型（`usecases/organization-baseline/internal/organization/main.tf` の `enabled_policy_types`）の policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。Root と sandbox のアカウントに直接付く policy も、宣言（Root の付けと、立ち上げ中でないときのメンバーごとの付け）と一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
 
    ```sh
    make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
    ```
 
-2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションで、そのアカウントの ID が、管理アカウントが組織へ共有するアカウントの ID の parameter の `sandbox` の ID と一致しなければ、1つも打たずに止まる。アカウントの名前は組織をまたいで一意でないので、ID で照らす。ID は出さない
+2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を打つ。要求と打たない理由の一覧は 3.18 の入口と共有で、文の宣言の Action の項目ごとに、打つ要求か打たない理由のちょうど一方を持つ。打つ前に、管理アカウントの profile で、管理アカウントの組織の sandbox が試しの資格情報のアカウントであることと、1 と同じ配置を確かめ直し、崩れているか読めなければ1つも打たずに 0 以外で終わる。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションで、そのアカウントの ID が、管理アカウントが組織へ共有するアカウントの ID の parameter の `sandbox` の ID と一致しなければ、1つも打たずに止まる。アカウントの名前は組織をまたいで一意でないので、ID で照らす。ID は出さない
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
    - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Macie の findings filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role（CloudTrail の role の名前の形をした名前と、Config が引き受ける role の名前。どちらも無い inline policy を名指す）・default の event bus の rule を名指す）である。Macie の findings filter は、要求と同じ ID の filter が無いことを直前に読み取り（ID は UUID の形。公式の原文は形を述べず、Macie が有効な sandbox で、UUID の形は `ResourceNotFoundException`、hyphen の無い 32 桁の hex は `ValidationException` を返した。2026-12-12 の観測）、確かめられなければ要求を打たず、試していないと出す。Macie が有効でないアカウントでは、その読み取りが `An error occurred (AccessDeniedException) when calling the GetFindingsFilter operation: Macie is not enabled.` を返す（2026-12-11 に、sandbox の `<project>-read-only` の profile で、使うリージョンの2つで同じ文を観測した）。入口は、読み取りが `GetFindingsFilter` の `ResourceNotFoundException` のときと、失敗の最初の行（空白だけの行を除く）がこの文とちょうど一致するとき（前後の空白と、行の頭の aws CLI の前置き `aws: [ERROR]:` の有無は許す）だけ filter が無いと読む。権限不足の AccessDeniedException と、ほかの失敗では打たない。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す。前提の読み取りの失敗を対象が無いことの根拠にするのは、失敗の error code と操作の名前が、無いことを示すものとちょうど一致するときだけである。Security Hub の集約は、sandbox で Security Hub が有効でないとき（集約の読み取りが `InvalidAccessException` で、`describe-hub` の失敗の最初の行（空白だけの行を除く）が、sandbox のアカウントが Security Hub CSPM に入っていないことを示す aws CLI の文とちょうど一致する。前後の空白、行の頭の前置き `aws: [ERROR]:`、末尾の句点の有無は許す）も、集約は在りえないので無いと読んで打つ。Security Hub が有効なのに集約を読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
@@ -192,7 +192,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
    - PolicyStaging で試している SCP の文が無いとき（どの文も試さない理由を持つか、PolicyStaging に SCP が付かないとき）は、要求を1つも打たず、資格情報が sandbox の break-glass の role のセッションであることと、アカウントが ACTIVE の sandbox で、parameter の `sandbox` のアカウントであることの `✅`・`❌` の行と、試さない文と policy の一覧を出し、「PolicyStaging の SCP の拒否を試す要求はありません」で 2 で終わる。前提の行と一覧は、3 と 5 に使う。前提が `❌` のときも 2 で終わり、最後の行に前提が成り立たないことを添える。アカウントの情報か parameter を読めなければ、その行を `❌` にし、読み取りの失敗を最後の行に出して 2 で終わる
 
    ```sh
-   make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
+   make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile> ORG_PROFILE=<管理アカウントの profile>
    ```
 
 3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の `sandbox-apply` が緑になることで確かめる（[member-bootstrap 手順書](member-bootstrap.md) の 3.3）。見るのは、1 の確認の後から 4 の昇格の apply の前までに走った `sandbox-apply` である。sandbox を移す変更を運ぶ昇格の Pull Request の `sandbox-apply` は、移す apply より前に走るので数えない。4 の変更を運ぶ昇格の Pull Request の `sandbox-apply` は、1 の確認の後に走ったものに限り数える（先に走っていれば、1 の確認の後に走らせ直す）
@@ -525,3 +525,29 @@ GuardDuty の有効化の policy（`guardduty-enablement`）は、Inspector の 
 5. 付け先を変える Pull Request に書くもの: 1 と 3 の出力（行を落とさずに）、apply の終わりの時刻と、アカウントごとに初めて `✅` になった時刻。Sandbox に先に付けた回の記録と、残りの付け先へ広げた回の記録は分けて書く
 
 sandbox を PolicyStaging へ移している間（3.7）は、policy は PolicyStaging の写しの付けで sandbox に効き続ける。その間に `guardduty-check` を打つと、sandbox の実効の policy（写しから継いだもの）を見られる。sandbox が宣言の OU（Sandbox）に居ないので、置き場の行は `❌` になる。`guardduty-member-check` が見るのは、その時点の detector と保護プランの値だけである。policy を外しても有効な状態は残るので、`✅` でも、`deny-detection-stop` の下で policy が有効にしたことは示さない。
+
+### 3.18 sandbox に効く SCP が拒むことを、通常の配置で確かめる
+
+最終の付け先に Sandbox を含む SCP と、Root に付く SCP と、メンバーアカウントごとに付く SCP（sandbox が `bootstrapping` に無いとき）の文が、例外に入らない主体の要求を実際に拒むことを確かめる（organization-baseline/ADR-0101 決定11）。所有者が、sandbox の break-glass の role の profile（3.7 手順2 と同じ形）で行う。break-glass の使用なので通知が届く。使った日と目的を、確かめた結果と一緒に Pull Request に書く。打つのは、文を変えた変更の昇格で、管理アカウントの identity の apply（SCP の更新）が成功した後である。
+
+```sh
+make setup-organization-baseline-deny-probe PROFILE=<sandbox の break-glass の role の profile> ORG_PROFILE=<管理アカウントの profile>
+```
+
+- 要求と打たない理由の一覧は 3.7 の入口と共有である。どちらの入口がどの SCP を受け持つかは一覧に書かず、`local.attachments` と `local.final_targets` から引く。`deny-detection-stop` を最終の付け先へ広げる変更は、一覧を書き換えずにこの入口の受け持ちへ移る
+- 打つ要求は、拒まれなければ何も変えない形だけである。存在しない名前への削除・停止と、`deny-baseline-stop` の、account-baseline の Terraform の宣言の値とちょうど同じと読み取りで確かめた設定への同じ値の put である
+- 打つ前に、sandbox の apply と検証の job（`terraform-apply-sandbox.yaml`・`terraform-test-sandbox.yaml`）が走っていないことを確かめる。前提の読み取りと要求の間に設定が変わると、同じ値の put がその変更を上書きする
+- 全体の前提は打つ前に読み取りで確かめ、崩れていれば1つも打たない。最後に project の名前の打ち込みを求め、標準入力が端末でなければ打たない
+  - 資格情報が、ACTIVE の sandbox のアカウントの break-glass の role のセッションで、そのアカウントの ID が、管理アカウントが組織へ共有するアカウントの ID の parameter の `sandbox` の ID と一致する（3.7 手順2 と同じ確かめ）
+  - 管理アカウントの profile で読んだ組織の sandbox が試しの資格情報のアカウントで、その親が Sandbox の OU で、Root で有効な policy の種類と、Root・Sandbox の OU・sandbox のアカウントに直接付く policy（AWS の管理の policy を除く）が宣言と一致する
+  - sandbox が `env/admin/identity` の `bootstrapping` に無い（立ち上げ中は通常の配置の前提の外なので止まる）
+  - region が組織の使うリージョン（organization-baseline を呼ぶ `env/admin/identity` の provider のリージョンと us-east-1）の内にある
+  - role に permissions boundary と inline policy が無く、付く managed policy が AdministratorAccess だけである
+  - 一覧が宣言と合う。受け持ちの文の Action の項目のそれぞれが、打つ要求か打たない理由（相手の文が同じ配置で効く間だけ効く重なりの理由を含む）のちょうど一方を持ち、打つワイルドカードの項目はほかの一致する Action を打たない理由を持ち、打つ要求を持たない文は文全体の理由を持つ。打つ文の Resource・NotResource・Condition の値のそれぞれを、要求が確かめるか、値を名指す理由が覆い、例外の主体のそれぞれが、拒まれないことを試さない理由を持つ。打つ要求の名前に当たる、同じ配置で効くほかの文は、打つ前の確かめで当たらないと決まる理由を持つ
+- 行ごとの前提（試す名前が無いこと、設定が宣言の値とちょうど同じであること）が崩れているか読めなければ、その行だけを打たずに `❌` にし、ほかの行は続ける
+- 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。RCP の拒否、policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする
+- 終了コードは次のとおりである。受け入れは終了コードでなく行ごとの `✅` で読む
+  - 0: すべての行が `✅`
+  - 1: `❌` の行が在るか、全体の前提（資格情報・配置・region・role）が崩れた
+  - 2: 宣言を読めないか一覧が宣言と合わない、端末でないか打ち込みが違う、aws を起動できないか全体の前提の読み取りが失敗した
+- 打たない文と Action の項目は、理由とともに「# 試さないもの」の下に出る。打つ要求の行と、打たないものの一覧を、文を変えた変更の Pull Request に書く
