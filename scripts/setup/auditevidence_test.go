@@ -452,6 +452,12 @@ func Test_checkAuditVault_guardduty(t *testing.T) {
 		"GuardDuty の文の先頭の Allow が欠ける": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
 			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDDenyPlain": "Deny", "GDDenyKey": "Deny", "GDWrite": "Allow"})
 		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）（GDLocation）"},
+		"GuardDuty の Allow の文の Effect が Deny": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
+			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDDenyPlain": "Deny", "GDDenyKey": "Deny", "GDLocation": "Deny", "GDWrite": "Allow"})
+		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）（GDLocation）"},
+		"GuardDuty の文の先頭の Deny が欠ける": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
+			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDDenyKey": "Deny", "GDLocation": "Allow", "GDWrite": "Allow"})
+		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）（GDDenyPlain）"},
 		"複製のルールが Config のもの": {gdRetry(getReplication), func(t *testing.T) awsResult { return replicationOf(t, goodRule) }, "GuardDuty の受けの Bucket の複製のルールがただ1つの guardduty-to-vault（1 件）"},
 		"複製の alarm が無い":      {gdRetry(describeReplAlarms), func(t *testing.T) awsResult { return replicationAlarmsOf(t, nil) }, "GuardDuty の複製の失敗の alarm がただ1つ在る（0 件）"},
 		"folder が無い":         {gdFolder("us-east-1"), func(*testing.T) awsResult { return ok(`{"KeyCount":0}`) }, "GuardDuty の受けの Bucket に us-east-1 の folder"},
