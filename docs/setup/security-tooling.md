@@ -134,7 +134,7 @@ make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
 
 ### 3.6 GuardDuty の finding の書き出し先を確かめる
 
-security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ることを、log-archive の read-only の profile で確かめておく（どちらも 404 でなく読めること）。受けの Bucket の Bucket Policy（`aws s3api get-bucket-policy`）に、GuardDuty の Allow の `AWSGuardDutyGetBucketLocation`・`AWSGuardDutyWrite` の2文が在り、`AWSGuardDutyWrite` の Resource が受けの Bucket のすべての object（`<受けの Bucket>/*`）であることと、複製のルール（`aws s3api get-bucket-replication`）の filter の prefix が `AWSLogs/<security のアカウント>/GuardDuty/` であることも読む（audit-evidence/ADR-0102 決定2、ADR-0106 決定3）。書き出し先を当てた後は、log-archive の read-only の profile で、受けの Bucket の key がちょうど `AWSLogs/` の object の版（`aws s3api list-object-versions`）の数と各版の大きさを記録する。版が無ければ0件と記録する（audit-evidence/ADR-0106 の検証方法）。
+security の workload root へ finding の書き出し先を当てる昇格の apply の後と、alarm や監査の前に、security のアカウントの資格情報で行う（security-tooling/ADR-0104）。書き出し先を当てる前に、log-archive の workload root に GuardDuty の受けの Bucket と folder が在ることを、log-archive の read-only の profile で確かめておく（どちらも 404 でなく読めること）。受けの Bucket の Bucket Policy（`aws s3api get-bucket-policy`）に、GuardDuty の Allow の `AWSGuardDutyGetBucketLocation`・`AWSGuardDutyWrite` の2文が在り、`AWSGuardDutyGetBucketLocation` の Resource が受けの Bucket の ARN、`AWSGuardDutyWrite` の Resource がその ARN に `/*` を付けた値であることと、複製のルール（`aws s3api get-bucket-replication`）の filter の prefix が `AWSLogs/<security のアカウント>/GuardDuty/` であることも読む（audit-evidence/ADR-0102 決定2、ADR-0106 決定3）。書き出し先の作成を再試行した後は、成否にかかわらず、log-archive の read-only の profile で、受けの Bucket の key がちょうど `AWSLogs/` の object の版（`aws s3api list-object-versions`）の数と各版の大きさを記録する。版が無ければ0件と記録する（audit-evidence/ADR-0106 の検証方法）。
 
 ```sh
 aws s3api head-object --profile <log-archive の read-only の profile> --bucket <project>-log-archive-audit-gd-<log-archive のアカウント>-<region>-an --key AWSLogs/<security のアカウント>/GuardDuty/<region>/
@@ -236,5 +236,5 @@ make setup-security-tooling-access-analyzer-check PROFILE=<security の profile>
 
 - 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
 - GuardDuty が、folder の在る GuardDuty の受けの Bucket へ finding を書けること。3.6 が状態と、最初の finding の後のアクセスログと replica を読むまで分からない
-- 書き出し先の作成のときに、GuardDuty が呼び手の資格情報で受けの Bucket を確かめるか。security の CI の role は受けの Bucket への `s3:GetBucketLocation`・`s3:PutObject` を持つが、受けの Bucket の Bucket Policy はその role を許さないので、確かめるなら作成が落ちる
+- 書き出し先の作成のときに、GuardDuty が呼び手の資格情報で受けの Bucket を確かめるか。security の CI の role は受けの Bucket への `s3:GetBucketLocation`・`s3:PutObject` を持つが、受けの Bucket の Bucket Policy はその role を許さないので、確かめるならその要求は拒まれる（作成の結果への影響は未確認）
 - `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）
