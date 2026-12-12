@@ -277,6 +277,7 @@ const (
 	auditGDLandingPolicyTF = auditLandingPolicyTF + `locals {
 	folder_writer_statements = [for g in local.x : { Sid = "FolderDeny", Effect = "Deny" }]
 	guardduty_statements = flatten([for g in local.x : [
+		{ Sid = "GDList", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" } },
 		{ Sid = "GDWrite", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" } },
 	]])
 }
@@ -301,7 +302,7 @@ func gdVaultResponses(t *testing.T) map[string]awsResult {
 
 	r := vaultResponses(t)
 	r[gdRetry(getLandingLock)] = fail(t, "An error occurred (ObjectLockConfigurationNotFoundError) when calling the GetObjectLockConfiguration operation")
-	r[gdRetry(getLandingPolicy)] = policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDWrite": "Allow"})
+	r[gdRetry(getLandingPolicy)] = policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDList": "Allow", "GDWrite": "Allow"})
 	r[gdRetry(getReplication)] = replicationOf(t, [3]string{"guardduty-to-vault", "Enabled", "arn:aws:s3:::" + auditBucket})
 	r[gdRetry(describeReplAlarms)] = replicationAlarmsOf(t, []string{"tabp-log-archive-audit-gd-replication-failed", "tabp-log-archive-audit-gd-replication-delayed"}, auditTopicARN)
 	r[describeOrg] = orgOf(auditOrgID)
@@ -438,11 +439,14 @@ func Test_checkAuditVault_guardduty(t *testing.T) {
 	}{
 		"Object Lock が有効": {gdRetry(getLandingLock), func(*testing.T) awsResult { return ok(goodObjectLock) }, "GuardDuty の受けの Bucket の Object Lock が有効でない"},
 		"宣言に無い文が在る": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
-			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDWrite": "Allow", "Extra": "Allow"})
+			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDList": "Allow", "GDWrite": "Allow", "Extra": "Allow"})
 		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言に無い文が無い（Extra）"},
 		"宣言の文が欠ける": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
-			return policyWith(t, map[string]string{"LandDeny": "Deny", "GDWrite": "Allow"})
+			return policyWith(t, map[string]string{"LandDeny": "Deny", "GDList": "Allow", "GDWrite": "Allow"})
 		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）（FolderDeny）"},
+		"GuardDuty の Allow の1文目が欠ける": {gdRetry(getLandingPolicy), func(t *testing.T) awsResult {
+			return policyWith(t, map[string]string{"LandDeny": "Deny", "FolderDeny": "Deny", "GDWrite": "Allow"})
+		}, "GuardDuty の受けの Bucket の Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）（GDList）"},
 		"複製のルールが Config のもの": {gdRetry(getReplication), func(t *testing.T) awsResult { return replicationOf(t, goodRule) }, "GuardDuty の受けの Bucket の複製のルールがただ1つの guardduty-to-vault（1 件）"},
 		"複製の alarm が無い":      {gdRetry(describeReplAlarms), func(t *testing.T) awsResult { return replicationAlarmsOf(t, nil) }, "GuardDuty の複製の失敗の alarm がただ1つ在る（0 件）"},
 		"folder が無い":         {gdFolder("us-east-1"), func(*testing.T) awsResult { return ok(`{"KeyCount":0}`) }, "GuardDuty の受けの Bucket に us-east-1 の folder"},
