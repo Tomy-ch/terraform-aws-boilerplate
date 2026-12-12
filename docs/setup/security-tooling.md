@@ -236,5 +236,5 @@ make setup-security-tooling-access-analyzer-check PROFILE=<security の profile>
 
 - 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
 - GuardDuty が、folder の在る GuardDuty の受けの Bucket へ finding を書けること。3.6 が状態と、最初の finding の後のアクセスログと replica を読むまで分からない
-- 書き出し先の作成が、呼び手の資格情報で受けの Bucket を確かめるか。security の CI の role は受けの Bucket への `s3:GetBucketLocation`・`s3:PutObject` を持つが、受けの Bucket の Bucket Policy はその role を許さないので、確かめるなら作成が落ちる
+- 書き出し先の作成が、GuardDuty の service principal の HeadBucket が通った後に、呼び手の資格情報で受けの Bucket を確かめるか。security の CI の role は受けの Bucket への `s3:GetBucketLocation`・`s3:PutObject` を持つが、受けの Bucket の Bucket Policy はその role を許さないので、確かめるなら作成が落ちる
 - `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）
