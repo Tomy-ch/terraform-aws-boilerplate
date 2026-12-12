@@ -954,6 +954,8 @@ guardduty_replication_prefix := sprintf("AWSLogs/%s/GuardDuty/", [account]) if {
 
 deny contains msg if {
 	after("guardduty_replication_configuration")
+	after("guardduty_landing_bucket")
+	guardduty_policy
 	count(guardduty_writer_accounts) != 1
 	msg := sprintf("[PLAN-AUDIT-07] %s の prefix を決める委任管理者のアカウントが、GuardDuty の書き込みを許す detector から1つに決まりません（%v）", [address("guardduty_replication_configuration"), guardduty_writer_accounts])
 }

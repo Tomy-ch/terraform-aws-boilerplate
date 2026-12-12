@@ -1239,21 +1239,23 @@ test_violation_guardduty_replication_without_single_account if {
 	}
 }
 
-# 複製のルールの prefix は、書き込みを許す detector のアカウントに追従する。
+# 複製のルールの prefix は、書き込みを許す detector のアカウントに追従する。委任管理者を入力のすべての箇所で替える。
 test_guardduty_replication_prefix_follows_admin if {
-	other := "arn:aws:guardduty:ap-northeast-1:555555555555:detector/cccc"
-	location := json.patch(guardduty_location([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "555555555555"}])
-	write := json.patch(guardduty_write([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "555555555555"}])
-	base := replace(
-		replace(valid_gd, guardduty_landing_policy(array.concat(guardduty_denies, [location, write]))),
-		key_policy([key_admin, key_trail, key_config, key_guardduty([other]), describe_key(["222222222222"])]),
-	)
-	follows := json.patch(guardduty_replication_rule, [{"op": "replace", "path": "/filter/0/prefix", "value": "AWSLogs/555555555555/GuardDuty/"}])
-	count(replication_msgs(replace(base, guardduty_replication([follows])))) == 0
-	stale := replication_msgs(replace(base, guardduty_replication([guardduty_replication_rule])))
+	follows := json.unmarshal(strings.replace_n({"444444444444": "555555555555"}, json.marshal(valid_full)))
+	count(msgs(follows)) == 0
+	stale := replication_msgs(replace(follows, guardduty_replication([guardduty_replication_rule])))
 	count(stale) == 1
 	some m in stale
 	contains(m, sprintf("[PLAN-AUDIT-07] %s が、AWSLogs/555555555555/GuardDuty/ の SSE-KMS の object を保管庫", [decl.guardduty_replication_configuration]))
+}
+
+# 受けの Bucket か Bucket Policy が欠けた構成では、欠けたことだけを報告し、委任管理者の診断を出さない。
+test_guardduty_replication_admin_diagnosis_needs_landing if {
+	every key in ["guardduty_landing_bucket", "guardduty_landing_bucket_policy"] {
+		rcs := [rc | some rc in valid_full; rc.address != decl[key]]
+		said(rcs, "[PLAN-AUDIT-00]")
+		not said(rcs, "の prefix を決める委任管理者のアカウントが")
+	}
 }
 
 test_violation_vault_replication_deny_without_guardduty_prefix if {
