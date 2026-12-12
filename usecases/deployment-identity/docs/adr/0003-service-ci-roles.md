@@ -9,7 +9,7 @@
 
 repository-wide/ADR-0604 (state-split-by-apply-role) 決定14 は、dev・stg・prd・sandbox のアカウントに、本リポジトリとは別にサービス資源を持つサービス基盤のリポジトリを apply させる。repository-wide/ADR-0602 (bootstrap-and-ci-authentication) 決定20-22 は、その CI の plan・apply・lock の解除の3つの role と、その boundary と、サービス基盤のリポジトリが作る role の用途ごとの boundary を、その env の identity root が払い出すと決める。
 
-この usecase は各アカウントの identity root が呼び、本リポジトリの CI の role（deployment-identity/ADR-0001 (ci-roles-in-management-account) 決定1）と、その権限（deployment-identity/ADR-0201 (enumerated-permissions)）を持つ。ADR-0201 決定1 は CI の role に permissions boundary を課さず、決定14・15 は apply の role が作る role に usecase ごとの boundary を課す。
+この usecase は各アカウントの identity root が呼び、本リポジトリの CI の role（deployment-identity/ADR-0001 (ci-roles-in-management-account) 決定1）と、その権限（deployment-identity/ADR-0201 (enumerated-permissions)）を持つ。deployment-identity/ADR-0201 (enumerated-permissions) 決定1 は CI の role に permissions boundary を課さず、決定14・15 は apply の role が作る role に usecase ごとの boundary を課す。
 
 ## Decision
 
@@ -25,11 +25,11 @@ repository-wide/ADR-0604 (state-split-by-apply-role) 決定14 は、dev・stg・
 
 ### 案A: サービス資源の Action の列挙をサービス基盤のリポジトリが持ち、本リポジトリは boundary だけを持つ
 
-用途を足すたびに本リポジトリを変えなくてよい。ただし CI の role の Allow を、サービス基盤のリポジトリが自分で広げられることになる。広げる経路を boundary だけで止めるには、boundary の Allow の上限が実質的に Action の全体になり、repository-wide/ADR-0301 決定8 の、Allow の `*` と `service:*` の禁止を boundary の列挙で守る意味が薄れる。
+用途を足すたびに本リポジトリを変えなくてよい。ただし CI の role の Allow を、サービス基盤のリポジトリが自分で広げられることになる。広げる経路を boundary だけで止めるには、boundary の Allow の上限が実質的に Action の全体になり、repository-wide/ADR-0301 (least-privilege-policy) 決定8 の、Allow の `*` と `service:*` の禁止を boundary の列挙で守る意味が薄れる。
 
 ### 案B: CI の boundary と、サービス基盤のリポジトリが作る role の boundary を1枚にする
 
-boundary の数が減る。ただし push の role の上限が CI の role の上限まで広がり、deployment-identity/ADR-0201 決定14・15 が usecase ごとに分けた上限を崩す。
+boundary の数が減る。ただし push の role の上限が CI の role の上限まで広がり、deployment-identity/ADR-0201 (enumerated-permissions) 決定14・15 が usecase ごとに分けた上限を崩す。
 
 ### 案C: 移管する既存の資源に、接頭辞の一括の例外を作る
 
@@ -37,13 +37,13 @@ boundary の数が減る。ただし push の role の上限が CI の role の�
 
 ## 保証範囲
 
-- 保証すること: なし。決定1-7 の検査は未配線で、払い出しを置く変更が作る（検証方法）
+- 保証すること: なし。決定1-7 の検査は未配線で、reference の plan の Policy Test と Unit Test は払い出しを置く変更が、実際の role での拒否の確かめは両方のリポジトリを使う sandbox の受け入れが作る（検証方法）
 - 保証しないこと: サービス基盤のリポジトリが、決定4 の列挙の内で作る資源の形と保護（サービス基盤のリポジトリが持つ）。boundary の拒否のほかの経路で、サービス基盤のリポジトリの CI の role が本リポジトリの state に届かないこと
 
 ## 検証方法
 
-- Policy Test（未配線）: 3つの role の信頼条件の完全一致とワイルドカードの不在、各 role への boundary の付与、boundary の Allow の列挙と Deny、role の作成・変更が用途ごとの boundary の ARN を条件に持つこと（決定2・5）
-- Unit Test（未配線）: 3つの role と parameter を dev・stg・prd・sandbox の identity root だけが持つこと、parameter の値（決定6）、lock の解除の role の Resource が払い出しの契約の lock の object だけであること（決定1・3・6）
+- Policy Test（未配線）: 3つの role の信頼条件の完全一致とワイルドカードの不在、各 role への boundary の付与、boundary の Allow の列挙と Deny、role の作成・変更が用途ごとの boundary の ARN を条件に持つこと。plan の role 自身の policy が許す変更系の Action が `s3:PutObject` だけで、その Resource が払い出した plan の出力の Bucket の中の object の ARN に限られること（決定2・3・5）
+- Unit Test（未配線）: 3つの role と parameter を dev・stg・prd・sandbox の identity root だけが持つこと、parameter の値（決定6）。lock の解除の role の `s3:ListBucket` の Resource が払い出した state Bucket の ARN に限られ、`s3:prefix` が払い出しの契約の lock の object の key と `StringEquals` で完全一致し、読み取りと削除が払い出しの契約の lock の object の ARN に限られ、復号を Key Policy が暗号化コンテキストで同じ object に限ること（決定1・3・6）
 - 実環境の受け入れ（未配線）: サービス基盤のリポジトリの実際の role で、本リポジトリの state の読み取りと統制の構成物の変更が拒まれること（決定5）
 
 ## 見直し条件

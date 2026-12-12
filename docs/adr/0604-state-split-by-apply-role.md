@@ -52,9 +52,9 @@ state を細かく分ける利点は、誤った apply と state の破損の範
 ### サービス基盤のリポジトリとの境界
 
 14. dev・stg・prd・sandbox の各 identity root は、サービス基盤のリポジトリ（本リポジトリとは別に、それらのアカウントのサービス資源を持つリポジトリ）のために、state Bucket・plan の出力の Bucket・apply の出力の Bucket を1つずつと、state の鍵と出力の鍵を1本ずつ払い出す。本リポジトリ（管理基盤のリポジトリ）の2つの root と固定の key は決定2-13 に従う。サービス基盤のリポジトリの root の構成と state の分け方は、サービス基盤のリポジトリが決める。
-15. 払い出す Bucket と鍵は bootstrap の構成物（ADR-0602 決定1）として identity root が持ち、apply-identity の role で apply する。サービス基盤のリポジトリの state と plan と apply の出力は、払い出した Bucket と鍵に置き、本リポジトリの state Bucket と state の鍵（決定7）と、plan と apply の出力の Bucket と出力の鍵（ADR-0602 決定13）を使わない。
-16. サービス基盤のリポジトリの CI の3つの role（ADR-0602 決定20）に付ける boundary は、本リポジトリの state Bucket・plan の出力の Bucket・apply の出力の Bucket とその object、state の鍵と出力の鍵の ARN を対象とする操作を明示的に拒否する。本リポジトリの鍵の Key Policy は、サービス基盤のリポジトリの CI に暗号の操作を許さない。逆向きにも、本リポジトリの CI の role に、払い出した Bucket の object の読み書きと払い出した鍵の復号を与えない。CI のうち、払い出した Bucket と鍵の設定を管理するのは、本リポジトリの apply-identity の role とする。
-17. 検証の器の env（sandbox。ADR-0601 決定4 の例外）では、両方のリポジトリの実環境テストが同じ排他を取得してから複製を作り、期待残存の照合（ADR-0401 決定16）と掃除が終わってから解放する。この排他は state の lock file（決定8）と別にする。排他の方式は、それを置く変更が決め、それを持つ use-case の ADR に記録する。
+15. 払い出す Bucket と鍵は bootstrap の構成物（ADR-0602 (bootstrap-and-ci-authentication) 決定1）として identity root が持ち、apply-identity の role で apply する。サービス基盤のリポジトリの state と plan と apply の出力は、払い出した Bucket と鍵に置き、本リポジトリの state Bucket と state の鍵（決定7）と、plan と apply の出力の Bucket と出力の鍵（ADR-0602 (bootstrap-and-ci-authentication) 決定13）を使わない。
+16. サービス基盤のリポジトリの CI の3つの role（ADR-0602 (bootstrap-and-ci-authentication) 決定20）に付ける boundary は、本リポジトリの state Bucket・plan の出力の Bucket・apply の出力の Bucket とその object、state の鍵と出力の鍵の ARN を対象とする操作を明示的に拒否する。本リポジトリの鍵の Key Policy は、サービス基盤のリポジトリの CI に暗号の操作を許さない。逆向きにも、本リポジトリの CI の role に、払い出した Bucket の object の読み書きと払い出した鍵の復号を与えない。CI のうち、払い出した Bucket と鍵の設定を管理するのは、本リポジトリの apply-identity の role とする。
+17. 検証の器の env（sandbox。ADR-0601 (change-delivery-path) 決定4 の例外）では、両方のリポジトリの実環境テストが同じ排他を取得してから複製を作り、期待残存の照合（ADR-0401 (testing-policy) 決定16）と掃除が終わってから解放する。この排他は state の lock file（決定8）と別にする。排他の方式は本 ADR で定めない。
 
 ## 検討した代替案
 
@@ -139,7 +139,7 @@ identity root を bootstrap の構成物に限ったまま、統制を workload 
 - Unit Test（`scripts/lib/bootstrapclose`・`scripts/tf-local`）: 管理アカウントの identity root にそのメンバーの bootstrap の構成物を手放す `removed` block が在るとき、メンバーアカウントの identity root の plan の入口が、変更を含む plan、取り込んだ module の resource を持たない plan、`destroy = false` でない `removed` block、管理アカウントの identity root を読めないこと、`removed` block の数が独立に数えた数と違うことで失敗すること。管理アカウントの identity root の plan の入口が、`removed` block が名指す env のメンバーの plan が gate に数えられないとき失敗すること。管理アカウントの identity root の plan の入口が、メンバーの identity root が在り、管理アカウントの state のそのメンバーの bootstrap の resource のどれかに `import` block が無いとき失敗すること。検証の器の env を名指す `removed` block について、その env の identity root が無いか、管理アカウントのデプロイブランチの ruleset の宣言が sandbox への apply を required としないか、その env の identity root の apply の入口が無いとき失敗すること。検証の器の env の identity root の apply の入口が、変更を含む plan と取り込んだ module の resource を持たない plan で、apply せずに失敗すること。管理アカウントの identity root の plan の入口と apply の入口が、名前が `<ユースケース>_` で始まる module の resource の削除か置換か、別の名前の module への移動を含む plan で失敗すること（決定6）
 - Unit Test（`scripts/tf-local`）: メンバーアカウントの identity root の state が bootstrap の構成物を持たないとき、plan と apply の入口が作成か削除を含む plan で失敗し、apply しないこと（決定6）
 
-- Policy Test（払い出しを持つ use-case の Policy Test。未配線）: reference の plan で、サービス基盤のリポジトリの CI の3つの role に付ける boundary が、本リポジトリの3つの Bucket とその object、2つの鍵の ARN を対象とする操作を拒否し、その boundary が3つの role に付くこと。本リポジトリの CI の role の権限に、払い出した Bucket の object の読み書きと払い出した鍵の復号が無いこと（決定16）
+- Policy Test（払い出しを持つ use-case の Policy Test。未配線）: reference の plan で、サービス基盤のリポジトリの CI の3つの role に付ける boundary が、本リポジトリの3つの Bucket とその object、2つの鍵の ARN を対象とする操作を拒否し、その boundary が3つの role に付くこと。本リポジトリの CI の role の権限に、払い出した Bucket の object の読み書きと払い出した鍵の復号が無く、払い出した state の鍵と出力の鍵の Key Policy の暗号の操作の許可先に、本リポジトリの CI の role が無いこと（決定16）
 - Unit Test（払い出しを持つ use-case。未配線）: 払い出しの資源を dev・stg・prd・sandbox の identity root だけが持ち、管理・security・log-archive の identity root が持たないこと。7つの identity root が同じ usecase を呼ぶので、root ごとに資源の有無を見る（決定14-15）
 - 実環境の受け入れ（未配線）: 共有の排他について、同時に起動して一方だけが取得できることと、中断から戻しても後の実行の排他を消さないこと。サービス基盤のリポジトリの実際の role で、本リポジトリの state の読み取りと統制の構成物の変更が拒まれること（決定16-17）
 

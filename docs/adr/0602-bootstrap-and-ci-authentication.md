@@ -234,14 +234,14 @@ CI の権限については循環の性質が異なる。backend さえあれば
 
 ### 発火側の認証
 
-19. 本リポジトリの外のリポジトリの CI（発火側）が AWS を操作するための role にも、決定12 と決定15 を適用し、信頼条件を決定14 の第1項の形（`aud`、`sub` が含むリポジトリと environment 名、リポジトリと所有者の変わらない ID の完全一致）で限定する。限定に使うリポジトリ・所有者・ID・environment 名は、その role を持つ use-case が型付きの入力として受け、ワイルドカードを含む値を受けない。イメージ等を発行する発火側の role は bootstrap の構成物ではなく（決定1）、発行の対象の資源を所有する workload root の use-case が持つ。サービス基盤のリポジトリの root を plan・apply する CI の role は決定20 に従う。発火側の environment の宣言と保護は発火側のリポジトリが持ち、本リポジトリは宣言せず突合しない（決定14 の第2項以降を適用しない）。
+19. サービス基盤の CI の3つの role（決定20-21）を除き、本リポジトリの外のリポジトリの CI（発火側）が AWS を操作するための role にも、決定12 と決定15 を適用し、信頼条件を決定14 の第1項の形（`aud`、`sub` が含むリポジトリと environment 名、リポジトリと所有者の変わらない ID の完全一致）で限定する。限定に使うリポジトリ・所有者・ID・environment 名は、その role を持つ use-case が型付きの入力として受け、ワイルドカードを含む値を受けない。イメージ等を発行する発火側の role は bootstrap の構成物ではなく（決定1）、発行の対象の資源を所有する workload root の use-case が持つ。サービス基盤のリポジトリの root を plan・apply する CI の role は決定20 に従う。発火側の environment の宣言と保護は発火側のリポジトリが持ち、本リポジトリは宣言せず突合しない（決定14 の第2項以降を適用しない）。
 
 ### サービス基盤の CI の認証
 
-20. サービス基盤のリポジトリ（ADR-0604 決定14）の CI が、そのリポジトリの root を plan・apply し、lock を外すための plan・apply・lock の解除の3つの role を、その env の identity root が払い出す。3つの role は既存の GitHub Actions の OIDC provider を使い、それぞれ別の environment に結び付ける。決定12・15・16 をこの role にも当てる。plan の role に変更系の権限を与えず、書き込みは払い出した plan の出力の Bucket への `s3:PutObject` に限る。出力の暗号の操作と全文の公開の制限には決定13 を当てる。
+20. サービス基盤のリポジトリ（ADR-0604 (state-split-by-apply-role) 決定14）の CI が、そのリポジトリの root を plan・apply し、lock を外すための plan・apply・lock の解除の3つの role を、その env の identity root が払い出す。3つの role は既存の GitHub Actions の OIDC provider を使い、それぞれ別の environment に結び付ける。決定12・15・16 をこの role にも当てる。plan の role に変更系の権限を与えず、書き込みは払い出した plan の出力の Bucket への `s3:PutObject` に限る。出力の暗号の操作と全文の公開の制限には決定13 を当てる。
 21. 3つの role の信頼条件は、`aud`、immutable 形式の `sub`、リポジトリと所有者の ID を `StringEquals` の完全一致で限る。リポジトリと所有者の名前と ID は、その role を持つ use-case が型付きの入力として受け、ワイルドカードを含む値を受けない。environment 名は役割から固定して作り、入力にしない。environment の宣言と保護、その突合はサービス基盤のリポジトリが持ち、本リポジトリは宣言せず突合しない（決定14 の第2項以降を本リポジトリの側で適用しない）。
 22. 3つの role に付ける boundary と、サービス基盤のリポジトリが作る role の用途ごとの boundary は、その env の identity root が持つ。サービス基盤の apply の role は、所定の用途の boundary を付けた role だけを作成・変更でき、boundary の解除、別の用途の boundary への差し替え、boundary の policy そのものの変更はできない。3つの role の boundary は、本リポジトリの state と plan と apply の出力に、読み取りと復号を含めた拒否を置き、bootstrap の構成物・統制の構成物・アカウントの前提の構成物（決定1）と本リポジトリの CI の role に、変更の拒否を置く。払い出した backend への正規のデータの操作は決定20 に従う。
-23. サービス基盤のリポジトリが検証の器の env で行う検証と掃除に用いる主体と権限は、共有の排他（ADR-0604 決定17）を受け入れる変更で定める。サービス基盤への apply の権限だけを根拠に、掃除の権限を与えない。
+23. サービス基盤のリポジトリが検証の器の env で行う検証と掃除に用いる主体と権限は、共有の排他（ADR-0604 (state-split-by-apply-role) 決定17）を受け入れる変更で定める。サービス基盤への apply の権限だけを根拠に、掃除の権限を与えない。
 
 ## 検討した代替案
 

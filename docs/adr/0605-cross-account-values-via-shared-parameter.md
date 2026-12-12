@@ -21,7 +21,7 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 - Organizations の DescribeOrganization は、メンバーアカウントからも呼べる。組織の ID・ARN と管理アカウントの ID を返す（AWS Organizations API Reference）。アカウントの一覧（ListAccounts）は、管理アカウントか委任管理者からしか呼べない
 - Systems Manager の advanced tier の parameter は、AWS RAM で組織か OU へ共有できる。共有の宛先は読み取りだけの permission を受け、値を変えられない。RAM の組織との共有を有効にしてからでないと、組織を宛先にできない（Systems Manager User Guide「Working with shared parameters」）
 
-dev・stg・prd・sandbox のアカウントには、本リポジトリの identity root が払い出す Bucket・鍵・role を使って、サービス基盤のリポジトリも apply する（ADR-0604 決定14）。サービス基盤のリポジトリの CI は、認証と backend の初期化に、それらの識別子を要る。認証の前の値は AWS から読めない。
+dev・stg・prd・sandbox のアカウントには、本リポジトリの identity root が Bucket・鍵・role を払い出した後、それを使ってサービス基盤のリポジトリも apply する（ADR-0604 (state-split-by-apply-role) 決定14）。サービス基盤のリポジトリの CI は、認証と backend の初期化に、それらの識別子を要る。認証の前の値は AWS から読めない。
 
 ## Decision
 
@@ -36,7 +36,7 @@ dev・stg・prd・sandbox のアカウントには、本リポジトリの ident
 
 ### 同一アカウントのリポジトリの間
 
-6. 決定1-5 はアカウントの間に、決定6-8 は同じアカウントへ apply する2つのリポジトリの間に当てる。送り側はその env の identity root、受け側はサービス基盤のリポジトリとする。受け側の CI の role に、本リポジトリの state の読み取りを与えない（決定3、ADR-0604 決定16）。
+6. 決定1-5 はアカウントの間に、決定6-8 は同じアカウントへ apply する2つのリポジトリの間に当てる。送り側はその env の identity root、受け側はサービス基盤のリポジトリとする。受け側の CI の role に、本リポジトリの state の読み取りを与えない（決定3、ADR-0604 (state-split-by-apply-role) 決定16）。
 7. 人が、送り側の出力から、対象のアカウントの ID、各 CI の role の ARN、払い出した state Bucket の名前と鍵の ARN、払い出しの契約の版を、受け側の対応する保護された environment に設定し、確認の手順で出力と照合する。本リポジトリの CI に、受け側のリポジトリの設定を書く資格情報を持たせない。受け側の CI は、認証の後、backend の初期化の前に、STS が返すアカウントの ID が期待した値と異なれば止まる。STS で確かめられるのはアカウントの ID の一致までで、同じアカウントの中の Bucket・鍵・role の取り違えは、人の照合が見る。
 8. 認証の後の識別子は、送り側が名前を固定する同じアカウントの standard tier の String の parameter に、送り側の出力から組んだ版つきの JSON として置く。値は、OIDC provider の ARN、push の role の boundary の ARN、出力を置く Bucket の識別子を含む。RAM の共有を作らず、受け側の plan と apply の role に、その ARN に限った `ssm:GetParameter` を与える。
 
@@ -75,7 +75,7 @@ dev・stg・prd・sandbox のアカウントには、本リポジトリの ident
 - 管理アカウントの apply の前に、メンバーアカウントが新しいアカウントの ID を読めること。parameter は管理アカウントの apply が書く。
 - RAM の組織との共有を Terraform で持つこと。
 - 1つの parameter を advanced tier に置く費用（parameter ごとに月額がかかり、受け側の API の呼び出しも課金される）。
-- 同じアカウントのリポジトリの間で、認証の前の値を受け側の plan で正本と突き合わせること。environment の値は人が置く写しで、受け側が機械で確かめられるのはアカウントの ID の一致だけである（決定7）。
+- 同じアカウントのリポジトリの間で、認証の前の値を受け側の plan で正本と突き合わせること。environment の値は人が置く写しで、受け側の CI が決定7 の STS の照合で確認するのは、認証先のアカウントの ID が期待した値と一致することだけである。
 
 ## 保証範囲
 
