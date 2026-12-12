@@ -1028,6 +1028,20 @@ test_violation_guardduty_list_condition_drift if {
 	}
 }
 
+test_violation_guardduty_allow_principal_with_other_service if {
+	every make in ["location", "list", "write"] {
+		st := {"location": guardduty_location([detector]), "list": guardduty_list([detector]), "write": guardduty_write([detector])}[make]
+		broken := json.patch(st, [{"op": "replace", "path": "/Principal/Service", "value": ["guardduty.amazonaws.com", "s3.amazonaws.com"]}])
+		allows := [x | some y in [guardduty_location([detector]), guardduty_list([detector]), guardduty_write([detector])]; x := object.get({st.Sid: broken}, y.Sid, y)]
+		said07(guardduty_with_allows(allows), sprintf("%s の GuardDuty の Allow %s の Principal が", [decl.guardduty_landing_bucket_policy, st.Sid]))
+	}
+}
+
+test_violation_guardduty_list_split_into_two_statements if {
+	second := json.patch(guardduty_list([other_detector]), [{"op": "replace", "path": "/Sid", "value": "AWSGuardDutyListBucket2"}])
+	said07(guardduty_with_allows([guardduty_location([detector, other_detector]), guardduty_list([detector]), second, guardduty_write([detector, other_detector])]), sprintf("%s の GuardDuty の Allow のうち s3:listbucket を持つ文が 2 件です", [decl.guardduty_landing_bucket_policy]))
+}
+
 test_violation_guardduty_one_statement_without_source_arn if {
 	bucket_cases := [
 		[no_arn(guardduty_location([detector])), guardduty_write([detector])],

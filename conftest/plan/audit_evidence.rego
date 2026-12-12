@@ -659,6 +659,21 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の Resource が、受けの Bucket の ARN %s だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", ""), guardduty_arn])
 }
 
+# GuardDuty の Allow の Principal は GuardDuty の service principal だけで、Action ごとにちょうど1文（audit-evidence/ADR-0102 決定2）。
+deny contains msg if {
+	some s in guardduty_allows(guardduty_body)
+	as_set(object.get(s.Principal, "Service", [])) != {"guardduty.amazonaws.com"}
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow %v の Principal が、guardduty.amazonaws.com だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	guardduty_policy
+	some action in {"s3:getbucketlocation", "s3:listbucket", "s3:putobject"}
+	n := count([s | some s in guardduty_allows(guardduty_policy); action in lib.lower_all(lib.as_array(object.get(s, "Action", [])))])
+	n > 1
+	msg := sprintf("[PLAN-AUDIT-07] %s の GuardDuty の Allow のうち %s を持つ文が %d 件です（1文にしてください）", [address("guardduty_landing_bucket_policy"), action, n])
+}
+
 # wildcard や余分な Action の Allow は、Action ごとの比較から漏れる。
 guardduty_actions := {"guardduty_landing_bucket_policy": [{"s3:getbucketlocation"}, {"s3:listbucket"}, {"s3:putobject"}], "key_policy": [{"kms:generatedatakey"}]}
 
