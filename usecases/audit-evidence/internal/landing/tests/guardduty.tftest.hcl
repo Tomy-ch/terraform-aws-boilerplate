@@ -114,6 +114,24 @@ run "replication" {
   }
 }
 
+# 複製の prefix は委任管理者のアカウントに追従する。
+run "replication_follows_admin" {
+  command = apply
+
+  variables {
+    guardduty = {
+      account_id             = "555555555555"
+      detectors              = { "ap-northeast-1" = "cccc" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  assert {
+    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : one(r.filter).prefix] == ["AWSLogs/555555555555/GuardDuty/"]
+    error_message = "GuardDuty の受けの Bucket の複製のルールの prefix が、委任管理者のアカウントの AWSLogs/<委任管理者>/GuardDuty/ に追従していません。"
+  }
+}
+
 run "alarms" {
   command = apply
 

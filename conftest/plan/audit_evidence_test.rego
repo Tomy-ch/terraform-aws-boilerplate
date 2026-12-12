@@ -1006,6 +1006,21 @@ test_violation_guardduty_allow_resource if {
 	}
 }
 
+test_guardduty_allow_resource_absent_or_array if {
+	every make in ["location", "write"] {
+		st := {"location": guardduty_location([detector]), "write": guardduty_write([detector])}[make]
+		fragment := sprintf("%s の GuardDuty の Allow %s の Resource が", [decl.guardduty_landing_bucket_policy, st.Sid])
+		every patch in [[{"op": "remove", "path": "/Resource"}], [{"op": "replace", "path": "/Resource", "value": []}]] {
+			broken := json.patch(st, patch)
+			allows := [x | some y in [guardduty_location([detector]), guardduty_write([detector])]; x := object.get({st.Sid: broken}, y.Sid, y)]
+			said07(guardduty_with_allows(allows), fragment)
+		}
+		one := json.patch(st, [{"op": "replace", "path": "/Resource", "value": [st.Resource]}])
+		allows := [x | some y in [guardduty_location([detector]), guardduty_write([detector])]; x := object.get({st.Sid: one}, y.Sid, y)]
+		count(msgs(guardduty_with_allows(allows))) == 0
+	}
+}
+
 test_violation_guardduty_allow_principal_with_other_service if {
 	every make in ["location", "write"] {
 		st := {"location": guardduty_location([detector]), "write": guardduty_write([detector])}[make]
@@ -1204,6 +1219,8 @@ test_violation_guardduty_replication_rule if {
 }
 
 # 委任管理者が1つに決まらなければ、GuardDuty の複製のルールの prefix を確かめずに落とす。
+replication_msgs(rcs) := [m | some m in msgs(rcs); contains(m, decl.guardduty_replication_configuration)]
+
 test_violation_guardduty_replication_without_single_account if {
 	other := "arn:aws:guardduty:us-east-1:555555555555:detector/cccc"
 	two := replace(
@@ -1211,11 +1228,32 @@ test_violation_guardduty_replication_without_single_account if {
 		key_policy([key_admin, key_trail, key_config, key_guardduty([detector, other]), describe_key(["222222222222"])]),
 	)
 	none := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector])])))
-	every rcs in [two, none] {
-		said07(rcs, sprintf("%s の prefix を決める委任管理者のアカウントが", [decl.guardduty_replication_configuration]))
-	}
+	said07(none, sprintf("%s が、GuardDuty に書き込みを許していません", [decl.guardduty_landing_bucket_policy]))
+	broken := json.patch(guardduty_replication_rule, [{"op": "replace", "path": "/destination/0/bucket", "value": landing_arn}])
 	placeholder := json.patch(guardduty_replication_rule, [{"op": "replace", "path": "/filter/0/prefix", "value": "AWSLogs/<委任管理者>/GuardDuty/"}])
-	said07(replace(two, guardduty_replication([placeholder])), sprintf("%s の prefix を決める委任管理者のアカウントが", [decl.guardduty_replication_configuration]))
+	every rcs in [two, none, replace(two, guardduty_replication([broken])), replace(none, guardduty_replication([broken])), replace(two, guardduty_replication([placeholder]))] {
+		ms := replication_msgs(rcs)
+		count(ms) == 1
+		some m in ms
+		contains(m, sprintf("[PLAN-AUDIT-07] %s の prefix を決める委任管理者のアカウントが", [decl.guardduty_replication_configuration]))
+	}
+}
+
+# 複製のルールの prefix は、書き込みを許す detector のアカウントに追従する。
+test_guardduty_replication_prefix_follows_admin if {
+	other := "arn:aws:guardduty:ap-northeast-1:555555555555:detector/cccc"
+	location := json.patch(guardduty_location([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "555555555555"}])
+	write := json.patch(guardduty_write([other]), [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "555555555555"}])
+	base := replace(
+		replace(valid_gd, guardduty_landing_policy(array.concat(guardduty_denies, [location, write]))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([other]), describe_key(["222222222222"])]),
+	)
+	follows := json.patch(guardduty_replication_rule, [{"op": "replace", "path": "/filter/0/prefix", "value": "AWSLogs/555555555555/GuardDuty/"}])
+	count(replication_msgs(replace(base, guardduty_replication([follows])))) == 0
+	stale := replication_msgs(replace(base, guardduty_replication([guardduty_replication_rule])))
+	count(stale) == 1
+	some m in stale
+	contains(m, sprintf("[PLAN-AUDIT-07] %s が、AWSLogs/555555555555/GuardDuty/ の SSE-KMS の object を保管庫", [decl.guardduty_replication_configuration]))
 }
 
 test_violation_vault_replication_deny_without_guardduty_prefix if {
