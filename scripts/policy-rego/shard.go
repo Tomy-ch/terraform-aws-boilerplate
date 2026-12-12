@@ -166,8 +166,12 @@ type margin struct {
 }
 
 // report は、閾値を超えたケースを長い順にすべて、CI なら ::warning:: の注釈、手元なら ⚠️ の行で出し、件数（0件も）を
-// 出します。ci.summary が在れば、同じ件数と一覧を job summary へ追記する。書けなければ ErrRead です。
+// 出します。ci.summary が在れば、同じ件数と一覧を job summary へ追記する。通ったケースに所要を読めないものがあるか、
+// 書けなければ ErrRead です。
 func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
+	if bad := regotest.Unmeasured(entries); len(bad) > 0 {
+		return xerrors.Wrapf(regotest.ErrRead, "所要を読めないケースが %d 件あり、上限との余裕を数えられません（%s）", len(bad), strings.Join(bad, "、"))
+	}
 	warnAt := m.limit / warnDivisor
 	over := regotest.Over(entries, warnAt)
 	head := fmt.Sprintf("上限 %s の 1/%d（%s）を超えたケース: %d 件", m.limit, warnDivisor, warnAt, len(over))
@@ -184,7 +188,8 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Rego のテストの所要（%s）\n\n%s\n", m.label, head)
+	// 前の内容が改行で終わっていなくても、見出しを独立させる。
+	fmt.Fprintf(&b, "\n### Rego のテストの所要（%s）\n\n%s\n", m.label, head)
 	if len(over) > 0 {
 		b.WriteString("\n| ケース | 所要 |\n| --- | --- |\n")
 		for _, e := range over {

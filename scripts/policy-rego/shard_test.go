@@ -121,6 +121,13 @@ func Test_runShard(t *testing.T) {
 		assert.NoFileExists(t, log)
 	})
 
+	t.Run("テストが通っても job summary に書けなければ ErrRead（終了コード 2）", func(t *testing.T) {
+		fakeTools(t, report(pass("test_violation_b")))
+		err := runShard([]string{"-shard", "2/2"}, &bytes.Buffer{}, repo(t, nil), ciEnv{annotate: true, summary: t.TempDir()})
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Equal(t, 2, exitCode(err))
+	})
+
 	t.Run("落ちたテストを名指して ErrFailed（その shard の job を落とす）", func(t *testing.T) {
 		fakeTools(t, `[{"package":"data.plan.p_test","name":"test_violation_b","error":{"code":"eval_cancel_error","message":"timeout"}}]`)
 		var w bytes.Buffer
@@ -266,7 +273,7 @@ func Test_margin_report(t *testing.T) {
 	t.Run("CI では超えたケースを長い順に全件 ::warning:: にし、job summary に全件の表を追記する", func(t *testing.T) {
 		t.Parallel()
 		summary := filepath.Join(t.TempDir(), "summary.md")
-		require.NoError(t, os.WriteFile(summary, []byte("前の step\n"), 0o600))
+		require.NoError(t, os.WriteFile(summary, []byte("前の step"), 0o600))
 		var w bytes.Buffer
 		m := &margin{label: "shard 2/2", limit: 300 * time.Second, ci: ciEnv{annotate: true, summary: summary}}
 		entries := parse(t, report(took("test_c", 33_000_000_000), took("test_e", 35_000_000_000), took("test_short", 1_000_000),
@@ -297,7 +304,17 @@ func Test_margin_report(t *testing.T) {
 		assert.Equal(t, "上限 5m0s の 1/10（30s）を超えたケース: 0 件\n", w.String())
 		raw, err := os.ReadFile(filepath.Clean(summary))
 		require.NoError(t, err)
-		assert.Equal(t, "### Rego のテストの所要（shard 1/2）\n\n上限 5m0s の 1/10（30s）を超えたケース: 0 件\n\n", string(raw))
+		assert.Equal(t, "\n### Rego のテストの所要（shard 1/2）\n\n上限 5m0s の 1/10（30s）を超えたケース: 0 件\n\n", string(raw))
+	})
+
+	t.Run("通ったケースに所要を読めないものがあれば、0件と数えずに ErrRead", func(t *testing.T) {
+		t.Parallel()
+		summary := filepath.Join(t.TempDir(), "summary.md")
+		m := &margin{label: "shard 1/2", limit: 300 * time.Second, ci: ciEnv{summary: summary}}
+		err := m.report(&bytes.Buffer{}, parse(t, `[{"package":"data.plan.p_test","name":"test_a"}]`))
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Contains(t, err.Error(), "plan.p_test.test_a")
+		assert.NoFileExists(t, summary)
 	})
 
 	t.Run("job summary に書けなければ ErrRead", func(t *testing.T) {

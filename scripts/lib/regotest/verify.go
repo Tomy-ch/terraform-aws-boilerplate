@@ -138,6 +138,19 @@ func Over(entries []Entry, limit time.Duration) []Entry {
 	return out
 }
 
+// Unmeasured は、通ったケースのうち、所要が0以下（報告に duration が無いか null を含む）のものの名前を返します。
+// 所要を読めないケースを余裕の集計に入れると、超えたケースを0件と数えてしまう。
+func Unmeasured(entries []Entry) []string {
+	var out []string
+	for _, e := range entries {
+		if _, failed := e.failure(); !failed && !e.Skip && e.Duration <= 0 {
+			out = append(out, e.CaseName())
+		}
+	}
+
+	return out
+}
+
 // CaseName は、data. を除いた package とテストの名前を . でつないだ、ケースの完全な名前です。
 func (e Entry) CaseName() string { return strings.TrimPrefix(e.Package, "data.") + "." + e.Name }
 

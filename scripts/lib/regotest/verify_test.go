@@ -156,6 +156,26 @@ func TestOver(t *testing.T) {
 	})
 }
 
+func TestUnmeasured(t *testing.T) {
+	t.Parallel()
+
+	t.Run("通ったケースのうち所要が無い・null・負のものを返し、落ちたケースと skip は見ない", func(t *testing.T) {
+		t.Parallel()
+		entries, err := ParseVerify([]byte(`[` + opaPass("test_ok", 1) + `,{"package":"data.p_test","name":"test_missing"},` +
+			`{"package":"data.p_test","name":"test_null","duration":null},` + opaPass("test_neg", -1) + `,` +
+			`{"package":"data.p_test","name":"test_fail","fail":true},{"package":"data.p_test","name":"todo_test_x","skip":true}]`))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"p_test.test_missing", "p_test.test_null", "p_test.test_neg"}, Unmeasured(entries))
+	})
+
+	t.Run("すべて所要があれば空", func(t *testing.T) {
+		t.Parallel()
+		entries, err := ParseVerify([]byte("[" + opaPass("test_ok", 1) + "]"))
+		require.NoError(t, err)
+		assert.Empty(t, Unmeasured(entries))
+	})
+}
+
 func TestEntry_CaseName(t *testing.T) {
 	t.Parallel()
 

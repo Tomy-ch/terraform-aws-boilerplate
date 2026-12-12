@@ -30,6 +30,19 @@ func Test_runVerify(t *testing.T) {
 		assert.Contains(t, w.String(), "✅ shard 2 本の報告が、割り当てと名前で一致しました\n✅ Rego のテスト 2 件\n")
 	})
 
+	t.Run("上限の 1/10 を超えたケースがあっても、集約は警告を出さない（shard が出す）", func(t *testing.T) {
+		t.Parallel()
+		root := repo(t, map[string]string{
+			"reports/verify-1-of-2.json": report(took("test_pass_a", 301_000_000_000)),
+			"reports/verify-2-of-2.json": report(pass("test_violation_b")),
+		})
+		var w bytes.Buffer
+		require.NoError(t, runVerify(args(root, "2"), &w, root))
+		assert.NotContains(t, w.String(), "::warning")
+		assert.NotContains(t, w.String(), "⚠️")
+		assert.NotContains(t, w.String(), "を超えたケース")
+	})
+
 	t.Run("checkout の中の報告の置き場は読まない（-reports の置き場だけを読む）", func(t *testing.T) {
 		t.Parallel()
 		root := repo(t, map[string]string{
