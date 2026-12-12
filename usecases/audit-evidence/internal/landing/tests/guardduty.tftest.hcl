@@ -95,8 +95,8 @@ run "replication" {
   command = apply
 
   assert {
-    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : [r.id, one(r.filter).prefix, one(r.destination).bucket, one(one(r.destination).encryption_configuration).replica_kms_key_id]] == [["guardduty-to-vault", "AWSLogs/", var.vault, var.kms_key_arn]]
-    error_message = "GuardDuty の受けの Bucket の複製のルールが、AWSLogs/ を証跡の鍵で保管庫へ運ぶ guardduty-to-vault の1ルールになっていません。"
+    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : [r.id, one(r.filter).prefix, one(r.destination).bucket, one(one(r.destination).encryption_configuration).replica_kms_key_id]] == [["guardduty-to-vault", "AWSLogs/444444444444/GuardDuty/", var.vault, var.kms_key_arn]]
+    error_message = "GuardDuty の受けの Bucket の複製のルールが、AWSLogs/<委任管理者>/GuardDuty/ を証跡の鍵で保管庫へ運ぶ guardduty-to-vault の1ルールになっていません（key AWSLogs/ を運ばない。audit-evidence/ADR-0106 決定3）。"
   }
 
   assert {
@@ -111,6 +111,24 @@ run "replication" {
   assert {
     condition     = aws_iam_role.replication.name == "tabp-log-archive-audit-gd-replication" && aws_iam_role.batch_replication.name == "tabp-log-archive-audit-gd-batch-replication"
     error_message = "GuardDuty の受けの Bucket の2つの role の名前が、`<name>-replication`・`<name>-batch-replication` になっていません。"
+  }
+}
+
+# 複製の prefix は委任管理者のアカウントに追従する。
+run "replication_follows_admin" {
+  command = apply
+
+  variables {
+    guardduty = {
+      account_id             = "555555555555"
+      detectors              = { "ap-northeast-1" = "cccc" }
+      folder_writer_role_arn = "arn:aws:iam::123456789012:role/tabp-log-archive-ci-apply"
+    }
+  }
+
+  assert {
+    condition     = [for r in aws_s3_bucket_replication_configuration.this.rule : one(r.filter).prefix] == ["AWSLogs/555555555555/GuardDuty/"]
+    error_message = "GuardDuty の受けの Bucket の複製のルールの prefix が、委任管理者のアカウントの AWSLogs/<委任管理者>/GuardDuty/ に追従していません。"
   }
 }
 
@@ -145,10 +163,9 @@ run "bucket_policy" {
       { Sid = "DenyGuardDutyUnencryptedObjectUploads", Effect = "Deny", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } } },
       { Sid = "DenyGuardDutyIncorrectEncryptionHeader", Effect = "Deny", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn } } },
       { Sid = "AWSGuardDutyGetBucketLocation", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:GetBucketLocation", Resource = var.landing, Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
-      { Sid = "AWSGuardDutyListBucket", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:ListBucket", Resource = var.landing, Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
-      { Sid = "AWSGuardDutyWrite", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/AWSLogs/444444444444/GuardDuty/*", Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
+      { Sid = "AWSGuardDutyWrite", Effect = "Allow", Principal = { Service = "guardduty.amazonaws.com" }, Action = "s3:PutObject", Resource = "${var.landing}/*", Condition = { StringEquals = { "aws:SourceAccount" = "444444444444", "aws:SourceArn" = var.detectors } } },
     ]
-    error_message = "GuardDuty の受けの Bucket Policy が、folder を書く role を folder の key に限った例外の Deny と、GuardDuty の Deny 2文と Allow 3文になっていません（audit-evidence/ADR-0106 決定6、ADR-0102 決定1・2）。"
+    error_message = "GuardDuty の受けの Bucket Policy が、folder を書く role を folder の key に限った例外の Deny と、GuardDuty の Deny 2文と Allow 2文になっていません（audit-evidence/ADR-0106 決定6、ADR-0102 決定1・2）。"
   }
 }
 
@@ -157,7 +174,7 @@ run "document_known_at_plan" {
   command = plan
 
   assert {
-    condition     = length(jsondecode(aws_s3_bucket_policy.this.policy).Statement) == 9
+    condition     = length(jsondecode(aws_s3_bucket_policy.this.policy).Statement) == 8
     error_message = "GuardDuty の受けの Bucket Policy の文書が plan の時点で決まっていません。"
   }
 }
