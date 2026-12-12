@@ -11,6 +11,7 @@ import (
 
 	"terraform-aws-boilerplate/scripts/lib/fakeexec"
 	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -287,6 +288,7 @@ func Test_hostAWS_docs(t *testing.T) {
 
 	t.Run("一時ディレクトリを消せなければ、aws が非ゼロで終わっても errAWSStart にし、query は結果を使い回さない", func(t *testing.T) {
 		t.Parallel()
+		testenv.RequireNonRoot(t, "読めないディレクトリで後片付けを落とすので、権限の検査を迂回する root では成り立たない")
 
 		dir := t.TempDir()
 		path := filepath.Join(t.TempDir(), "aws")
