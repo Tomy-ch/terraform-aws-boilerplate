@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -22,12 +23,6 @@ const (
 )
 
 const (
-	sectoolRegionsTF = `module "default_regions" {
-	source = "../../modules/default-regions"
-
-	home_region = data.aws_region.current.region
-}
-`
 	macieTF = `module "macie" {
 	source = "./internal/macie"
 
@@ -125,12 +120,54 @@ func Test_readMacieRegions(t *testing.T) {
 		})
 	}
 
-	t.Run("regions.tf に module default_regions が無ければ errDeclShape", func(t *testing.T) {
+	t.Run("macie.tf が無ければ errHCL", func(t *testing.T) {
 		t.Parallel()
 
 		files := macieFiles()
-		files[path.Join(testUsecase, sectoolRegionsFile)] = "locals {}\n"
+		delete(files, path.Join(testUsecase, macieFile))
 		o := macieOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readMacieRegions(o)
+		require.ErrorIs(t, err, errHCL)
+	})
+
+	for name, regionsTF := range map[string]string{
+		"regions.tf が空":            "",
+		"regions.tf がほかの block だけ": "locals {}\n",
+	} {
+		t.Run("root のファイルと regions.tf を合わせて module default_regions が無ければ errDeclShape（"+name+"）", func(t *testing.T) {
+			t.Parallel()
+
+			files := macieFiles()
+			files[path.Join(testUsecase, sectoolRegionsFile)] = regionsTF
+			o := sectoolOptions()
+			o.readFile = readFiles(files)
+
+			_, err := readMacieRegions(o)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	t.Run("macie.tf にも module default_regions が在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := macieFiles()
+		files[path.Join(testUsecase, macieFile)] = sectoolRegionsTF + "\n" + macieTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readMacieRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("module macie が macie.tf に無く regions.tf に在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := macieFiles()
+		files[path.Join(testUsecase, macieFile)] = "locals {}\n"
+		files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF + "\n" + macieTF
+		o := sectoolOptions()
 		o.readFile = readFiles(files)
 
 		_, err := readMacieRegions(o)
@@ -142,23 +179,22 @@ func Test_readMacieRegions(t *testing.T) {
 
 		files := macieFiles()
 		delete(files, path.Join(testUsecase, sectoolRegionsFile))
-		o := macieOptions()
+		o := sectoolOptions()
 		o.readFile = readFiles(files)
 
 		_, err := readMacieRegions(o)
 		require.ErrorIs(t, err, errHCL)
 	})
 
-	t.Run("macie.tf が無ければ errHCL", func(t *testing.T) {
+	t.Run("実の宣言（usecases/security-tooling）から使うリージョンを読む", func(t *testing.T) {
 		t.Parallel()
 
-		files := macieFiles()
-		delete(files, path.Join(testUsecase, macieFile))
-		o := macieOptions()
-		o.readFile = readFiles(files)
+		o := sectoolOptions()
+		o.usecase, o.readFile = realSectoolDir, os.ReadFile
 
-		_, err := readMacieRegions(o)
-		require.ErrorIs(t, err, errHCL)
+		got, err := readMacieRegions(o)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, got)
 	})
 }
 
