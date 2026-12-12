@@ -104,7 +104,7 @@ make setup-account-baseline-deny-probe PROFILE=<sandbox の break-glass の role
   - 資格情報が、ACTIVE の sandbox のアカウントの break-glass の role のセッションで、そのアカウントの ID が、管理アカウントが組織へ共有するアカウントの ID の parameter の `sandbox` の ID と一致する（[organization-baseline 手順書](organization-baseline.md) の 3.7 手順2 と同じ確かめ）
   - region が組織の使うリージョン（organization-baseline を呼ぶ `env/admin/identity` の provider のリージョンと us-east-1）の内にある
   - role に permissions boundary と inline policy が無く、付く managed policy が AdministratorAccess だけである
-  - 一覧が `deny-baseline-stop` の宣言と合う
+  - 一覧が `deny-baseline-stop` の宣言と合う。Action のそれぞれが試す要求か試さない理由を持ち、文の Resource・Condition の値のそれぞれを試す要求が確かめるか理由が覆い、例外の主体（CI の apply の role など）のそれぞれが、拒まれないことを試さない理由を持つ
 - 行ごとの前提（試す名前が無いこと、設定が宣言の値とちょうど同じであること）が崩れているか読めなければ、その行だけを打たずに `❌` にし、ほかの行は続ける
 - 終了コードは次のとおりである。受け入れは終了コードでなく行ごとの `✅` で読む。ほかの変更が足した行が判定できずに `❌` のまま残ると、受け入れる行が `✅` でも 1 で終わる
   - 0: すべての行が `✅`
