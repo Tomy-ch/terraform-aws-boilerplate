@@ -79,8 +79,10 @@ resource "aws_s3_bucket_replication_configuration" "this" {
     status   = "Enabled"
     priority = 0
 
+    # GuardDuty の受けの Bucket は、書き出し先の作成が書きうる key AWSLogs/ を運ばない。保管庫は複製を書き手の prefix の外で
+    # 拒む（audit-evidence/ADR-0106 決定3）。
     filter {
-      prefix = "AWSLogs/"
+      prefix = local.guardduty == null ? "AWSLogs/" : "AWSLogs/${local.guardduty.account_id}/GuardDuty/"
     }
 
     delete_marker_replication {
