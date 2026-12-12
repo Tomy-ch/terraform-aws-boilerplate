@@ -453,6 +453,7 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-3\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]",
@@ -486,7 +487,8 @@
           "prefix": "itae",
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
-            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-3\"]"
           ]
         },
         "account-baseline": { "prefix": "itab" },
@@ -1017,7 +1019,7 @@
         },
         "sandbox": {
           "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
-          "ou": "PolicyStaging"
+          "ou": "Sandbox"
         }
       },
       "policies": {
@@ -1027,7 +1029,6 @@
         "protect-governance-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-governance-roles\"]",
         "deny-guardduty-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-guardduty-stop\"]",
         "deny-detection-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-detection-stop\"]",
-        "protect-identity-center-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-identity-center-roles\"]",
         "deny-root-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-root-user\"]",
         "deny-iam-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-iam-user\"]",
         "deny-baseline-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-baseline-stop\"]",
@@ -1062,9 +1063,6 @@
           "PolicyStaging"
         ],
         "deny-detection-stop": [
-          "PolicyStaging"
-        ],
-        "protect-identity-center-roles": [
           "PolicyStaging"
         ],
         "deny-root-user": [

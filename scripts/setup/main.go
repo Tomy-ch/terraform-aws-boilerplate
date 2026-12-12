@@ -54,9 +54,10 @@
 //	break-glass-usage-check 3.6 の忘れ: break-glass の user のサインインと role の引き受けが45日以内（-usecase）
 //	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
 //	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
-//	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
-//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る。試す文が無ければ要求を
-//	                       打たず、前提と試さない一覧を出して 2 で終わる（-usecase）
+//	staging-probe          3.7 手順2: PolicyStaging の SCP の拒否を確かめる。配置の確かめに -org-profile を使う。試す要求が
+//	                       無ければ前提と試さない一覧を出して 2 で終わる（-usecase・-org-profile）
+//	organization-baseline-deny-probe 3.18: 通常の配置の sandbox で、break-glass の role への SCP の明示の拒否を行ごとに確かめる。
+//	                       配置の確かめに -org-profile を使う（-usecase・-org-profile）
 //	ec2-report             3.15 手順1: report の role の資格情報で、EC2 の account status report を始め、ReportId を出す
 //	                       （-usecase。-env か -ou のちょうど1つ）
 //	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
@@ -115,14 +116,14 @@
 //	                            detector を消し、Security Hub を無効にする。finding の在る detector は消さない
 //	sectool-dlq-read            読み手の permission set の role の資格情報で、dead-letter queue の message を受け取り、失敗の理由と
 //	                            finding の ID を出す。消さない（-usecase）
+//	sectool-alarm-notify        security の break-glass の role の資格情報で、使用の alarm を1つ（-kind <種類>、省けば宣言の先頭）
+//	                            ALARM にし、Slack を見るよう促し、OK に戻ったことを確かめる。届くことは人が Slack で見る（-usecase）
 //
 // 入口（account-baseline の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
 // -usecase は usecases/account-baseline）:
 //
 //	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、使うリージョン（provider のリージョンと us-east-1）のそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
 //	account-baseline-security-contact 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（値は出さない）
-//	account-baseline-deny-probe       sandbox の break-glass の role の資格情報で、deny-baseline-stop が拒むべき要求を、拒まれなければ
-//	                                  何も変えない形で1つずつ打ち、SCP の明示の拒否で拒まれたかを行ごとに出す（-env sandbox）
 //
 // 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の
 // region、-usecase は usecases/ops-notification）:
@@ -188,7 +189,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-kind <種類>] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -202,6 +203,8 @@ type deps struct {
 	gh       ghFunc
 	now      func() time.Time
 	sleep    func(time.Duration)
+	// plan は、SCP の試しの一覧を差し替える。nil なら scpProbePlan を使う。
+	plan *scpPlan
 }
 
 type options struct {
@@ -218,6 +221,7 @@ type options struct {
 	// ou は、Root の直下の OU の名前。reportID は、ec2-report が出した ReportId。
 	ou       string
 	reportID string
+	plan     scpPlan
 	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
 	orgProfile string
 	orgAWS     *client
@@ -226,6 +230,8 @@ type options struct {
 	denyAWS      []*client
 	// since は、audit-writer-check が Config の配信を「この時刻以後」に限る UTC の時刻。空なら限らない。
 	since string
+	// kind は、sectool-alarm-notify が状態を倒す使用の alarm の種類。空なら宣言の先頭。
+	kind string
 
 	environments string
 	repo         string
@@ -263,6 +269,8 @@ type entry struct {
 	needsDenyProfiles bool
 	// since は、その入口が -since（省ける）を受けるか。
 	since bool
+	// kind は、その入口が -kind（省ける）を受けるか。
+	kind bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -274,10 +282,10 @@ type entry struct {
 	// ec2Report は、資格情報が組織の管理アカウントの report の role のセッションであることを、書き込まない入口でも
 	// 前提にするか。
 	ec2Report bool
-	// baselineDeny は、資格情報が ACTIVE の sandbox の break-glass の role のセッションであることを前提にするか
-	// （account-baseline-deny-probe）。
-	baselineDeny bool
-	run          func(o options, c *client, t *terminal, org organization) error
+	// orgDeny は、資格情報が ACTIVE の sandbox の break-glass の role のセッションで、sandbox が通常の配置に在ることを前提に
+	// するか（organization-baseline-deny-probe）。
+	orgDeny bool
+	run     func(o options, c *client, t *terminal, org organization) error
 }
 
 var entries = map[string]entry{
@@ -533,6 +541,12 @@ var entries = map[string]entry{
 			return disableRetiredRegions(o, c, t)
 		},
 	},
+	"sectool-alarm-notify": {
+		writes: []string{"cloudwatch set-alarm-state"}, terraform: true, account: true, kind: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkUsageAlarmNotify(o, c, t)
+		},
+	},
 	"sectool-dlq-read": {
 		writes: []string{"sqs receive-message"}, terraform: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -574,15 +588,15 @@ var entries = map[string]entry{
 		},
 	},
 	"staging-probe": {
-		writes: []string{
-			"guardduty update-filter", "inspector2 update-filter", "macie2 update-findings-filter", "securityhub delete-finding-aggregator",
-			configCLI + " delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
-			"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
-			"iam delete-saml-provider",
-		},
-		terraform: true, sandbox: true,
+		writes: scpProbeWrites, terraform: true, sandbox: true, needsOrgProfile: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return probeStagingPolicies(o, stagingProbePlan, c, t)
+			return probeStagingPolicies(o, o.plan, c, t)
+		},
+	},
+	"organization-baseline-deny-probe": {
+		writes: scpProbeWrites, terraform: true, orgDeny: true, needsOrgProfile: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return probeOrganizationDeny(o, o.plan, c, t)
 		},
 	},
 	"ec2-report": {
@@ -625,17 +639,7 @@ var entries = map[string]entry{
 			return checkAccountBaselinePreflight(o, c, t.out)
 		},
 	},
-	"account-baseline-deny-probe": {
-		writes: []string{
-			configCLI + " stop-configuration-recorder", configCLI + " delete-configuration-recorder", configCLI + " delete-delivery-channel",
-			configCLI + " delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
-			"ecr put-registry-scanning-configuration", "ssm update-service-setting", "iam delete-account-alias",
-		},
-		terraform: true, needsEnv: true, baselineDeny: true,
-		run: func(o options, c *client, t *terminal, _ organization) error {
-			return probeBaselineDeny(o, baselineDenyPlan, c, t)
-		},
-	},
+
 	"finops-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -842,6 +846,11 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.denyProfiles, "deny-profiles", "", "")
 	fs.StringVar(&o.since, "since", "", "")
 
+	// make は省いた KIND も -kind "" で渡すので、受ける入口にだけ定義し、ほかの入口では空でも使い方の誤りにする。
+	if e.kind {
+		fs.StringVar(&o.kind, "kind", "", "")
+	}
+
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
 	}
@@ -862,7 +871,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsOrgProfile != (o.orgProfile != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact・ec2-defaults-check・inspector-status・inspector-check・sectool-macie-members にだけ必ず渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact・ec2-defaults-check・inspector-status・inspector-check・sectool-macie-members・staging-probe・organization-baseline-deny-probe にだけ必ず渡します")
 	case e.needsDenyProfiles != (o.denyProfiles != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-deny-profiles は output-read-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):
@@ -924,6 +933,11 @@ func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 
 	o.readFile, o.getenv, o.gh, o.now, o.sleep = d.readFile, d.getenv, d.gh, d.now, d.sleep
 
+	o.plan = scpProbePlan
+	if d.plan != nil {
+		o.plan = *d.plan
+	}
+
 	var org organization
 
 	if e.usecase {
@@ -940,7 +954,7 @@ func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
-	if len(e.writes) > 0 || e.ec2Report || e.sandbox || e.baselineDeny {
+	if len(e.writes) > 0 || e.ec2Report || e.sandbox || e.orgDeny {
 		check := requireManagementAccount
 
 		switch {
@@ -950,11 +964,11 @@ func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 			check = requireBootstrapUser
 		case e.account:
 			check = requireAccountCaller
-		case e.baselineDeny:
-			check = func(c *client, profile string, w io.Writer) error { return requireBaselineDenyCaller(o, c, profile, w) }
+		case e.orgDeny:
+			check = func(c *client, profile string, w io.Writer) error { return requireOrgDenyCaller(o, c, profile, w) }
 		case e.sandbox:
 			check = func(c *client, profile string, w io.Writer) error {
-				return requireSandboxBreakGlass(o, stagingProbePlan, c, profile, w)
+				return requireSandboxBreakGlass(o, o.plan, c, profile, w)
 			}
 		}
 

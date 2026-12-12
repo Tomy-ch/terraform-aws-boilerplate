@@ -509,3 +509,41 @@ test_LY205_deny_call_from_shallow_fixture if {
 test_LY205_deny_call_from_non_integration_test_dir if {
 	only_with(with_id(denies(fx("LY205_deny_call_from_non_integration_test_dir")), "LY205"), "usecases/u/tests/unit/x/main.tf")
 }
+
+security_tooling_decl := object.union(object.remove(fixture_decl, ["singletons"]), {
+	"not_attachments": {"aws_macie2_account": "アカウントかリージョンの単位で設定する"},
+	"singletons": {"aws_s3_account_public_access_block": ["account-baseline"], "aws_macie2_account": ["security-tooling"]},
+	"fixture_internals": {"security-tooling": ["finding-notification"]},
+})
+
+security_tooling_denies(name, d) := result if {
+	doc := fx(name)
+	result := deny with input as doc
+		with data.layer_decl as d
+		with data.layer_files as listed_of(doc)
+		with data.hcl_parsed_files as parsed_of(doc)
+		with data.hcl_block_counts as counts_of(doc)
+		with data.layer_schema as object.union(fixture_schema, {"aws_macie2_account": {"arguments": ["status"], "deprecated": [], "blocks": []}})
+}
+
+as_security_tooling(name) := security_tooling_denies(name, security_tooling_decl)
+
+test_LY203_allow_security_tooling_fixture_to_finding_notification if {
+	msgs := as_security_tooling("LY203_allow_security_tooling_fixture_to_finding_notification")
+	every id in ["LY001", "LY202", "LY203", "LY204", "LY205", "LY207", "LY208", "LY306", "LY401"] {
+		count(with_id(msgs, id)) == 0
+	}
+}
+
+# 同じ fixture を、宣言の名指しを外して評価すると、その呼び出しを名指す LY203 が1件になる（呼び出しを評価していること）。
+test_LY203_deny_security_tooling_fixture_without_declaration if {
+	d := object.union(object.remove(security_tooling_decl, ["fixture_internals"]), {"fixture_internals": {}})
+	msgs := security_tooling_denies("LY203_allow_security_tooling_fixture_to_finding_notification", d)
+	only_with(with_id(msgs, "LY203"), "（fixture）の module.finding_notification が usecases/security-tooling/internal/finding-notification を指します")
+}
+
+test_LY203_deny_security_tooling_fixture_to_undeclared_internal if {
+	msgs := as_security_tooling("LY203_deny_security_tooling_fixture_to_undeclared_internal")
+	only_with(with_id(msgs, "LY203"), "（fixture）の module.finding_notification が usecases/security-tooling/internal/macie を指します")
+	count(with_id(msgs, "LY001")) == 0
+}

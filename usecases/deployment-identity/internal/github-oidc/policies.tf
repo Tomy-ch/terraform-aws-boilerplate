@@ -1433,7 +1433,13 @@ locals {
   image_registry_replica_role_arn       = "${local.iam_arn_prefix}:role/${local.replica_name_prefix["image-registry"]}ecr-publish-*"
   image_registry_replica_alias_arn      = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_name_prefix["image-registry"]}ecr"
   # CreateDelivery と UpdateDeliveryConfiguration は配送元と配送先の resource type も要するので、Resource に並べる。
-  audit_evidence_replica_delivery_arns = concat(local.audit_evidence_replica_sources, [local.audit_evidence_replica_destination, "${local.audit_evidence_replica_logs_arn}:delivery:*"])
+  audit_evidence_replica_delivery_arns    = concat(local.audit_evidence_replica_sources, [local.audit_evidence_replica_destination, "${local.audit_evidence_replica_logs_arn}:delivery:*"])
+  audit_evidence_replica_notify_topic_arn = "arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${local.audit_evidence_replica_name}-notify"
+  audit_evidence_replica_request_condition = {
+    StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["audit-evidence"]}*" }
+    StringEquals                = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }
+    "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+  }
   audit_evidence_replica_alarm_arns = [for n in [
     "${local.audit_evidence_replica_name}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an-delivery-stalled",
     "${local.audit_evidence_replica_name}-cfg-replication-failed",
@@ -1442,7 +1448,7 @@ locals {
   # object の Resource は Bucket の名前の接頭辞に * を含み、ほかの Bucket の同じ形の key にも当たるので、アカウントで限る。
   audit_evidence_replica_account_condition = { StringEquals = { "s3:ResourceAccount" = data.aws_caller_identity.current.account_id } }
 
-  # 1枚の policy に入らないので、頁を手で割る。1枚目は S3・KMS の alias・IAM・CloudTrail、2枚目は CloudWatch Logs・CloudWatch。
+  # 1枚の policy に入らないので、頁を手で割る。1枚目は S3・KMS の alias・IAM・CloudTrail、2枚目は CloudWatch Logs、3枚目は CloudWatch。
   audit_evidence_integration_pages = [
     [
       {
@@ -1590,11 +1596,21 @@ locals {
       [for a in ["PutResourcePolicy", "DeleteResourcePolicy"] : { Sid = "Logs${a}", Effect = "Allow", Action = "logs:${a}", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } }],
       # delivery source と delivery destination の一覧も resource type を持たない。残存の照合が、どの run の複製も残っていないことを数える。
       [for a in ["DescribeDeliverySources", "DescribeDeliveryDestinations"] : { Sid = "Logs${a}", Effect = "Allow", Action = "logs:${a}", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } }],
+    ),
+    concat(
       # alarm の接頭辞の列挙は、名前の ARN の Resource では通らない。残存の照合が、どの run の複製も残っていないことを数える。
       # このリージョンの常駐の alarm の名前と構成も読める。
       [{ Sid = "CloudwatchDescribeAlarms", Effect = "Allow", Action = "cloudwatch:DescribeAlarms", Resource = "arn:${data.aws_partition.current.partition}:cloudwatch:${local.regional_arn_suffix}:alarm:*" }],
       [
-        { Sid = "ManageAuditReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], Resource = local.audit_evidence_replica_alarm_arns },
+        # alarm の通知先を、fixture が渡す複製の Topic の名前の形に限る。PutMetricAlarm は既存 alarm を上書きでき、その場合は Tags が無視される。
+        {
+          Sid       = "CreateAuditReplicaAlarms"
+          Effect    = "Allow"
+          Action    = ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
+          Resource  = local.audit_evidence_replica_alarm_arns
+          Condition = merge(local.audit_evidence_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.audit_evidence_replica_notify_topic_arn } })
+        },
+        { Sid = "ManageAuditReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], Resource = local.audit_evidence_replica_alarm_arns },
       ],
     ),
   ]
@@ -1630,6 +1646,11 @@ locals {
     "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule/${local.ops_notification_replica_name}-us-east-1/${local.ops_notification_replica_name}-us-east-1",
   ] : arn if i == 0 || local.ops_notification_replica_east]
   ops_notification_replica_boundary_condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+  ops_notification_replica_request_condition = {
+    StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["ops-notification"]}*" }
+    StringEquals                = { "aws:RequestTag/tabp:usecase" = "ops-notification" }
+    "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+  }
 
   # us-east-1 は aws の partition の region なので、ほかの partition では、us-east-1 の文と Resource を置かない
   # （repository-wide/ADR-0208 決定5）。頁の集合は partition に依らず同じにする。
@@ -1640,10 +1661,11 @@ locals {
   # resource type を持たない Action は、1つの Action を1つの文にして "*" で与える（決定1）。
   ops_notification_replica_pages = [
     [
+      { Sid = "CreateOpsReplicaTopics", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.ops_notification_replica_topic_arns, Condition = local.ops_notification_replica_request_condition },
       {
         Sid      = "ManageOpsReplicaTopics"
         Effect   = "Allow"
-        Action   = ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]
+        Action   = ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"]
         Resource = local.ops_notification_replica_topic_arns
       },
       { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = local.ops_notification_replica_list_regions },

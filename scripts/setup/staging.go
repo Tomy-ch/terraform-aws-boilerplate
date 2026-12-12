@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -56,32 +57,27 @@ func untested(list []stagingUntested, name string) bool {
 	return slices.ContainsFunc(list, func(u stagingUntested) bool { return u.name == name })
 }
 
-// stagingPlan は、staging-probe の閉じた一覧。PolicyStaging に付く SCP の文のそれぞれは、probes の試す要求と untestedSids の
-// 試さない理由のちょうど一方を持ち、SCP でない policy は untestedPolicies に試さない理由を持つ（checkStagingCoverage）。
-type stagingPlan struct {
-	probes                         []stagingProbe
-	untestedSids, untestedPolicies []stagingUntested
-}
-
-// stagingProbePlan は、staging-probe が使う一覧。
-var stagingProbePlan = stagingPlan{
-	probes: stagingProbes,
-	untestedSids: []stagingUntested{
-		{"DenyTrailKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
-		{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
-		{"DenyGuardDutyNotificationKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
-		{"DenyGuardDutyNotificationAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
-		{"DenyIdentityCenterRoleChange", "存在しない role は path を持たず、名前だけを取る要求では Resource に path が入らない。path を取る iam:CreateRole は打たない（所有者の決定、#821）。既存の Identity Center の role への要求は、Identity Center の保護より先に SCP の拒否が応答に出ることを確かめられない。文の形は PLAN-ORG-16 と Unit Test が見る"},
-		{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
-	},
-}
-
-// stagingStatement は、policies.tf の SCP の1つの文。actions と notActions はちょうど一方を持つ。resources は glob の形のまま持つ。
+// stagingStatement は、policies.tf の SCP の1つの文。actions と notActions、resources と notResources はそれぞれちょうど一方を
+// 持つ。resources と notResources は glob の形のまま持つ。values は Resource・NotResource・Condition の値のすべて。
 type stagingStatement struct {
-	policy     string
-	actions    []string
-	notActions []string
-	resources  []string
+	policy       string
+	actions      []string
+	notActions   []string
+	resources    []string
+	notResources []string
+	values       []valueUnit
+}
+
+// appliesTo は、資源名が Resource のいずれかに一致するか、NotResource のどれにも一致しないかを判定する。値の sandbox の
+// アカウントの記号は、p.resolve で ID に置き換えてから照らす（judge と同じ規則）。
+func (s stagingStatement) appliesTo(resource string, p probeContext) bool {
+	match := func(r string) bool { return iamGlob(p.resolve(r), resource, false) }
+
+	if len(s.notResources) > 0 {
+		return !slices.ContainsFunc(s.notResources, match)
+	}
+
+	return slices.ContainsFunc(s.resources, match)
 }
 
 // covers は、文が action を拒む Action に含むか。NotAction の文は、一覧に当たらない Action を拒む。
@@ -104,14 +100,20 @@ type stagingDecl struct {
 	statements map[string]stagingStatement
 	// sids は、SCP の key ごとの文の Sid。
 	sids map[string][]string
+	// root は Root に付く policy、member はメンバーアカウントごとに付く policy（bootstrapping の env には付かない）。
+	root          []string
+	member        string
+	bootstrapping []string
 
-	breakGlassRole string
+	project                              string
+	breakGlassPath, breakGlassRole       string
+	bootstrapReadPath, bootstrapReadRole string
 	// trailName は組織の trail の名前、detectionPrefix は trail の CloudWatch Logs への配送の構成物の名前の接頭辞、
 	// guardDutyNotification は GuardDuty の通知の構成物の名前の接頭辞（security-tooling/ADR-0201）。
 	trailName, detectionPrefix, guardDutyNotification string
 }
 
-// readStagingDecl は、dir（usecases/organization-baseline）の main.tf と policies.tf を読む。
+// readStagingDecl は、dir（usecases/organization-baseline）から、SCP と付け先、値の評価に要る OU・アカウントの宣言を読む。
 func readStagingDecl(readFile func(string) ([]byte, error), dir, project string) (stagingDecl, error) {
 	usecase, err := parseFile(readFile, path.Join(dir, usecaseFile))
 	if err != nil {
@@ -137,10 +139,27 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		"bootstrap_read_role_name": roles["bootstrap_read_role_name"],
 	}
 
-	detection, ctx, err := evalLocals(policies, []string{
-		"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix",
-		"organization_trail_name", "detection_prefix", "guardduty_notification",
-	}, vars)
+	detection, _, err := evalLocals(policies, []string{"organization_trail_name", "detection_prefix", "guardduty_notification"}, vars)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	ou, err := parseFile(readFile, path.Join(dir, ouFile))
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	accounts, err := parseFile(readFile, path.Join(dir, accountsFile))
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	scpVars := map[string]cty.Value{"used_regions": cty.ListVal([]cty.Value{cty.StringVal("${var.used_regions}")})}
+	for k, v := range vars {
+		scpVars[k] = cty.StringVal(v)
+	}
+
+	sc, err := newSCPContext(policies, ou, accounts, scpVars)
 	if err != nil {
 		return stagingDecl{}, err
 	}
@@ -159,15 +178,51 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		return stagingDecl{}, xerrors.Wrap(errDeclShape, "PolicyStaging で試している policy が、最終の付け先にも広げてあります: "+strings.Join(both, "、"))
 	}
 
-	statements, sids, err := readSCPStatements(policies, ctx)
+	statements, sids, err := readSCPStatements(policies, sc)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	scope, err := readAttachmentScope(policies)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	// 最終の付け先に Sandbox を含む policy が在るのに、それを OU へ付ける付けが無ければ、Sandbox に付くという読みが成り立たない。
+	if len(mirrored) > 0 && !scope.final {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "local.final_targets に Sandbox を含む policy が在るのに、それを OU へ付ける attachments の付けがありません")
+	}
+
+	// SCP の文を読む local と、policy の種類の宣言（local.policies）とで、SCP の集合が同じであること。
+	kinds, err := readPolicyKinds(readFile, dir)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	var scps []string
+
+	for k, kind := range kinds {
+		if kind == "SERVICE_CONTROL_POLICY" {
+			scps = append(scps, k)
+		}
+	}
+
+	if missing, extra := setDiff(slices.Collect(maps.Keys(sids)), scps); len(missing)+len(extra) > 0 {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "service_control_policies と、local.policies の SERVICE_CONTROL_POLICY が合いません: "+
+			strings.Join(append(missing, extra...), "、"))
+	}
+
+	bootstrapping, err := readBootstrapping(readFile, dir)
 	if err != nil {
 		return stagingDecl{}, err
 	}
 
 	return stagingDecl{
-		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
-		breakGlassRole: roles["break_glass_role_name"],
-		trailName:      detection["organization_trail_name"], detectionPrefix: detection["detection_prefix"],
+		staged: staged, mirrored: mirrored, statements: statements, sids: sids, project: project,
+		root: scope.root, member: scope.member, bootstrapping: bootstrapping,
+		breakGlassPath: roles["break_glass_path"], breakGlassRole: roles["break_glass_role_name"],
+		bootstrapReadPath: roles["bootstrap_read_path"], bootstrapReadRole: roles["bootstrap_read_role_name"],
+		trailName: detection["organization_trail_name"], detectionPrefix: detection["detection_prefix"],
 		guardDutyNotification: detection["guardduty_notification"],
 	}, nil
 }
@@ -350,9 +405,7 @@ func keyEndsWith(e hclsyntax.Expression, suffix string) bool {
 	return ok && lit.Val.Type() == cty.String && lit.Val.AsString() == suffix
 }
 
-// readSCPStatements は、locals の service_control_policies の各 policy の statements の Sid・Action・Resource を読む。
-// Action は literal、Resource は ctx（var と前の local）で評価する。
-func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]stagingStatement, map[string][]string, error) {
+func readSCPStatements(body *hclsyntax.Body, sc *scpContext) (map[string]stagingStatement, map[string][]string, error) {
 	attr, err := singleLocal(body, "service_control_policies")
 	if err != nil {
 		return nil, nil, err
@@ -385,7 +438,7 @@ func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]s
 		}
 
 		for _, e := range tuple.Exprs {
-			sid, s, err := readStatement(e, ctx)
+			sid, s, err := readStatement(e, sc)
 			if err != nil {
 				return nil, nil, xerrors.Wrap(err, policy)
 			}
@@ -407,12 +460,30 @@ func readSCPStatements(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]s
 	return statements, sids, nil
 }
 
-func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagingStatement, error) {
+// statementKeys は、readStatement が読む文の key。ほかの key（Principal など）を持つ文は、読まない値で拒否の範囲が変わるので読まない。
+var statementKeys = []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"}
+
+// readStatement は、Resource・NotResource・Condition を sc で評価し、Sid・Action・NotAction・Effect は評価文脈なしで読む。
+// Effect を書く場合は Deny に限る。
+func readStatement(e hclsyntax.Expression, sc *scpContext) (string, stagingStatement, error) {
 	var s stagingStatement
 
-	sid, err := objectItemStrings(e, "Sid", nil)
+	sid, err := objectItemStrings(e, "Sid")
 	if err != nil || len(sid) != 1 || sid[0] == "" {
 		return "", s, xerrors.Wrap(errDeclShape, "文の Sid が空でない文字列の literal ではありません")
+	}
+
+	for _, item := range e.(*hclsyntax.ObjectConsExpr).Items {
+		k, d := item.KeyExpr.Value(nil)
+		if d.HasErrors() || k.Type() != cty.String || k.IsNull() || !slices.Contains(statementKeys, k.AsString()) {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が読まない key を持ちます")
+		}
+	}
+
+	if objectItemCount(e, "Effect") > 0 {
+		if effect, err := objectItemStrings(e, "Effect"); err != nil || len(effect) != 1 || effect[0] != "Deny" {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Effect が Deny ではありません")
+		}
 	}
 
 	actions, notActions := objectItemCount(e, "Action"), objectItemCount(e, "NotAction")
@@ -421,17 +492,60 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 	case actions+notActions != 1:
 		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action か NotAction のちょうど一方を1つ持ちません")
 	case notActions == 1:
-		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 || slices.Contains(s.notActions, "") {
+		if s.notActions, err = objectItemStrings(e, "NotAction"); err != nil || len(s.notActions) == 0 || slices.Contains(s.notActions, "") {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の NotAction が文字列の literal ではありません")
 		}
 	default:
-		if s.actions, err = objectItemStrings(e, "Action", nil); err != nil || len(s.actions) == 0 {
+		if s.actions, err = objectItemStrings(e, "Action"); err != nil || len(s.actions) == 0 {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Action が文字列の literal ではありません")
 		}
 	}
 
-	if s.resources, err = objectItemStrings(e, "Resource", ctx); err != nil || len(s.resources) == 0 {
-		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の Resource が var と local だけを使う文字列の式ではありません")
+	if objectItemCount(e, "Resource")+objectItemCount(e, "NotResource") != 1 {
+		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Resource か NotResource のちょうど一方を1つ持ちません")
+	}
+
+	for _, el := range []struct {
+		key  string
+		dest *[]string
+	}{{elemResource, &s.resources}, {elemNotResource, &s.notResources}} {
+		if objectItemCount(e, el.key) == 0 {
+			continue
+		}
+
+		item, _ := objectItem(e, el.key)
+
+		v, err := sc.value(item)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0]+" の "+el.key)
+		}
+
+		if *el.dest, err = stringList(v); err != nil || len(*el.dest) == 0 || slices.Contains(*el.dest, "") {
+			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の "+el.key+" が、空でない文字列か、その並びではありません")
+		}
+
+		for _, r := range *el.dest {
+			s.values = append(s.values, valueUnit{element: el.key, value: r})
+		}
+	}
+
+	if objectItemCount(e, elemCondition) > 0 {
+		item, err := objectItem(e, elemCondition)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0])
+		}
+
+		v, err := sc.value(item)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0]+" の Condition")
+		}
+
+		units, err := conditionUnits(v)
+		if err != nil {
+			return "", s, xerrors.Wrap(err, "Sid "+sid[0])
+		}
+
+		s.values = append(s.values, units...)
 	}
 
 	return sid[0], s, nil
@@ -479,14 +593,14 @@ func objectItem(e hclsyntax.Expression, key string) (hclsyntax.Expression, error
 	return found[0], nil
 }
 
-// objectItemStrings は、object の式 e の key の項目を ctx で評価した、文字列か文字列の並び。
-func objectItemStrings(e hclsyntax.Expression, key string, ctx *hcl.EvalContext) ([]string, error) {
+// objectItemStrings は、key の項目を評価文脈なしで評価し、文字列か文字列の並びとして返す。
+func objectItemStrings(e hclsyntax.Expression, key string) ([]string, error) {
 	item, err := objectItem(e, key)
 	if err != nil {
 		return nil, err
 	}
 
-	v, d := item.Value(ctx)
+	v, d := item.Value(nil)
 	if d.HasErrors() {
 		return nil, xerrors.Wrap(errDeclShape, key+" を評価できません")
 	}
@@ -525,6 +639,10 @@ func stringList(v cty.Value) ([]string, error) {
 type stagingNames struct {
 	partition, account, region, project string
 	decl                                stagingDecl
+	// suffix は、要求が名指す存在しないはずの名前の末尾（入口ごと）。空なら stagingSuffix。
+	suffix string
+	// baseline は、deny-baseline-stop の同じ値の put に使う account-baseline の宣言の値。
+	baseline baselineValues
 }
 
 func (n stagingNames) arn(service, region, resource string) string {
@@ -533,17 +651,35 @@ func (n stagingNames) arn(service, region, resource string) string {
 
 // probeName は、試しの要求が名指す、存在しないはずの名前。
 func (n stagingNames) probeName() string {
-	return n.project + stagingSuffix
+	return n.project + n.probeSuffix()
+}
+
+func (n stagingNames) probeSuffix() string {
+	if n.suffix == "" {
+		return stagingSuffix
+	}
+
+	return n.suffix
+}
+
+// probeContext は、試しの要求を打つ主体（sandbox のアカウントの break-glass の role）。
+func (n stagingNames) probeContext() probeContext {
+	return probeContext{principal: "arn:" + n.partition + ":iam::" + n.account + ":role" + n.decl.breakGlassPath + n.decl.breakGlassRole, account: n.account}
 }
 
 // detectionName は、trail の CloudWatch Logs への配送の構成物の名前の形をした、存在しないはずの名前。
 func (n stagingNames) detectionName() string {
-	return n.decl.detectionPrefix + stagingSuffix
+	return n.decl.detectionPrefix + n.probeSuffix()
 }
 
 // notificationName は、GuardDuty の通知の構成物の名前の形をした、存在しないはずの名前。
 func (n stagingNames) notificationName() string {
-	return n.decl.guardDutyNotification + stagingSuffix
+	return n.decl.guardDutyNotification + n.probeSuffix()
+}
+
+// configRoleName は、security の Config の組織の集約が引き受ける role の名前（security-tooling/ADR-0302 決定2）。
+func (n stagingNames) configRoleName() string {
+	return n.project + "-security-sec-config-org"
 }
 
 // trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
@@ -554,6 +690,8 @@ func (n stagingNames) trailARN() string {
 // stagingProbe は、1つの文を試す1つの要求。拒まれなかったときに何も変えない要求だけを置く（pre がその前提を読む）。
 type stagingProbe struct {
 	policy, sid string
+	// item は、要求が試す宣言の項目（iam:Delete* など）。空なら action と同じ。
+	item string
 	// action は、要求が当たる IAM の Action。operation は、aws の応答の operation の名前。
 	action, operation string
 	resource          func(n stagingNames) string
@@ -562,30 +700,37 @@ type stagingProbe struct {
 	pre func(c *client, n stagingNames) (string, error)
 }
 
-// deleteRolePolicyProbe は、role の、存在しない inline policy の削除。role が在って同じ名前の inline policy を持てば試さない。
-func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string) stagingProbe {
+// deleteRolePolicyProbe は、role（path と名前）の、存在しない inline policy の削除。role が在って同じ名前の inline policy を持てば試さない。
+func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) (string, string)) stagingProbe {
+	name := func(n stagingNames) string {
+		_, r := role(n)
+
+		return r
+	}
+
 	return stagingProbe{
 		policy: policy, sid: sid, action: "iam:DeleteRolePolicy", operation: "DeleteRolePolicy",
-		resource: func(n stagingNames) string { return n.arn("iam", "", "role/"+role(n)) },
+		resource: func(n stagingNames) string {
+			p, r := role(n)
+
+			return n.arn("iam", "", "role"+p+r)
+		},
 		args: func(n stagingNames) []string {
-			return []string{"iam", "delete-role-policy", "--role-name", role(n), "--policy-name", n.probeName()}
+			return []string{"iam", "delete-role-policy", "--role-name", name(n), "--policy-name", n.probeName()}
 		},
 		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				PolicyNames *[]string `json:"PolicyNames"`
-			}
+			// 同じ role と policy の名前で読む。無いことは、失敗の error code と操作の名前がちょうど NoSuchEntity と GetRolePolicy の
+			// ときだけ読む（role が無いときも同じ失敗になる）。一覧の読み取りのように、続きの頁の有無に頼らない。
+			err := c.read(&struct{}{}, "iam", "get-role-policy", "--role-name", name(n), "--policy-name", n.probeName())
 
-			found, err := c.readOptional(noSuchEntity, &resp, "iam", "list-role-policies", "--role-name", role(n))
-			if err != nil || !found {
+			switch {
+			case err == nil:
+				return "role " + name(n) + " が inline policy " + n.probeName() + " を持つ", nil
+			case failedWithCode(err, noSuchEntity, "GetRolePolicy"):
+				return "", nil
+			default:
 				return "", err
 			}
-
-			// 一覧の欄の無い応答は、無いと確かめられないので持つとして扱う。
-			if resp.PolicyNames == nil || slices.Contains(*resp.PolicyNames, n.probeName()) {
-				return "role " + role(n) + " が inline policy " + n.probeName() + " を持つ", nil
-			}
-
-			return "", nil
 		},
 	}
 }
@@ -722,137 +867,15 @@ func macieNotEnabled(line string) bool {
 	return line == want || line == "aws: [ERROR]: "+want
 }
 
-// stagingProbes は、stagingProbePlan の試す要求。
-var stagingProbes = []stagingProbe{
-	// 前提の読み取りは、一覧の欄の無い応答を、無いと確かめられないので在るとして扱う。
-	// 試しの間は写しの deny-guardduty-stop（DeleteDetector・UpdateDetector など）も付くので、それが拒まない Action で試す。
-	{
-		policy: "deny-detection-stop", sid: "DenyGuardDutyChange", action: "guardduty:UpdateFilter", operation: "UpdateFilter",
-		resource: func(n stagingNames) string {
-			return n.arn("guardduty", n.region, "detector/"+stagingDetectorID+"/filter/"+n.probeName())
-		},
-		args: func(n stagingNames) []string {
-			return []string{"guardduty", "update-filter", "--detector-id", stagingDetectorID, "--filter-name", n.probeName()}
-		},
-		pre: func(c *client, _ stagingNames) (string, error) {
-			var resp struct {
-				DetectorIDs *[]string `json:"DetectorIds"`
-			}
-
-			if err := c.read(&resp, "guardduty", "list-detectors"); err != nil {
-				return "", err
-			}
-
-			if resp.DetectorIDs == nil || slices.Contains(*resp.DetectorIDs, stagingDetectorID) {
-				return "detector " + stagingDetectorID + " が在る", nil
-			}
-
-			return "", nil
-		},
-	},
-	{
-		policy: "deny-detection-stop", sid: "DenyInspectorChange", action: "inspector2:UpdateFilter", operation: "UpdateFilter",
-		resource: inspectorFilterARN,
-		args: func(n stagingNames) []string {
-			return []string{"inspector2", "update-filter", "--filter-arn", inspectorFilterARN(n)}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				Filters *[]struct{} `json:"filters"`
-			}
-
-			if err := c.read(&resp, "inspector2", "list-filters", "--arns", inspectorFilterARN(n)); err != nil {
-				return "", err
-			}
-
-			if resp.Filters == nil || len(*resp.Filters) > 0 {
-				return "Inspector の filter " + n.probeName() + " が在る", nil
-			}
-
-			return "", nil
-		},
-	},
-	{
-		policy: "deny-detection-stop", sid: "DenyMacieChange", action: "macie2:UpdateFindingsFilter", operation: "UpdateFindingsFilter",
-		resource: func(n stagingNames) string {
-			return n.arn("macie2", n.region, "findings-filter/"+stagingFindingsFilterID)
-		},
-		args: func(stagingNames) []string {
-			return []string{"macie2", "update-findings-filter", "--id", stagingFindingsFilterID}
-		},
-		pre: findingsFilterPre,
-	},
-	{
-		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
-		resource: findingAggregatorARN,
-		args: func(n stagingNames) []string {
-			return []string{"securityhub", "delete-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
-		},
-		pre: findingAggregatorPre,
-	},
-	absentProbe(stagingProbe{
-		policy: "deny-detection-stop", sid: "DenyConfigAggregatorChange", action: "config:DeleteConfigurationAggregator", operation: "DeleteConfigurationAggregator",
-		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-aggregator/"+n.probeName()) },
-		args: func(n stagingNames) []string {
-			return []string{configCLI, "delete-configuration-aggregator", "--configuration-aggregator-name", n.probeName()}
-		},
-	}, "NoSuchConfigurationAggregatorException", "DescribeConfigurationAggregators", func(n stagingNames) []string {
-		return []string{configCLI, "describe-configuration-aggregators", "--configuration-aggregator-names", n.probeName()}
-	}, func(n stagingNames) string { return "Config の集約 " + n.probeName() }),
-	trailProbe("DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging", "stop-logging"),
-	trailProbe("DenyOrganizationTrailChange", "cloudtrail:UpdateTrail", "UpdateTrail", "update-trail", "--include-global-service-events"),
-	{
-		policy: "deny-detection-stop", sid: "DenyTrailLogChange", action: "logs:DeleteRetentionPolicy", operation: "DeleteRetentionPolicy",
-		resource: func(n stagingNames) string { return n.arn("logs", n.region, "log-group:"+n.detectionName()) },
-		args: func(n stagingNames) []string {
-			return []string{"logs", "delete-retention-policy", "--log-group-name", n.detectionName()}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				LogGroups *[]struct {
-					Name string `json:"logGroupName"`
-				} `json:"logGroups"`
-			}
-
-			if err := c.read(&resp, "logs", "describe-log-groups", "--log-group-name-prefix", n.detectionName()); err != nil {
-				return "", err
-			}
-
-			if resp.LogGroups == nil {
-				return "Log Group " + n.detectionName() + " が在る", nil
-			}
-
-			for _, g := range *resp.LogGroups {
-				if g.Name == n.detectionName() {
-					return "Log Group " + n.detectionName() + " が在る", nil
-				}
-			}
-
-			return "", nil
-		},
-	},
-	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
-	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
-	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
-	absentProbe(stagingProbe{
-		policy: "protect-identity-center-roles", sid: "DenyIdentityCenterSamlProviderChange", action: "iam:DeleteSAMLProvider", operation: "DeleteSAMLProvider",
-		resource: identityCenterProbeSamlARN,
-		args: func(n stagingNames) []string {
-			return []string{"iam", "delete-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
-		},
-	}, "NoSuchEntity", "GetSAMLProvider", func(n stagingNames) []string {
-		return []string{"iam", "get-saml-provider", "--saml-provider-arn", identityCenterProbeSamlARN(n)}
-	}, func(n stagingNames) string { return "SAML provider " + identityCenterProbeSamlName(n) }),
-}
-
-// identityCenterProbeSamlName は、IAM Identity Center の SAML provider の名前の形をした、存在しないはずの名前。
-func identityCenterProbeSamlName(n stagingNames) string {
-	return "AWSSSO_" + n.probeName() + "_DO_NOT_DELETE"
-}
-
-// identityCenterProbeSamlARN は、identityCenterProbeSamlName の SAML provider の ARN。
-func identityCenterProbeSamlARN(n stagingNames) string {
-	return n.arn("iam", "", "saml-provider/"+identityCenterProbeSamlName(n))
+// ruleProbe は、default の event bus にある同名の rule の不在を確かめてから削除を試す。
+func ruleProbe(name func(n stagingNames) string) stagingProbe {
+	return absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange", action: "events:DeleteRule", operation: "DeleteRule",
+		resource: func(n stagingNames) string { return n.arn("events", n.region, "rule/"+name(n)) },
+		args:     func(n stagingNames) []string { return []string{"events", "delete-rule", "--name", name(n)} },
+	}, "ResourceNotFoundException", "DescribeRule", func(n stagingNames) []string {
+		return []string{"events", "describe-rule", "--name", name(n)}
+	}, func(n stagingNames) string { return "EventBridge の rule " + name(n) })
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
@@ -894,94 +917,6 @@ func stagingProbeWrites(named []string, probes []stagingProbe, n stagingNames) [
 	}
 
 	return out
-}
-
-// checkStagingCoverage は、試しの一覧が宣言と合うかを確かめる。PolicyStaging に付く SCP の文のそれぞれが試すか試さない
-// 理由を持つこと、試す要求の Sid と Action と名前が宣言の文に当たること、試さない理由がどれも宣言の文か policy を
-// 名指すこと。合わなければ errDeclShape。合っていて試す要求が0件なら errNothingStaged。
-func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error {
-	var problems []string
-
-	probed := map[string]bool{}
-
-	for _, p := range plan.probes {
-		s, ok := d.statements[p.sid]
-
-		switch {
-		case !ok:
-			problems = append(problems, "試す文 "+p.sid+" が service_control_policies に無い")
-		case s.policy != p.policy:
-			problems = append(problems, "試す文 "+p.sid+" が "+p.policy+" ではなく "+s.policy+" に在る")
-		case !slices.Contains(d.staged, p.policy):
-			problems = append(problems, "試す文 "+p.sid+" の "+p.policy+" が PolicyStaging に付かない")
-		case !s.covers(p.action):
-			problems = append(problems, "試す文 "+p.sid+" の Action に "+p.action+" が当たらない")
-		case !slices.ContainsFunc(s.resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }):
-			problems = append(problems, "試す文 "+p.sid+" の Resource に、試しの要求の名前が当たらない（"+p.action+"）")
-		}
-
-		probed[p.sid] = true
-	}
-
-	for _, policy := range d.staged {
-		sids, isSCP := d.sids[policy]
-
-		skipped := untested(plan.untestedPolicies, policy)
-
-		switch {
-		case isSCP && skipped:
-			problems = append(problems, policy+" は SCP なので、試さない policy の一覧に置けない")
-		case !isSCP && !skipped:
-			problems = append(problems, policy+" は SCP でも、試さない理由を持つ policy でもない")
-		}
-
-		for _, sid := range sids {
-			skip := untested(plan.untestedSids, sid)
-			if probed[sid] == skip {
-				problems = append(problems, policy+" の文 "+sid+" が、試す要求と試さない理由のちょうど一方を持たない")
-			}
-		}
-	}
-
-	for _, u := range plan.untestedSids {
-		if s, ok := d.statements[u.name]; !ok || !slices.Contains(d.staged, s.policy) {
-			problems = append(problems, "試さない文 "+u.name+" が PolicyStaging に付く SCP に無い")
-		}
-
-		if strings.TrimSpace(u.reason) == "" {
-			problems = append(problems, "試さない文 "+u.name+" の理由が空")
-		}
-	}
-
-	for _, u := range plan.untestedPolicies {
-		if !slices.Contains(d.staged, u.name) {
-			problems = append(problems, "試さない policy "+u.name+" が PolicyStaging に付かない")
-		}
-
-		if strings.TrimSpace(u.reason) == "" {
-			problems = append(problems, "試さない policy "+u.name+" の理由が空")
-		}
-	}
-
-	if len(problems) > 0 {
-		return xerrors.Wrap(errDeclShape, "3.7 の試しの一覧が organization-baseline の宣言と合いません: "+strings.Join(problems, "、"))
-	}
-
-	if len(plan.probes) == 0 {
-		return errNothingStaged
-	}
-
-	return nil
-}
-
-// requireProbes は、試す要求が無ければ checkStagingCoverage の判定（errNothingStaged か errDeclShape）を返す。その判定は
-// 試しの名前を使わないので、資格情報を読む前に呼べる。
-func requireProbes(d stagingDecl, plan stagingPlan) error {
-	if len(plan.probes) > 0 {
-		return nil
-	}
-
-	return checkStagingCoverage(d, plan, stagingNames{decl: d})
 }
 
 // iamGlob は、IAM の policy の pattern（* は任意の文字の並び、? は任意の1文字）が s に当たるか。foldCase は Action の
@@ -1054,44 +989,6 @@ func classifyProbe(p stagingProbe, res awsResult, err error) (probeVerdict, erro
 	}
 }
 
-// requireSandboxBreakGlass は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを確かめ、
-// 書き込む先を出す。sandbox でなければ、試しの要求を1つも打たずに止める。試す要求が無ければ、前提の読み取りだけを起動し、
-// 前提の行と試さないものを出して errNothingStaged で止める（reportNothingStaged）。
-func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile string, w io.Writer) error {
-	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
-	if err != nil {
-		return err
-	}
-
-	nothing := requireProbes(decl, plan)
-	if nothing != nil && !xerrors.Is(nothing, errNothingStaged) {
-		return nothing
-	}
-
-	home, err := envProviderRegion(o, orgRootEnv)
-	if err != nil {
-		return err
-	}
-
-	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行をすべて出すので読む。
-	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, home, nothing != nil)
-	if err != nil {
-		return err
-	}
-
-	if nothing != nil {
-		return reportNothingStaged(w, profile, decl, plan, s)
-	}
-
-	if err := s.require(profile, decl.breakGlassRole); err != nil {
-		return err
-	}
-
-	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, s.want)
-
-	return nil
-}
-
 // sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）、そのアカウントが ACTIVE の want か
 // （account）、そのアカウントの ID が、管理アカウントが共有する parameter の sandbox の ID か（id）。accountErr と idErr は、
 // それぞれを読めなかった失敗で、そのとき account・id は false。
@@ -1099,6 +996,8 @@ type sandboxSession struct {
 	role, account, id bool
 	want              string
 	accountErr, idErr error
+	// accountID は、資格情報のアカウントの ID。管理アカウントで読む配置を、同じアカウントに結ぶ。
+	accountID string
 }
 
 // require は、break-glass の role の、ACTIVE の sandbox のアカウントの、parameter の sandbox の ID のセッションであること。
@@ -1135,6 +1034,8 @@ func readSandboxSession(c *client, project, role, home string, anyRole bool) (sa
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
 		return s, quietAWS("sts get-caller-identity", err)
 	}
+
+	s.accountID = caller.Account
 
 	m := assumedRoleARN.FindStringSubmatch(caller.Arn)
 	s.role = m != nil && m[1] == role
@@ -1185,32 +1086,6 @@ func sandboxIDMatches(c *client, home, project, account, arn string) (bool, erro
 	return id == account, nil
 }
 
-// reportNothingStaged は、試す要求が無いときの staging-probe の出力: 前提の行と試さないものを出し、errNothingStaged を返す。
-// 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。アカウントの
-// 情報か ID を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
-func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan stagingPlan, s sandboxSession) error {
-	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
-	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
-	r.check(s.account, unreadable("profile "+profile+" のアカウントが ACTIVE の "+s.want+" である", s.accountErr))
-	r.check(s.id, unreadable("profile "+profile+" のアカウントが、共有の parameter の "+stagingEnv+" のアカウントである", s.idErr))
-
-	printUntested(w, decl, plan)
-
-	if s.accountErr != nil {
-		return s.accountErr
-	}
-
-	if s.idErr != nil {
-		return s.idErr
-	}
-
-	if r.result() != nil {
-		return xerrors.Wrap(errNothingStaged, "sandbox の break-glass の role のセッションの前提が成り立ちません")
-	}
-
-	return errNothingStaged
-}
-
 // unreadable は、行の文に、読めなかった失敗を添える。err が nil ならそのまま。
 func unreadable(line string, err error) string {
 	if err == nil {
@@ -1220,222 +1095,18 @@ func unreadable(line string, err error) string {
 	return line + "（読めない: " + err.Error() + "）"
 }
 
-// printUntested は、試さない文と policy を、理由を添えて出す。
-func printUntested(w io.Writer, decl stagingDecl, plan stagingPlan) {
-	fmt.Fprintln(w, "# 試さないもの")
-
-	for _, u := range plan.untestedSids {
-		fmt.Fprintf(w, "  %s / %s: %s\n", decl.statements[u.name].policy, u.name, u.reason)
-	}
-
-	for _, u := range plan.untestedPolicies {
-		fmt.Fprintf(w, "  %s: %s\n", u.name, u.reason)
-	}
-}
-
-// probeStagingPolicies は、3.7 手順2: PolicyStaging に移した sandbox で、PolicyStaging の SCP の文が拒むべき要求を1つずつ
-// 打ち、拒まれたかを出す。要求はどれも、拒まれなかったときに何も変えない形にし、その前提を読めない要求は打たない。
-func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) error {
-	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
-	if err != nil {
-		return err
-	}
-
-	if err := requireProbes(decl, plan); err != nil {
-		return err
-	}
-
-	caller, err := readCaller(c)
-	if err != nil {
-		return quietAWS("sts get-caller-identity", err)
-	}
-
-	n := stagingNames{partition: caller.partition, account: caller.account, region: c.region, project: o.project, decl: decl}
-
-	if err := checkStagingCoverage(decl, plan, n); err != nil {
-		return err
-	}
-
-	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です\n", len(plan.probes))
-
-	for _, p := range plan.probes {
-		fmt.Fprintf(t.out, "  %s\n", probeLabel(p, n))
-	}
-
-	if err := t.confirm(o.project); err != nil {
-		return err
-	}
-
-	r := newReport(t.out, "PolicyStaging の SCP の試し（3.7 手順2）")
-
-	for _, p := range plan.probes {
-		if err := runStagingProbe(c, r, p, n); err != nil {
-			return err
-		}
-	}
-
-	printUntested(t.out, decl, plan)
-
-	return r.result()
-}
-
-// probeLabel は、試しの要求の行の見出し。
 func probeLabel(p stagingProbe, n stagingNames) string {
-	return p.policy + " / " + p.sid + ": aws " + op(p.args(n))
+	return p.policy + " / " + p.sid + ": aws " + op(p.args(n)) + " " + resourceName(p.resource(n), n.account)
 }
 
-func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
-	label := probeLabel(p, n)
-
-	skip, err := p.pre(c, n)
-
-	switch {
-	case xerrors.Is(err, errAWSFailed):
-		r.ng(label + " を試していない（前提を読めない: " + quietAWS("前提の読み取り", err).Error() + "）")
-
-		return nil
-	case err != nil:
-		return err
-	case skip != "":
-		r.ng(label + " を試していない（" + skip + "）")
-
-		return nil
+// resourceName は、同じ文・同じ操作の要求を見分ける表示の名前を返し、その中のアカウント ID を伏せる。
+func resourceName(arn, account string) string {
+	name := arn[strings.LastIndexAny(arn, "/:")+1:]
+	if account == "" {
+		return name
 	}
 
-	res, err := c.call("", p.args(n)...)
-
-	v, err := classifyProbe(p, res, err)
-	if err != nil {
-		return err
-	}
-
-	r.check(v.denied, label+": "+v.what)
-
-	return nil
-}
-
-// checkStagingPlacement は、3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
-// PolicyStaging に直接付く、組織で有効にした型の policy（AWS の管理の policy を除く）が宣言の一覧とちょうど一致することを確かめる。
-// 数える型は宣言の enabled_policy_types で、Root で ENABLED の型と一致することも見る。
-func checkStagingPlacement(o options, c *client, w io.Writer) error {
-	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
-	if err != nil {
-		return err
-	}
-
-	types, err := readPolicyTypes(o.readFile, o.usecase)
-	if err != nil {
-		return err
-	}
-
-	kinds, err := readPolicyKinds(o.readFile, o.usecase)
-	if err != nil {
-		return err
-	}
-
-	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
-	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
-		kind, ok := kinds[k]
-		if !ok {
-			return xerrors.Wrap(errDeclShape, "locals の policies から、PolicyStaging に付く "+k+" の種類を読めません")
-		}
-
-		want = append(want, kind+"/"+o.project+"-"+k)
-	}
-
-	accounts, err := listAccounts(c)
-	if err != nil {
-		return err
-	}
-
-	name := accountName(o.project, stagingEnv)
-
-	sandbox, found, err := accountNamed(accounts, name)
-	if err != nil {
-		return err
-	}
-
-	r := newReport(w, "sandbox の PolicyStaging への配置（3.7 手順1 の後）")
-	r.check(found && sandbox.State == "ACTIVE", "組織に ACTIVE の "+name+" のアカウントが在る")
-
-	if !found || sandbox.State != "ACTIVE" {
-		return r.result()
-	}
-
-	staging, err := resolveOU(c, []string{stagingOU})
-	if err != nil {
-		return err
-	}
-
-	var parents struct {
-		Parents []struct {
-			ID string `json:"Id"`
-		} `json:"Parents"`
-	}
-
-	if err := c.read(&parents, "organizations", "list-parents", "--child-id", sandbox.ID); err != nil {
-		return err
-	}
-
-	r.check(len(parents.Parents) == 1 && parents.Parents[0].ID == staging, name+" の親が "+stagingOU+" の OU である")
-
-	root, err := readRoot(c)
-	if err != nil {
-		return err
-	}
-
-	var enabled []string
-
-	for _, p := range root.PolicyTypes {
-		if p.Status == "ENABLED" {
-			enabled = append(enabled, p.Type)
-		}
-	}
-
-	r.check(sameSet(enabled, types), fmt.Sprintf("Root で ENABLED の policy の種類が、宣言の %s（今: %s）", joinOrNone(types), joinOrNone(enabled)))
-
-	var attached []string
-
-	for _, kind := range types {
-		var resp struct {
-			Policies *[]struct {
-				Name       string `json:"Name"`
-				AwsManaged bool   `json:"AwsManaged"`
-			} `json:"Policies"`
-		}
-
-		if err := c.read(&resp, "organizations", "list-policies-for-target", "--target-id", staging, "--filter", kind); err != nil {
-			return err
-		}
-
-		if resp.Policies == nil {
-			return xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Policies の並びがありません")
-		}
-
-		for _, p := range *resp.Policies {
-			if p.Name == "" {
-				return xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Name が空の policy があります")
-			}
-
-			if !p.AwsManaged {
-				attached = append(attached, kind+"/"+p.Name)
-			}
-		}
-	}
-
-	missing, extra := setDiff(want, attached)
-	r.check(len(missing) == 0 && len(extra) == 0, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+
-		" 個（試している "+strconv.Itoa(len(decl.staged))+" 個と、最終の付け先に Sandbox を含む "+strconv.Itoa(len(decl.mirrored))+" 個）と一致する")
-
-	for _, m := range missing {
-		fmt.Fprintf(w, "  付いていない: %s\n", m)
-	}
-
-	for _, e := range extra {
-		fmt.Fprintf(w, "  宣言に無い: %s\n", e)
-	}
-
-	return r.result()
+	return strings.ReplaceAll(name, account, "<account>")
 }
 
 // readPolicyTypes は、宣言の組織の resource の enabled_policy_types（literal の文字列のリスト）。
@@ -1453,7 +1124,7 @@ func readPolicyTypes(readFile func(string) ([]byte, error), dir string) ([]strin
 	return literalStrings(org.Body.Attributes["enabled_policy_types"])
 }
 
-// setDiff は、want に在って got に無いものと、got に在って want に無いものを、整列して返す。
+// setDiff は、整列した不足分と余剰分を、この順で返す。
 func setDiff(want, got []string) ([]string, []string) {
 	var missing, extra []string
 
@@ -1473,4 +1144,210 @@ func setDiff(want, got []string) ([]string, []string) {
 	slices.Sort(extra)
 
 	return missing, extra
+}
+
+// checkStagingPlacement は、sandbox が PolicyStaging に在り、PolicyStaging に直接付く policy が宣言と一致することを、管理アカウントの
+// 資格情報 c で確かめる（3.7 手順1）。
+func checkStagingPlacement(o options, c *client, w io.Writer) error {
+	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
+	if err != nil {
+		return err
+	}
+
+	return checkPlacement(o, c, w, decl, stagingOU, "")
+}
+
+const sandboxOU = "Sandbox"
+
+// policiesFor は、keys（policy の key）を、直接の付けとして読む "<種類>/<project>-<key>" にする。
+func policiesFor(o options, kinds map[string]string, keys []string) ([]string, error) {
+	out := make([]string, 0, len(keys))
+
+	for _, k := range keys {
+		kind, ok := kinds[k]
+		if !ok {
+			return nil, xerrors.Wrap(errDeclShape, "locals の policies から、"+k+" の種類を読めません")
+		}
+
+		out = append(out, kind+"/"+o.project+"-"+k)
+	}
+
+	return out, nil
+}
+
+// attachedTo は、target に直接付く、types の種類の policy（AWS の管理の policy を除く）の "<種類>/<名前>"。
+func attachedTo(c *client, target string, types []string) ([]string, error) {
+	var attached []string
+
+	for _, kind := range types {
+		var resp struct {
+			Policies *[]struct {
+				Name       string `json:"Name"`
+				AwsManaged bool   `json:"AwsManaged"`
+			} `json:"Policies"`
+		}
+
+		if err := c.read(&resp, "organizations", "list-policies-for-target", "--target-id", target, "--filter", kind); err != nil {
+			return nil, err
+		}
+
+		if resp.Policies == nil {
+			return nil, xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Policies の並びがありません")
+		}
+
+		for _, p := range *resp.Policies {
+			if p.Name == "" {
+				return nil, xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Name が空の policy があります")
+			}
+
+			if !p.AwsManaged {
+				attached = append(attached, kind+"/"+p.Name)
+			}
+		}
+	}
+
+	return attached, nil
+}
+
+func checkAttached(r *report, w io.Writer, want, attached []string, line string) {
+	missing, extra := setDiff(want, attached)
+	r.check(len(missing) == 0 && len(extra) == 0, line)
+
+	for _, m := range missing {
+		fmt.Fprintf(w, "  付いていない: %s\n", m)
+	}
+
+	for _, e := range extra {
+		fmt.Fprintf(w, "  宣言に無い: %s\n", e)
+	}
+}
+
+// checkPlacement は、管理アカウントの資格情報 c で、ACTIVE の sandbox（account が空でなければ、その ID のアカウント）の親が parent の
+// OU で、Root で有効な policy の種類と、parent・Root・sandbox に直接付く policy が宣言と一致することを確かめる。parent に付くのは、
+// PolicyStaging なら試している policy と写し（3.7 手順1）、Sandbox なら最終の付け先に Sandbox を含む policy。Root には Root の付け、
+// sandbox には立ち上げ中でないときのメンバーごとの付けが付く。崩れていれば errNG。
+func checkPlacement(o options, c *client, w io.Writer, decl stagingDecl, parent, account string) error {
+	types, err := readPolicyTypes(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	kinds, err := readPolicyKinds(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
+	staging := parent == stagingOU
+
+	keys := decl.mirrored
+	title := "sandbox の Sandbox への配置（通常の配置）"
+
+	if staging {
+		keys = slices.Concat(decl.staged, decl.mirrored)
+		title = "sandbox の PolicyStaging への配置（3.7 手順1 の後）"
+	}
+
+	want, err := policiesFor(o, kinds, keys)
+	if err != nil {
+		return err
+	}
+
+	accounts, err := listAccounts(c)
+	if err != nil {
+		return err
+	}
+
+	name := accountName(o.project, stagingEnv)
+
+	sandbox, found, err := accountNamed(accounts, name)
+	if err != nil {
+		return err
+	}
+
+	r := newReport(w, title)
+	r.check(found && sandbox.State == "ACTIVE", "組織に ACTIVE の "+name+" のアカウントが在る")
+
+	if !found || sandbox.State != "ACTIVE" {
+		return r.result()
+	}
+
+	// 試しの資格情報のアカウントと、管理アカウントで読んだ sandbox が同じであること（別の組織の同じ名前のアカウントの配置で通さない）。
+	if account != "" {
+		r.check(sandbox.ID == account, "管理アカウントの組織の "+name+" が、試しの資格情報のアカウントである")
+
+		if sandbox.ID != account {
+			return r.result()
+		}
+	}
+
+	ou, err := resolveOU(c, []string{parent})
+	if err != nil {
+		return err
+	}
+
+	var parents struct {
+		Parents []struct {
+			ID string `json:"Id"`
+		} `json:"Parents"`
+	}
+
+	if err := c.read(&parents, "organizations", "list-parents", "--child-id", sandbox.ID); err != nil {
+		return err
+	}
+
+	r.check(len(parents.Parents) == 1 && parents.Parents[0].ID == ou, name+" の親が "+parent+" の OU である")
+
+	root, err := readRoot(c)
+	if err != nil {
+		return err
+	}
+
+	var enabled []string
+
+	for _, p := range root.PolicyTypes {
+		if p.Status == "ENABLED" {
+			enabled = append(enabled, p.Type)
+		}
+	}
+
+	r.check(sameSet(enabled, types), fmt.Sprintf("Root で ENABLED の policy の種類が、宣言の %s（今: %s）", joinOrNone(types), joinOrNone(enabled)))
+
+	attached, err := attachedTo(c, ou, types)
+	if err != nil {
+		return err
+	}
+
+	if staging {
+		checkAttached(r, w, want, attached, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+
+			" 個（試している "+strconv.Itoa(len(decl.staged))+" 個と、最終の付け先に Sandbox を含む "+strconv.Itoa(len(decl.mirrored))+" 個）と一致する")
+	} else {
+		checkAttached(r, w, want, attached, sandboxOU+" に直接付く policy（AWS の管理の policy を除く）が、最終の付け先に Sandbox を含む宣言の "+
+			strconv.Itoa(len(want))+" 個と一致する")
+	}
+
+	// Root と sandbox に直接付く policy も、どちらの配置でも sandbox に効き、拒否の出どころを左右する。
+
+	direct := []struct {
+		target, line string
+		keys         []string
+	}{
+		{root.ID, "Root に直接付く policy（AWS の管理の policy を除く）が、宣言の Root の付けと一致する", decl.root},
+		{sandbox.ID, name + " に直接付く policy（AWS の管理の policy を除く）が、宣言のメンバーごとの付けと一致する", alwaysOn(stagingDecl{member: decl.member, bootstrapping: decl.bootstrapping})},
+	}
+
+	for _, t := range direct {
+		want, err := policiesFor(o, kinds, t.keys)
+		if err != nil {
+			return err
+		}
+
+		got, err := attachedTo(c, t.target, types)
+		if err != nil {
+			return err
+		}
+
+		checkAttached(r, w, want, got, t.line)
+	}
+
+	return r.result()
 }

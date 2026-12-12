@@ -68,6 +68,7 @@ scripts/replica-probe-audit-evidence/     @Tomy-ch
 scripts/replica-probe-account-baseline/   @Tomy-ch
 scripts/replica-probe-private-aws-access/ @Tomy-ch
 scripts/replica-probe-image-registry/     @Tomy-ch
+scripts/replica-probe-security-tooling/   @Tomy-ch
 scripts/sandbox-cleanup/                  @Tomy-ch
 scripts/lib/replica/                      @Tomy-ch
 scripts/lib/leftover/                     @Tomy-ch
