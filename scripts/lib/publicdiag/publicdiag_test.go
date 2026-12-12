@@ -39,7 +39,7 @@ func adversarial(r *rand.Rand) string {
 
 // samples は、欄ごとの文法に当たる見本の値。
 var samples = map[string]string{
-	"kind": "iam-deny", "resource": "kms-key", "state": "PendingDeletion", "address": "aws_iam_role.this", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
+	"kind": "iam-deny", "resource": "kms-key", "state": "PendingDeletion", "address": "aws_iam_role.this", "change": "update", "attributes": "tags,tags_all", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
 	"service": "IAM", "operation": "CreateRole", "status": "403", "code": "AccessDenied", "action": "iam:CreateRole",
 	"reason": "implicit:scp", "time": "2026-11-27T04:37:21Z", "region": "us-east-1", "source": "iam.amazonaws.com", "rule": "[PLAN-SBW-10]", "namespace": "plan.p", "elapsed": "3s", "count": "1", "exit": "1", "masked": "2",
 }
@@ -82,7 +82,7 @@ func TestFormat(t *testing.T) {
 	t.Run("kind は閉じた語彙の語だけを出す", func(t *testing.T) {
 		t.Parallel()
 
-		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed", "residue"} {
+		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed", "residue", "change", "drift"} {
 			line, masked := Format(Field{"kind", kind})
 			assert.Equal(t, "診断: kind="+kind, line)
 			assert.Equal(t, 0, masked)
@@ -127,6 +127,48 @@ func TestFormat(t *testing.T) {
 		line, masked := Format(Field{"kind", "nope"}, Field{"code", "x y"})
 		assert.Empty(t, line)
 		assert.Equal(t, 2, masked)
+	})
+
+	t.Run("change は plan の actions をつないだ語だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, change := range []string{"create", "read", "update", "delete", "delete-create", "create-delete", "forget"} {
+			line, masked := Format(Field{"kind", "change"}, Field{"change", change})
+			assert.Equal(t, "診断: kind=change; change="+change, line)
+			assert.Equal(t, 0, masked)
+		}
+		for _, change := range []string{"no-op", "replace", "update-update", "Update", ""} {
+			line, _ := Format(Field{"change", change})
+			assert.Empty(t, line, change)
+		}
+	})
+
+	t.Run("attributes は属性の名前をカンマでつないだものだけを出し、address の後に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		line, masked := Format(Field{"attributes", "tags,tags_all"}, Field{"change", "update"}, Field{"address", "aws_sqs_queue.dlq"}, Field{"kind", "change"})
+		assert.Equal(t, "診断: kind=change; address=aws_sqs_queue.dlq; change=update; attributes=tags,tags_all", line)
+		assert.Equal(t, 0, masked)
+
+		for _, attrs := range []string{"Tags", "tags,", ",tags", "tags, tags_all", "tags=x", "a111111111111", "1tags", "tags.key"} {
+			line, masked := Format(Field{"attributes", attrs})
+			assert.Empty(t, line, attrs)
+			assert.Equal(t, 1, masked, attrs)
+		}
+	})
+
+	t.Run("attributes は maxAttributes 文字までを受け、1文字超えれば伏せる", func(t *testing.T) {
+		t.Parallel()
+
+		at := strings.Repeat("a", maxAttributes)
+
+		line, masked := Format(Field{"attributes", at})
+		assert.Equal(t, "診断: attributes="+at, line)
+		assert.Equal(t, 0, masked)
+
+		line, masked = Format(Field{"attributes", at + "a"})
+		assert.Empty(t, line)
+		assert.Equal(t, 1, masked)
 	})
 
 	t.Run("敵対的な入力でも、出す行は文法に当たり識別子を含まない", func(t *testing.T) {

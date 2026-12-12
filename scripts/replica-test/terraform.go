@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,13 +151,15 @@ func (j *job) optionalRecord() (replica.Record, bool, error) {
 	return rec, true, nil
 }
 
-// drift は、apply の直後の plan が差分を持たないこと（読み戻しの差分が無いこと）を確かめます。
+// drift は、apply の直後の plan が差分を持たないこと（読み戻しの差分が無いこと）を確かめます。差分があれば、保存した plan
+// から、差分の資源ごとに address・action・違う最上位の属性の名前を出す（値は出さない）。
 func (j *job) drift() error {
 	if _, err := j.requireRecord(); err != nil {
 		return err
 	}
 
-	args := append([]string{"plan", "-detailed-exitcode", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
+	planFile := filepath.Join(j.o.work, driftPlan)
+	args := append([]string{"plan", "-detailed-exitcode", "-input=false", "-json", "-state=" + j.statePath(), "-out=" + planFile}, j.tfVars()...)
 
 	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), args...)
 	if err != nil {
@@ -166,11 +171,173 @@ func (j *job) drift() error {
 		j.r.OK("apply の直後の plan に差分が無い", replica.ExitFields(code)...)
 	case 2:
 		j.r.Fail("apply の直後の plan に差分がある（読み戻しが宣言と違う）", replica.ExitFields(code)...)
+
+		return j.driftChanges(planFile)
 	default:
 		return replica.TerraformFailed(j.r, out, code, "plan")
 	}
 
 	return nil
+}
+
+// driftPlan は、drift が plan を保存する、作業ディレクトリの中のファイルの名前です。
+const driftPlan = "drift.tfplan"
+
+// planChange は、`terraform show -json` の plan の変更の欄のうち、診断に読むもの。
+type planChange struct {
+	Actions      []string        `json:"actions"`
+	Before       json.RawMessage `json:"before"`
+	After        json.RawMessage `json:"after"`
+	AfterUnknown json.RawMessage `json:"after_unknown"`
+}
+
+type planResourceChange struct {
+	Address string      `json:"address"`
+	Change  *planChange `json:"change"`
+}
+
+// driftChanges は、保存した plan を `terraform show -json` で読み、Terraform の外での変更（kind=drift）と、計画した
+// 変更（kind=change）を1つずつ診断の行に出します。no-op は出さない。差分を1つも読めなければ、検査が何も見ていないので
+// replica.ErrResponse にする。
+func (j *job) driftChanges(planFile string) error {
+	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), "show", "-json", planFile)
+	if err != nil {
+		return err
+	}
+
+	if code != 0 {
+		j.r.Line("", replica.ExitFields(code))
+
+		return xerrors.Wrap(replica.ErrTerraform, "terraform show")
+	}
+
+	var plan struct {
+		ResourceDrift   []planResourceChange   `json:"resource_drift"`
+		ResourceChanges []planResourceChange   `json:"resource_changes"`
+		OutputChanges   map[string]*planChange `json:"output_changes"`
+	}
+	if err := json.Unmarshal(out, &plan); err != nil {
+		return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan")
+	}
+
+	shown := 0
+	emit := func(kind, address string, c *planChange) error {
+		if c == nil || len(c.Actions) == 0 {
+			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更に actions が無い")
+		}
+
+		action := strings.Join(c.Actions, "-")
+		if action == "no-op" {
+			return nil
+		}
+
+		attrs, err := changedAttributes(c)
+		if err != nil {
+			return err
+		}
+
+		j.r.Line("", []publicdiag.Field{
+			{Name: "kind", Value: kind},
+			{Name: "address", Value: publicdiag.MaskAddress(address, func(string) bool { return false })},
+			{Name: "change", Value: action},
+			{Name: "attributes", Value: strings.Join(attrs, ",")},
+		})
+		shown++
+
+		return nil
+	}
+
+	for _, rc := range plan.ResourceDrift {
+		if err := emit("drift", rc.Address, rc.Change); err != nil {
+			return err
+		}
+	}
+
+	for _, rc := range plan.ResourceChanges {
+		if err := emit("change", rc.Address, rc.Change); err != nil {
+			return err
+		}
+	}
+
+	names := slices.Sorted(maps.Keys(plan.OutputChanges))
+	for _, name := range names {
+		if err := emit("change", "output."+name, plan.OutputChanges[name]); err != nil {
+			return err
+		}
+	}
+
+	if shown == 0 {
+		return xerrors.Wrap(replica.ErrResponse, "plan は差分があると答えたが、保存した plan に差分が1つも無い")
+	}
+
+	return nil
+}
+
+// changedAttributes は、before と after の両方が object のとき、値が違うか after で決まらない最上位の属性の名前を、
+// 名前の順に返します。どちらかが object でない（作成・削除・output）ときは返さない。
+func changedAttributes(c *planChange) ([]string, error) {
+	var before, after, unknown map[string]any
+
+	if !isObject(c.Before) || !isObject(c.After) {
+		return nil, nil
+	}
+
+	if err := json.Unmarshal(c.Before, &before); err != nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の before")
+	}
+
+	if err := json.Unmarshal(c.After, &after); err != nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の after")
+	}
+
+	if isObject(c.AfterUnknown) {
+		if err := json.Unmarshal(c.AfterUnknown, &unknown); err != nil {
+			return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の after_unknown")
+		}
+	}
+
+	keys := map[string]bool{}
+	for _, m := range []map[string]any{before, after, unknown} {
+		for k := range m {
+			keys[k] = true
+		}
+	}
+
+	var names []string
+
+	for k := range keys {
+		if !reflect.DeepEqual(before[k], after[k]) || hasTrue(unknown[k]) {
+			names = append(names, k)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names, nil
+}
+
+func isObject(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+
+	return len(t) > 0 && t[0] == '{'
+}
+
+// hasTrue は、after_unknown の値（真偽か、その入れ子の object・配列）に true が在るかを返します。
+func hasTrue(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case []any:
+		return slices.ContainsFunc(x, hasTrue)
+	case map[string]any:
+		for _, e := range x {
+			if hasTrue(e) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // destroy は、fixture を destroy し、-expect の結果と照らします。state が無ければ（apply が何も作らなかった）起動せず、

@@ -744,7 +744,7 @@ func Test_run(t *testing.T) {
 			args: []string{"drift", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 			tf: []replicatest.TFStep{{
 				Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
-				Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag),
+				Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag),
 			}},
 		},
 		"destroy は fixture の destroy から": {
@@ -1041,7 +1041,7 @@ func Test_run_roleARN(t *testing.T) {
 		"apply": {Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}, Err: replica.ErrTerraform},
 		"drift": {
 			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
-			Args: []string{"plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, "-var=project=" + thisRun},
+			Args: []string{"plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag, "-var=project=" + thisRun},
 		},
 		"destroy": {
 			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
