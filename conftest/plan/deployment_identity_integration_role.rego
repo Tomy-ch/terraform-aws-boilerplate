@@ -647,7 +647,7 @@ resource_tag_condition(u, prefix) := {
 	is_string(prefix)
 }
 
-# 読み取りの資源の tag の対。欠けた key は要求しない（無い対象への読み取りを NotFound にする）。
+# 読み取りの資源の tag の対。欠けた key は要求しない（無い対象への読み取りを、拒否でなく各 API の不在の応答にする）。
 read_tag_condition(u, prefix) := {
 	"StringLikeIfExists": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 	"StringEqualsIfExists": {sprintf("aws:ResourceTag/%s", [tags.usecase]): u},

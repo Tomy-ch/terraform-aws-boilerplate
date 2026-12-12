@@ -1413,7 +1413,7 @@ locals {
     StringLike   = { "aws:ResourceTag/tabp:run" = "${p}*" }
     StringEquals = { "aws:ResourceTag/tabp:usecase" = u }
   } }
-  # 読み取りの文の条件。無い対象への要求では資源の tag の key が要求の文脈に無く、NotFound が返る。
+  # 読み取りの文の条件。無い対象への要求では資源の tag の key が要求の文脈に無く、拒否でなく各 API の不在の応答が返る。
   replica_read_tag_condition = { for u, p in var.replica_prefixes : u => {
     StringLikeIfExists   = { "aws:ResourceTag/tabp:run" = "${p}*" }
     StringEqualsIfExists = { "aws:ResourceTag/tabp:usecase" = u }
@@ -1854,7 +1854,7 @@ locals {
       [
         { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = local.private_access_replica_region_condition },
         # 作成と tag 付けは要求の tag の対で、変更と削除は資源の tag の対で限る。読み取りは資源の tag の対を IfExists で限る。
-        # IfExists でない条件は、無い対象への要求を NotFound でなく拒否にするので、破棄の後の読み直しが読めなくなる。
+        # IfExists でない条件は、無い対象への要求を不在の応答でなく拒否にするので、破棄の後の読み直しが不在を見分けられない。
         { Sid = "CreatePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.private_access_replica_topic_arn, Condition = local.private_access_replica_request_condition },
         { Sid = "ManagePrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:SetTopicAttributes"], Resource = local.private_access_replica_topic_arn, Condition = local.replica_key_tag_condition["private-aws-access"] },
         { Sid = "ReadPrivateAccessReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = local.private_access_replica_topic_arn, Condition = local.replica_read_tag_condition["private-aws-access"] },

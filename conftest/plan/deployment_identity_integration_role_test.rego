@@ -1115,11 +1115,31 @@ test_violation_audit_alarm_change_without_resource_tags if {
 		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadAuditReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 	] {
 		msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, replaced(audit_page_3, c[0], set(by_sid(audit_page_3, c[0]), c[1])))], attachments_ok)))
 		fixture.has(page_message("07", 5), msgs)
 		fixture.has(page_message("08", 5), msgs)
 	}
+}
+
+# audit-evidence の頁の文は、宣言の接頭辞から組む。
+audit_with_prefix(x, to) := json.unmarshal(replace(json.marshal(x), "itae", to))
+
+audit_decl(to) := with_usecases(object.union(object.remove(decl.replica_usecases, ["audit-evidence"]), {"audit-evidence": {"prefix": to, "integration_policies": audit_page_addresses}}))
+
+test_pass_audit_prefix_follows_declaration if {
+	pages := [page(0, audit_with_prefix(page_1, "zzae")), page(1, audit_with_prefix(page_2, "zzae")), page(5, audit_with_prefix(audit_page_3, "zzae"))]
+	count(messages_with_decl(with_pages(array.concat(pages, attachments_ok)), audit_decl("zzae"))) == 0
+}
+
+test_violation_audit_prefix_differs_from_declaration if {
+	msgs := messages_with_decl(with_pages(array.concat([page(0, page_1), page(1, page_2), page(5, audit_page_3)], attachments_ok)), audit_decl("zzae"))
+	fixture.has(page_message("07", 5), msgs)
+	fixture.has(page_message("08", 5), msgs)
 }
 
 # 頁 i の 08 がちょうど1件で、欠けた文 s の Action を名指す。残った文まで欠けと報告する退行を落とす。
@@ -2271,11 +2291,19 @@ test_violation_access_page_statement_differs if {
 		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadPrivateAccessReplicaAlarms", {"Condition": {}}],
 		["ReadPrivateAccessReplicaAlarms", {"Condition": access_resource_tags}],
 		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadPrivateAccessReplicaAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 	] {
 		msgs := messages_for(access_input(access_page_1, swapped(access_page_2, set(by_sid(access_page_2, c[0]), c[1]))))
 		fixture.has(access_page_message("07", 1), msgs)
@@ -2632,6 +2660,10 @@ test_violation_ops_topic_change_without_resource_tags if {
 		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
 		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
+		["ReadOpsReplicaTopics", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "iton*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}}],
 	] {
 		msgs := messages_for(ops_input(replaced(ops_page_1, c[0], set(by_sid(ops_page_1, c[0]), c[1])), ops_page_2))
 		fixture.has(ops_page_message("07", 0), msgs)
@@ -2803,6 +2835,10 @@ test_violation_st_change_without_resource_tags if {
 		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
 		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
 		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ReadFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
 	] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]
 		msgs := messages_for(st_input(replaced(st_page_1, c[0], set(st, c[1]))))
