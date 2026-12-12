@@ -11,6 +11,7 @@ import (
 
 	"terraform-aws-boilerplate/scripts/lib/fakeexec"
 	"terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"terraform-aws-boilerplate/scripts/lib/testenv"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,7 +166,7 @@ func Test_hostAWS(t *testing.T) {
 	t.Run("引数をそのまま渡し、stdout と stderr を分けて返す", func(t *testing.T) {
 		t.Parallel()
 
-		r := hostAWS(fake(t, "0"))("ce", "get-anomaly-monitors", "--output", "json")
+		r := hostAWS(fake(t, "0"), t.TempDir())("ce", "get-anomaly-monitors", "--output", "json")
 
 		require.NoError(t, r.err)
 		assert.Equal(t, "ce\nget-anomaly-monitors\n--output\njson\n", string(r.stdout))
@@ -175,7 +176,7 @@ func Test_hostAWS(t *testing.T) {
 	t.Run("非ゼロで終われば ExitError を返し、stderr を残す", func(t *testing.T) {
 		t.Parallel()
 
-		r := hostAWS(fake(t, "254"))("iam", "get-user")
+		r := hostAWS(fake(t, "254"), t.TempDir())("iam", "get-user")
 
 		var exitErr *exec.ExitError
 		require.ErrorAs(t, r.err, &exitErr)
@@ -186,7 +187,7 @@ func Test_hostAWS(t *testing.T) {
 	t.Run("名前は PATH から探す", func(t *testing.T) {
 		t.Parallel()
 
-		r := hostAWS("sh")("-c", "echo $0")
+		r := hostAWS("sh", t.TempDir())("-c", "echo $0")
 
 		require.NoError(t, r.err)
 		assert.Equal(t, "sh\n", string(r.stdout))
@@ -195,11 +196,247 @@ func Test_hostAWS(t *testing.T) {
 	t.Run("起動できなければ ExitError ではない error を返す", func(t *testing.T) {
 		t.Parallel()
 
-		r := hostAWS(filepath.Join(t.TempDir(), "missing"))("sts")
+		r := hostAWS(filepath.Join(t.TempDir(), "missing"), t.TempDir())("sts")
 
 		var exitErr *exec.ExitError
 		require.Error(t, r.err)
 		assert.NotErrorAs(t, r.err, &exitErr)
+	})
+}
+
+func Test_hostAWS_docs(t *testing.T) {
+	t.Parallel()
+
+	// 引数ごとに1行を出す。file:// の引数は、起動の間に読めたファイルの中身を `file:<中身>` で出す。
+	fake := func(t *testing.T) string {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "aws")
+		body := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in file://*) printf 'file:%s\\n' \"$(cat \"${a#file://}\")\" ;; *) echo \"$a\" ;; esac; done\n"
+		fakeexec.Write(t, path, body, 0o700)
+
+		return path
+	}
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
+
+	t.Run("simulate の文書はコマンドラインに載せず、作業ディレクトリの下のファイルを file:// で渡し、起動の後に消す", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		row := simRow{role: "plan", resource: "arn:aws:s3:::b/k", actions: []string{"s3:GetObject"}, want: "allowed", docs: []string{doc, doc}}
+		var argv []string
+		spy := func(args ...string) awsResult {
+			argv = args
+			return hostAWS(fake(t), dir)(args...)
+		}
+		r := newQuery(spy, testRegion).aws(row.args(names{})...)
+
+		require.NoError(t, r.err)
+		list := `["` + strings.ReplaceAll(doc, `"`, `\"`) + `","` + strings.ReplaceAll(doc, `"`, `\"`) + `"]`
+		assert.Contains(t, string(r.stdout), "--policy-input-list\nfile:"+list+"\n", "aws はファイルから同じ文書の配列を読む")
+		assert.Contains(t, argv, list, "呼び出し側は文書の値を渡す")
+		left, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, left, "一時ディレクトリを消す")
+	})
+
+	t.Run("子プロセスの引数には文書の JSON が載らない", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(t.TempDir(), "aws")
+		fakeexec.Write(t, path, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n", 0o700)
+		r := hostAWS(path, dir)("iam", "simulate-principal-policy", "--resource-policy", doc, "--policy-input-list", "["+doc+"]", "--action-names", "s3:GetObject")
+
+		require.NoError(t, r.err)
+		lines := strings.Split(strings.TrimSpace(string(r.stdout)), "\n")
+		require.Len(t, lines, 8)
+		assert.Equal(t, []string{"iam", "simulate-principal-policy", "--resource-policy"}, lines[:3])
+		assert.Regexp(t, `^file:///.+/\.aws-doc-[^/]+/2\.json$`, lines[3])
+		assert.Equal(t, "--policy-input-list", lines[4])
+		assert.Regexp(t, `^file:///.+/\.aws-doc-[^/]+/4\.json$`, lines[5])
+		assert.NotContains(t, string(r.stdout), "{", "文書の JSON はどの引数にも無い")
+	})
+
+	t.Run("文書の option が無ければ、一時ディレクトリを作らずにそのまま渡す", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		r := hostAWS(fake(t), dir)("iam", "get-role", "--role-name", "r")
+
+		require.NoError(t, r.err)
+		assert.Equal(t, "iam\nget-role\n--role-name\nr\n", string(r.stdout))
+		left, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, left)
+	})
+
+	t.Run("aws が落ちても一時ディレクトリを消し、ExitError を返す", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(t.TempDir(), "aws")
+		fakeexec.Write(t, path, "#!/bin/sh\nexit 254\n", 0o700)
+		r := hostAWS(path, dir)("iam", "simulate-custom-policy", "--policy-input-list", "["+doc+"]")
+
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, r.err, &exitErr)
+		left, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, left)
+	})
+
+	t.Run("一時ディレクトリを消せなければ、aws が非ゼロで終わっても errAWSStart にし、query は結果を使い回さない", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "読めないディレクトリで後片付けを落とすので、権限の検査を迂回する root では成り立たない")
+
+		dir := t.TempDir()
+		path := filepath.Join(t.TempDir(), "aws")
+		// 一時ディレクトリを読めなくして、後片付けを落とす。
+		fakeexec.Write(t, path, "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in file://*) f=\"${a#file://}\"; chmod 0 \"${f%/*}\" ;; esac; done\nexit 254\n", 0o700)
+		t.Cleanup(func() {
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				_ = os.Chmod(filepath.Join(dir, e.Name()), 0o700)
+			}
+		})
+		calls := 0
+		q := newQuery(func(args ...string) awsResult {
+			calls++
+			return hostAWS(path, dir)(args...)
+		}, testRegion)
+
+		for range 2 {
+			_, err := q.call("json", "iam", "simulate-custom-policy", "--policy-input-list", "["+doc+"]")
+			require.ErrorIs(t, err, errAWSStart)
+		}
+		assert.Equal(t, 2, calls, "失敗を使い回さずに起動し直す")
+	})
+
+	t.Run("作業ディレクトリに書けなければ、aws を起動せずに errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		log := filepath.Join(t.TempDir(), "ran")
+		path := filepath.Join(t.TempDir(), "aws")
+		fakeexec.Write(t, path, "#!/bin/sh\ntouch "+log+"\n", 0o700)
+		r := hostAWS(path, filepath.Join(t.TempDir(), "missing"))("iam", "simulate-custom-policy", "--policy-input-list", "["+doc+"]")
+
+		require.ErrorIs(t, r.err, errAWSStart)
+		var exitErr *exec.ExitError
+		assert.NotErrorAs(t, r.err, &exitErr)
+		assert.NoFileExists(t, log)
+	})
+}
+
+func Test_docsToFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("値の無い最後の文書の option は、そのまま返して何も作らない", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		got, cleanup, err := docsToFiles(dir, []string{"iam", "simulate-custom-policy", "--policy-input-list"})
+		require.NoError(t, err)
+		require.NoError(t, cleanup())
+		assert.Equal(t, []string{"iam", "simulate-custom-policy", "--policy-input-list"}, got)
+		left, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, left)
+	})
+
+	t.Run("両方の文書を、作業ディレクトリの直下の1つの一時ディレクトリに、所有者だけが読めるファイルとして書く", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		got, cleanup, err := docsToFiles(dir, []string{"iam", "simulate-principal-policy", "--resource-policy", `{"a":1}`, "--policy-input-list", `["{\"b\":2}"]`})
+		require.NoError(t, err)
+
+		abs, err := filepath.Abs(dir)
+		require.NoError(t, err)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		tmp := filepath.Join(abs, entries[0].Name())
+		assert.Equal(t, "file://"+filepath.Join(tmp, "2.json"), got[3])
+		assert.Equal(t, "file://"+filepath.Join(tmp, "4.json"), got[5])
+		for file, want := range map[string]string{"2.json": `{"a":1}`, "4.json": `["{\"b\":2}"]`} {
+			raw, err := os.ReadFile(filepath.Join(tmp, file))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(raw))
+			info, err := os.Stat(filepath.Join(tmp, file))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+
+		require.NoError(t, cleanup())
+		entries, err = os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "後片付けで一時ディレクトリを消す")
+	})
+
+	t.Run("作業ディレクトリが無ければ errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := docsToFiles(filepath.Join(t.TempDir(), "missing"), []string{"--resource-policy", "{}"})
+		require.ErrorIs(t, err, errAWSStart)
+	})
+
+	t.Run("渡した args は変えない", func(t *testing.T) {
+		t.Parallel()
+
+		in := []string{"--resource-policy", "{}"}
+		got, cleanup, err := docsToFiles(t.TempDir(), in)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, cleanup()) })
+		assert.Equal(t, "{}", in[1])
+		assert.True(t, strings.HasPrefix(got[1], "file://"))
+	})
+}
+
+func Test_writeExclusive(t *testing.T) {
+	t.Parallel()
+
+	open := func(t *testing.T) (*os.Root, string) {
+		t.Helper()
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = root.Close() })
+		return root, dir
+	}
+
+	t.Run("新しいファイルを所有者だけが読める権限で書く", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		require.NoError(t, writeExclusive(root, "a.json", "{}"))
+		raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(raw))
+		info, err := os.Stat(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("在るファイルは開かずに失敗し、中身を変えない", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.json"), []byte("old"), 0o644))
+		require.Error(t, writeExclusive(root, "a.json", "{}"))
+		raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+		require.NoError(t, err)
+		assert.Equal(t, "old", string(raw))
+	})
+
+	t.Run("root の外を指す symlink の先へは書かない", func(t *testing.T) {
+		t.Parallel()
+
+		root, dir := open(t)
+		outside := t.TempDir()
+		require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+		require.Error(t, writeExclusive(root, filepath.Join("link", "a.json"), "{}"))
+		assert.NoFileExists(t, filepath.Join(outside, "a.json"))
 	})
 }
 

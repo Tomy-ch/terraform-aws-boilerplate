@@ -39,5 +39,5 @@ func runVerify(args []string, w io.Writer, root string) error {
 		return xerrors.Wrap(regotest.ErrNoInput, "Rego のテストが0件です")
 	}
 
-	return judge(w, *reports, ids, *shards, 0)
+	return judge(w, *reports, ids, *shards, 0, nil)
 }
