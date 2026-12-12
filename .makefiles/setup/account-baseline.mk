@@ -19,8 +19,3 @@ setup-account-baseline-preflight-check:
 .PHONY: setup-account-baseline-security-contact ## 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（PROFILE=<profile> ENV=<env>）
 setup-account-baseline-security-contact:
 	$(call SETUP_ACCOUNT_BASELINE_RUN,account-baseline-security-contact)
-
-.PHONY: setup-account-baseline-deny-probe ## sandbox の break-glass の role の profile で、deny-baseline-stop が拒むべき要求を、拒まれなければ何も変えない形で1つずつ打ち、SCP の明示の拒否で拒まれたかを行ごとに出す（PROFILE=<sandbox の break-glass の role の profile>。env は sandbox に固定）
-setup-account-baseline-deny-probe: export SETUP_ENV = sandbox
-setup-account-baseline-deny-probe:
-	$(call SETUP_ACCOUNT_BASELINE_RUN,account-baseline-deny-probe)
