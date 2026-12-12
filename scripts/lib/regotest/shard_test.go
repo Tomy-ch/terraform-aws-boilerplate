@@ -42,12 +42,14 @@ func TestDeclaredTests(t *testing.T) {
 		assert.Len(t, got, CountTests(files), "数え方が違うと、割り当てに無いテストを verify-result の件数が数える")
 	})
 
-	t.Run("package の行の行末のコメントを名前に含めない（opa が報告する名前と突き合わせる）", func(t *testing.T) {
-		t.Parallel()
-		got, err := DeclaredTests([]File{{Rel: "p_test.rego", Src: "package plan.p_test # 説明\n\ntest_a if true\n", Test: true}})
-		require.NoError(t, err)
-		assert.Equal(t, ids("plan.p_test:test_a"), got)
-	})
+	for name, line := range map[string]string{"行末のコメント": "package plan.p_test # 説明", "空白の無いコメント": "package plan.p_test#説明", "タブ": "package\tplan.p_test"} {
+		t.Run(name+"でも、package の名前だけを読む（opa が報告する名前と突き合わせる）", func(t *testing.T) {
+			t.Parallel()
+			got, err := DeclaredTests([]File{{Rel: "p_test.rego", Src: line + "\n\ntest_a if true\n", Test: true}})
+			require.NoError(t, err)
+			assert.Equal(t, ids("plan.p_test:test_a"), got)
+		})
+	}
 
 	t.Run("package の行より前のテストは ErrRead", func(t *testing.T) {
 		t.Parallel()
@@ -244,6 +246,9 @@ func TestReadShardReports(t *testing.T) {
 		},
 		"宣言が見落としたテスト（字下げした test_ など）を OPA が走らせれば ErrFailed": {
 			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_c"), pass("plan.p_test", "test_indented")), "verify-2-of-2.json": shard2}, 2, 0, ErrFailed, "欠け 0 件、余分 1 件",
+		},
+		"todo_ でない skip は、割り当てに無いものとして ErrFailed": {
+			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_c"), `{"package":"data.plan.p_test","name":"test_zz","skip":true}`), "verify-2-of-2.json": shard2}, 2, 0, ErrFailed, "余分 1 件",
 		},
 		"todo_ の skip は割り当てと比べない": {
 			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_c"), `{"package":"data.plan.p_test","name":"todo_test_x","skip":true}`), "verify-2-of-2.json": opaReport(pass("plan.p_test", "test_x"))}, 2, 0, ErrFailed, "shard 2/2 の報告が割り当てと一致しません",

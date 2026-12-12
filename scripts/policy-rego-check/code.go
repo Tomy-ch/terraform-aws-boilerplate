@@ -36,8 +36,16 @@ var (
 	cmdFields = []string{"Dir", "Stdout", "Stderr"}
 	// buildInputs は、Go のパッケージのうち、この検査が読まないビルドの入力です。
 	buildInputs = []string{".s", ".S", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".f", ".F", ".for", ".f90", ".syso", ".swig", ".swigcxx"}
-	moduleLine  = regexp.MustCompile(`(?m)^module\s+(\S+)\s*$`)
-	directive   = regexp.MustCompile(`^//go:(linkname|cgo_)`)
+	// cmdFieldsBanned は、tool.go が参照もしてはならない exec.Cmd の欄です。参照を持ち出せば、要素の書き換えでも起動する
+	// ものを変えられる。
+	cmdFieldsBanned = []string{"Path", "Args", "Env", "SysProcAttr", "ExtraFiles", "Process", "Cancel", "WaitDelay"}
+	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>、または組み込み）。初期化は検査の
+	// main より先に走るので、副作用の無い構築だけを許す。initPure は、どの関数も副作用を持たない標準のパッケージです。
+	initCalls    = []string{"regexp.MustCompile", "errors.New", "lib/xerrors.New", "make", "len"}
+	initPure     = []string{"strings"}
+	moduleLine   = regexp.MustCompile(`(?m)^module\s+(\S+)\s*$`)
+	goModReplace = regexp.MustCompile(`(?m)^\s*replace\b`)
+	directive    = regexp.MustCompile(`^//go:(linkname|cgo_)`)
 )
 
 func modulePath(root string) (string, error) {
@@ -48,6 +56,10 @@ func modulePath(root string) (string, error) {
 	m := moduleLine.FindSubmatch(raw)
 	if m == nil {
 		return "", xerrors.Wrapf(regotest.ErrRead, "%s に module の行がありません", moduleFile)
+	}
+	// replace は、import が指すパッケージを、この検査が読む置き場の外へ向けうる。
+	if goModReplace.Match(raw) {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s の replace は、この検査が読めない置き場を指しうるので使えません", moduleFile)
 	}
 
 	return string(m[1]), nil
@@ -161,6 +173,8 @@ func checkFile(rel string, fset *token.FileSet, f *ast.File, module string) ([]s
 			osName = cmpOr(name, "os")
 		case slices.Contains(forbiddenImports, p):
 			violations = append(violations, at(imp)+": "+p+" は使えません（os/exec を通らずに起動できるか、この検査が読めないコードを持ち込む）")
+		case p == module:
+			deps = append(deps, ".")
 		case strings.HasPrefix(p, module+"/"):
 			deps = append(deps, strings.TrimPrefix(p, module+"/"))
 		case strings.Contains(strings.SplitN(p, "/", 2)[0], "."):
@@ -170,8 +184,92 @@ func checkFile(rel string, fset *token.FileSet, f *ast.File, module string) ([]s
 		}
 	}
 	violations = append(violations, checkExec(f, at, execName, osName, rel == toolFile)...)
+	violations = append(violations, checkInit(f, at, importPaths(f, module))...)
 
 	return violations, deps
+}
+
+// importPaths は、ファイルの import の名前から import のパスへの写しを返します。このリポジトリのパッケージは module
+// からの相対で表す。
+func importPaths(f *ast.File, module string) map[string]string {
+	out := map[string]string{}
+	for _, imp := range f.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		name := p[strings.LastIndex(p, "/")+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		out[name] = strings.TrimPrefix(p, module+"/")
+	}
+
+	return out
+}
+
+// initAllowed は、パッケージの変数の初期化での呼び出しが initCalls か initPure に当たるかを返します。名前は import の
+// パスに解いて比べる。同じ名前の別のパッケージを許さないため。
+func initAllowed(fun ast.Expr, imports map[string]string) bool {
+	switch x := fun.(type) {
+	case *ast.Ident:
+		return slices.Contains(initCalls, x.Name)
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		p, ok := imports[id.Name]
+
+		return ok && (slices.Contains(initPure, p) || slices.Contains(initCalls, p+"."+x.Sel.Name))
+	}
+
+	return false
+}
+
+// checkInit は、init 関数と、パッケージの変数の初期化での initCalls・initPure のほかの関数の呼び出しを落とします。
+// どちらも検査の main より先に走る。
+func checkInit(f *ast.File, at func(ast.Node) string, imports map[string]string) []string {
+	var violations []string
+	for _, d := range f.Decls {
+		switch x := d.(type) {
+		case *ast.FuncDecl:
+			if x.Recv == nil && x.Name.Name == "init" {
+				violations = append(violations, at(x)+": init 関数は使えません（検査より先に走る）")
+			}
+		case *ast.GenDecl:
+			if x.Tok != token.VAR {
+				continue
+			}
+			for _, s := range x.Specs {
+				for _, v := range s.(*ast.ValueSpec).Values {
+					ast.Inspect(v, func(n ast.Node) bool {
+						if _, ok := n.(*ast.FuncLit); ok {
+							return false
+						}
+						if c, ok := n.(*ast.CallExpr); ok && !initAllowed(c.Fun, imports) {
+							violations = append(violations, at(c)+": パッケージの変数の初期化で "+cmpOr(callName(c.Fun), "関数")+" を呼べません（検査より先に走る）")
+						}
+
+						return true
+					})
+				}
+			}
+		}
+	}
+
+	return violations
+}
+
+// callName は、呼び出す関数の名前を `<import の名前>.<名前>` か組み込みの名前で返します。それ以外の形は空です。
+func callName(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		if id, ok := x.X.(*ast.Ident); ok {
+			return id.Name + "." + x.Sel.Name
+		}
+	}
+
+	return ""
 }
 
 // checkExec は、os/exec と os.StartProcess の使い方を見ます。tool では、exec.Cmd の直接の作成と、決めた欄のほかへの
@@ -212,6 +310,9 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 				}
 			}
 		case *ast.SelectorExpr:
+			if tool && slices.Contains(cmdFieldsBanned, x.Sel.Name) {
+				violations = append(violations, at(x)+": "+x.Sel.Name+" は参照できません（起動するものを変えうる）")
+			}
 			switch {
 			case isPkg(x.X, execName) && (x.Sel.Name == "Command" || x.Sel.Name == "CommandContext"):
 				if !checked[x] {

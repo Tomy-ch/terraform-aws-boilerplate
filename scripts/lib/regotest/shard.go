@@ -26,7 +26,12 @@ func compareTestID(a, b TestID) int {
 	return cmp.Or(strings.Compare(a.Pkg, b.Pkg), strings.Compare(a.Name, b.Name))
 }
 
-var testName = regexp.MustCompile(`^test_[A-Za-z0-9_]*`)
+var (
+	testName = regexp.MustCompile(`^test_[A-Za-z0-9_]*`)
+	// packageLine は、package の宣言です。区切りの空白はタブでもよく、行末のコメント（#）は名前に含めない。opa が報告する
+	// package の名前と突き合わせる。
+	packageLine = regexp.MustCompile(`^package[ \t]+([^\s#]+)`)
+)
 
 // DeclaredTests は、テストの rego の package の行と、CountTests と同じ行頭の `test_` から、宣言されたテストを
 // package と名前の順に並べて返します。package の行が無いファイルと、同じテストの2回の宣言は ErrRead です。
@@ -38,11 +43,8 @@ func DeclaredTests(files []File) ([]TestID, error) {
 		}
 		pkg := ""
 		for line := range strings.SplitSeq(f.Src, "\n") {
-			if rest, ok := strings.CutPrefix(line, "package "); ok && pkg == "" {
-				// 行末のコメントを名前に含めない。opa が報告する package の名前と突き合わせる。
-				if f := strings.Fields(rest); len(f) > 0 {
-					pkg = f[0]
-				}
+			if m := packageLine.FindStringSubmatch(line); m != nil && pkg == "" {
+				pkg = m[1]
 
 				continue
 			}
@@ -199,8 +201,9 @@ func ReadShardReports(dir string, ids []TestID, total, only int, w io.Writer) ([
 				return nil, 0, xerrors.Wrapf(ErrFailed, "テスト %s が shard %d と %d の両方で報告されました", id, prev, k)
 			}
 			seen[id] = k
-			// skip（todo_ の名前）は宣言に数えないので、割り当てと比べない。通った数にも入らない（JudgeEntries）。
-			if !e.Skip {
+			// todo_ の名前の skip は宣言に数えないので、割り当てと比べない。通った数にも入らない（JudgeEntries）。ほかの skip は
+			// 比べて、割り当てに無いものとして落とす。
+			if !e.Skip || !strings.HasPrefix(e.Name, "todo_") {
 				got = append(got, id)
 			}
 		}

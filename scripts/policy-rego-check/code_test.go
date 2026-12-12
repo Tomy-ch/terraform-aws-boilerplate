@@ -84,6 +84,21 @@ func Test_checkCode(t *testing.T) {
 		"tool.go が new で exec.Cmd を作る": {"scripts/policy-rego/tool.go",
 			fixtureTool + "\nvar _ = new(exec.Cmd)\n",
 			"exec.Cmd を直接作れません"},
+		"共有の helper に init 関数を置く": {"scripts/lib/helper/helper.go",
+			"package helper\n\nconst X = 1\n\nfunc init() {}\n",
+			"helper.go:5: init 関数は使えません"},
+		"共有の helper の変数の初期化で関数を呼ぶ": {"scripts/lib/helper/helper.go",
+			"package helper\n\nconst X = 1\n\nvar y = run()\n\nfunc run() int { return 1 }\n",
+			"helper.go:5: パッケージの変数の初期化で run を呼べません"},
+		"同じ名前の別のパッケージの関数を初期化で呼ぶ": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport regexp \"os\"\n\nconst X = 1\n\nvar y = regexp.MustCompile()\n",
+			"パッケージの変数の初期化で regexp.MustCompile を呼べません"},
+		"tool.go が Args の要素を書き換える": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tcmd.Args[0] = \"terraform\"\n", 1),
+			"Args は参照できません"},
+		"tool.go が Path の参照を持ち出す": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tp := &cmd.Path\n\t*p = \"terraform\"\n", 1),
+			"Path は参照できません"},
 		"Go 以外のビルドの入力を置く": {"scripts/lib/helper/run_amd64.s",
 			"TEXT ·run(SB),$0\n",
 			"scripts/lib/helper/run_amd64.s: Go 以外のビルドの入力は、この検査が読めません"},
@@ -99,6 +114,23 @@ func Test_checkCode(t *testing.T) {
 			assert.True(t, contains(violations, c.want), "%q に %q が無い", violations, c.want)
 		})
 	}
+
+	t.Run("module 直下のパッケージもたどる", func(t *testing.T) {
+		t.Parallel()
+		root := fixture(t, map[string]string{
+			"scripts/root.go":              "package m\n\nimport \"os/exec\"\n\nvar _ = exec.Command(\"terraform\")\n",
+			"scripts/lib/helper/helper.go": "package helper\n\nimport _ \"example.com/m\"\n\nconst X = 1\n",
+		})
+		violations, _, err := checkCode(root)
+		require.NoError(t, err)
+		assert.True(t, contains(violations, "scripts/root.go:3: os/exec は"), "%q", violations)
+	})
+
+	t.Run("go.mod の replace は ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := checkCode(fixture(t, map[string]string{"scripts/go.mod": "module example.com/m\n\nreplace github.com/cockroachdb/errors => ./evil\n"}))
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
 
 	t.Run("import が指すリポジトリのパッケージが無ければ ErrRead", func(t *testing.T) {
 		t.Parallel()
@@ -180,7 +212,7 @@ func Test_checkFile(t *testing.T) {
 
 	t.Run("os/exec の名前を変えて import しても、その名前で呼び出しを見る", func(t *testing.T) {
 		t.Parallel()
-		fset, f := parse(t, "package main\n\nimport x \"os/exec\"\n\nvar _ = x.Command(\"terraform\", \"init\")\n")
+		fset, f := parse(t, "package main\n\nimport x \"os/exec\"\n\nfunc f() { _ = x.Command(\"terraform\", \"init\") }\n")
 		violations, _ := checkFile(toolFile, fset, f, "example.com/m")
 		assert.Equal(t, []string{"scripts/policy-rego/tool.go:5: terraform init は起動してよい道具ではありません（opa version・opa test・conftest --version だけ）"}, violations)
 	})
@@ -200,7 +232,7 @@ func Test_checkExec(t *testing.T) {
 	t.Run("tool では、決めた欄のほかへの代入を落とす", func(t *testing.T) {
 		t.Parallel()
 		_, f := parse(t, "package p\n\ntype s struct{ Env []string }\n\nfunc g(v *s) { v.Env = nil }\n")
-		assert.Equal(t, []string{"x: Env への代入は使えません（Dir・Stdout・Stderr だけ）"}, checkExec(f, at, "", "", true))
+		assert.Contains(t, checkExec(f, at, "", "", true), "x: Env への代入は使えません（Dir・Stdout・Stderr だけ）")
 	})
 }
 
@@ -260,5 +292,70 @@ func Test_stringLit(t *testing.T) {
 		assert.Equal(t, "opa", got)
 		_, ok = stringLit(ast.NewIdent("opa"))
 		assert.False(t, ok)
+	})
+}
+
+func Test_importPaths(t *testing.T) {
+	t.Parallel()
+
+	t.Run("import の名前から import のパスへ。このリポジトリのパッケージは module からの相対", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\nimport (\n\t\"strings\"\n\tx \"regexp\"\n\t\"example.com/m/lib/xerrors\"\n)\n")
+		assert.Equal(t, map[string]string{"strings": "strings", "x": "regexp", "xerrors": "lib/xerrors"}, importPaths(f, "example.com/m"))
+	})
+}
+
+func Test_initAllowed(t *testing.T) {
+	t.Parallel()
+
+	imports := map[string]string{"strings": "strings", "regexp": "regexp", "xerrors": "lib/xerrors", "re": "example.com/evil"}
+	expr := func(t *testing.T, s string) ast.Expr {
+		t.Helper()
+		e, err := parser.ParseExpr(s)
+		require.NoError(t, err)
+		return e.(*ast.CallExpr).Fun
+	}
+
+	t.Run("決めた構築と、副作用の無い標準のパッケージの関数を許す", func(t *testing.T) {
+		t.Parallel()
+		for _, s := range []string{`regexp.MustCompile("x")`, `xerrors.New("x")`, `strings.Join(a, "|")`, `make([]int, 0)`, `len(a)`} {
+			assert.True(t, initAllowed(expr(t, s), imports), s)
+		}
+	})
+
+	t.Run("ほかの関数、別のパッケージ、メソッドの呼び出しは許さない", func(t *testing.T) {
+		t.Parallel()
+		for _, s := range []string{`run()`, `re.MustCompile("x")`, `regexp.Compile("x")`, `v.String()`, `f()()`} {
+			assert.False(t, initAllowed(expr(t, s), imports), s)
+		}
+	})
+}
+
+func Test_checkInit(t *testing.T) {
+	t.Parallel()
+
+	at := func(ast.Node) string { return "x" }
+
+	t.Run("メソッドの init と、関数リテラルの中の呼び出しは対象にしない", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\ntype s struct{}\n\nfunc (s) init() {}\n\nvar f = func() int { return run() }\n\nfunc run() int { return 1 }\n")
+		assert.Empty(t, checkInit(f, at, map[string]string{}))
+	})
+
+	t.Run("const の初期化は対象にしない", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\nconst c = len(\"x\")\n")
+		assert.Empty(t, checkInit(f, at, map[string]string{}))
+	})
+}
+
+func Test_callName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("識別子と、識別子のセレクタだけを名前にする", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "run", callName(ast.NewIdent("run")))
+		assert.Equal(t, "a.b", callName(&ast.SelectorExpr{X: ast.NewIdent("a"), Sel: ast.NewIdent("b")}))
+		assert.Empty(t, callName(&ast.FuncLit{}))
 	})
 }

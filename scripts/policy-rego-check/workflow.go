@@ -40,11 +40,6 @@ var (
 		regoJob:   {"name", "runs-on", "timeout-minutes", "permissions", "strategy", "steps"},
 		verifyJob: {"needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"},
 	}
-	// jobUses は、job ごとに置いてよい action です（uses: の値の接頭辞）。
-	jobUses = map[string][]string{
-		regoJob:   {"bullfrogsec/bullfrog@", "actions/checkout@", "./.github/actions/setup-mise", "actions/upload-artifact@"},
-		verifyJob: {"bullfrogsec/bullfrog@", "actions/checkout@", "./.github/actions/setup-mise", "actions/download-artifact@"},
-	}
 	usesKeys     = []string{"name", "id", "uses", "with", "if", "continue-on-error", "timeout-minutes"}
 	recoveryKeys = []string{"name", "if", "continue-on-error", "timeout-minutes", "run"}
 	runKeys      = []string{"name", "run", "env"}
@@ -54,6 +49,54 @@ var (
 type runStep struct {
 	run string
 	env map[string]string
+}
+
+// step の種類。job の step は、種類の並びと、決めた入力にちょうど一致しなければならない。
+const (
+	kindHarden   = "hardening"
+	kindRecovery = "hardening の再試行の準備"
+	kindCheckout = "checkout"
+	kindMise     = "setup-mise"
+	kindUpload   = "upload-artifact"
+	kindDownload = "download-artifact"
+	kindRun      = "run"
+)
+
+// stepSpec は、job の1つの step の期待です。uses は外部の action なら `<名前>@`、ローカルの action ならパスそのもの。
+// with が nil でなければ、入力はちょうどこの組でなければならない。
+type stepSpec struct {
+	kind string
+	uses string
+	with map[string]string
+	run  runStep
+}
+
+const localMise = "./.github/actions/setup-mise"
+
+// reportsWith は、shard の報告を渡す artifact の入力です。検査した木の外の置き場や、別の run の報告を読ませない。
+var (
+	checkoutWith = map[string]string{"persist-credentials": "false"}
+	uploadWith   = map[string]string{"name": "tf-policy-rego-${{ matrix.shard }}", "path": "tmp/tf-policy/reports/", "if-no-files-found": "error", "retention-days": "1"}
+	downloadWith = map[string]string{"pattern": "tf-policy-rego-*", "path": "tmp/tf-policy/reports", "merge-multiple": "true"}
+)
+
+// jobSpec は、job の step の並びを返します。hardening と setup-mise の入力は限らない —— hardening の入力は egress-check が、
+// setup-mise に terraform を足すことは tf-job-lint が（その job を terraform の job とみなして artifact の action で）落とす。
+func jobSpec(id string, entry runStep) []stepSpec {
+	head := []stepSpec{
+		{kind: kindHarden, uses: "bullfrogsec/bullfrog@"},
+		{kind: kindRecovery},
+		{kind: kindHarden, uses: "bullfrogsec/bullfrog@"},
+		{kind: kindCheckout, uses: "actions/checkout@", with: checkoutWith},
+		{kind: kindMise, uses: localMise},
+	}
+	runs := []stepSpec{{kind: kindRun, run: runStep{run: buildCheck}}, {kind: kindRun, run: runStep{run: runCheck}},
+		{kind: kindRun, run: runStep{run: buildCommand}}, {kind: kindRun, run: entry}}
+	if id == regoJob {
+		return slices.Concat(head, runs, []stepSpec{{kind: kindUpload, uses: "actions/upload-artifact@", with: uploadWith}})
+	}
+
+	return slices.Concat(head, []stepSpec{{kind: kindDownload, uses: "actions/download-artifact@", with: downloadWith}}, runs)
 }
 
 // readDoc は、path を1つの YAML の mapping として読みます。複数の文書、アンカー・エイリアス・マージキーは、検査が読む
@@ -164,10 +207,9 @@ func checkWorkflow(root string) ([]string, error) {
 	if n := lookup(verify, "if"); n == nil || n.Value != "${{ always() }}" {
 		add(verify, "job %s の if: は ${{ always() }} に限ります（前の job が落ちても、ここで名指して落とす）", verifyJob)
 	}
-	common := []runStep{{run: buildCheck}, {run: runCheck}, {run: buildCommand}}
-	violations = append(violations, checkJob(regoJob, rego, append(slices.Clone(common), runStep{run: runShard,
+	violations = append(violations, checkJob(regoJob, rego, jobSpec(regoJob, runStep{run: runShard,
 		env: map[string]string{"SHARD": "${{ matrix.shard }}/${{ strategy.job-total }}"}}))...)
-	violations = append(violations, checkJob(verifyJob, verify, append(slices.Clone(common), runStep{run: runVerify,
+	violations = append(violations, checkJob(verifyJob, verify, jobSpec(verifyJob, runStep{run: runVerify,
 		env: map[string]string{"TF_POLICY_SHARDS": strconv.Itoa(shards), "REGO": "${{ needs." + regoJob + ".result }}", "PLAN": "${{ needs." + planJob + ".result }}"}}))...)
 
 	return violations, nil
@@ -206,9 +248,9 @@ func matrixShards(job *yaml.Node) (int, []string) {
 	return len(seq.Content), nil
 }
 
-// checkJob は、job の鍵と step を見ます。uses: の step は決めた action だけ、hardening の再試行は生成器が描く形だけ、
-// run: の step は条件を持たず、決めた env で、want の並びにちょうど一致しなければならない。
-func checkJob(id string, job *yaml.Node, want []runStep) []string {
+// checkJob は、job の鍵と step を見ます。step は want の種類の並びにちょうど一致し、各 step は決めた action（外部は
+// `<名前>@` の接頭辞、ローカルはパスの完全一致）と入力、run: の step は条件を持たず決めた env でなければならない。
+func checkJob(id string, job *yaml.Node, want []stepSpec) []string {
 	var violations []string
 	add := func(n *yaml.Node, format string, args ...any) {
 		violations = append(violations, fmt.Sprintf("%s:%d: ", workflowFile, n.Line)+fmt.Sprintf(format, args...))
@@ -224,49 +266,102 @@ func checkJob(id string, job *yaml.Node, want []runStep) []string {
 
 		return violations
 	}
-	recovery := strings.Join(harden.RecoveryScript(), "\n") + "\n"
-	var got []runStep
-	for _, st := range steps.Content {
+	if len(steps.Content) != len(want) {
+		add(steps, "job %s の step は %d 個に限ります（あったもの: %d 個。並び: %s）", id, len(want), len(steps.Content), kinds(want))
+	}
+	for i, st := range steps.Content {
+		if i >= len(want) {
+			break
+		}
 		if st.Kind != yaml.MappingNode {
 			add(st, "step を mapping として読めません")
 
 			continue
 		}
-		ks := keys(st)
-		uses, run := lookup(st, "uses"), lookup(st, "run")
-		switch {
-		case uses != nil && run == nil:
-			if !slices.ContainsFunc(jobUses[id], func(p string) bool { return strings.HasPrefix(uses.Value, p) }) {
-				add(st, "job %s に %s は置けません", id, uses.Value)
-			}
-			violations = append(violations, unknownKeys(st, ks, usesKeys)...)
-		case run != nil && uses == nil && run.Value == recovery:
-			violations = append(violations, unknownKeys(st, ks, recoveryKeys)...)
-		case run != nil && uses == nil:
-			violations = append(violations, unknownKeys(st, ks, runKeys)...)
-			if run.Kind != yaml.ScalarNode || strings.Contains(run.Value, "\n") {
-				add(st, "run: は1行に限ります")
-			}
-			env := map[string]string{}
-			if e := lookup(st, "env"); e != nil {
-				m, ok := scalarMap(e)
-				if !ok {
-					add(st, "env: を読めません")
-				}
-				env = m
-			}
-			got = append(got, runStep{run: run.Value, env: env})
-		default:
-			add(st, "step は uses: と run: のどちらか1つを持ちます")
-		}
-	}
-	if !slices.EqualFunc(got, want, func(a, b runStep) bool {
-		return a.run == b.run && len(a.env) == len(b.env) && mapsEqual(a.env, b.env)
-	}) {
-		add(steps, "job %s の run: は %q の並び（決めた env だけ）に限ります（あったもの: %q）", id, runs(want), runs(got))
+		violations = append(violations, checkStep(id, i, st, want[i])...)
 	}
 
 	return violations
+}
+
+// checkStep は、job の i 番目の step が spec に一致するかを見ます。
+func checkStep(id string, i int, st *yaml.Node, spec stepSpec) []string {
+	var violations []string
+	add := func(format string, args ...any) {
+		violations = append(violations, fmt.Sprintf("%s:%d: job %s の %d 番目の step（%s）: ", workflowFile, st.Line, id, i+1, spec.kind)+fmt.Sprintf(format, args...))
+	}
+	ks := keys(st)
+	uses, run := lookup(st, "uses"), lookup(st, "run")
+	recovery := strings.Join(harden.RecoveryScript(), "\n") + "\n"
+	switch spec.kind {
+	case kindRecovery:
+		if uses != nil || run == nil || run.Value != recovery {
+			add("生成器が描く再試行の準備の形ではありません")
+		}
+		violations = append(violations, unknownKeys(st, ks, recoveryKeys)...)
+	case kindRun:
+		if uses != nil || run == nil {
+			add("run: の step ではありません")
+
+			return violations
+		}
+		violations = append(violations, unknownKeys(st, ks, runKeys)...)
+		if run.Kind != yaml.ScalarNode || strings.Contains(run.Value, "\n") {
+			add("run: は1行に限ります")
+		}
+		env := map[string]string{}
+		if e := lookup(st, "env"); e != nil {
+			m, ok := scalarMap(e)
+			if !ok {
+				add("env: を読めません")
+			}
+			env = m
+		}
+		if run.Value != spec.run.run || len(env) != len(spec.run.env) || !mapsEqual(env, spec.run.env) {
+			add("run: は %q（env は %v）に限ります（あったもの: %q、env %v）", spec.run.run, spec.run.env, run.Value, env)
+		}
+	default:
+		if run != nil || uses == nil || !usesMatch(uses.Value, spec.uses) {
+			add("%s に限ります", spec.uses)
+
+			return violations
+		}
+		violations = append(violations, unknownKeys(st, ks, usesKeys)...)
+		if spec.with != nil {
+			with := map[string]string{}
+			if w := lookup(st, "with"); w != nil {
+				m, ok := scalarMap(w)
+				if !ok {
+					add("with: を読めません")
+				}
+				with = m
+			}
+			if len(with) != len(spec.with) || !mapsEqual(with, spec.with) {
+				add("with: は %v に限ります（あったもの: %v）", spec.with, with)
+			}
+		}
+	}
+
+	return violations
+}
+
+// usesMatch は、uses: の値が want に当たるかを返します。ローカルの action（./ で始まる）はパスの完全一致、外部の
+// action は `<名前>@` の接頭辞です。接頭辞で比べると、同じ接頭辞の別のローカルの action が通る。
+func usesMatch(uses, want string) bool {
+	if strings.HasPrefix(want, "./") {
+		return uses == want
+	}
+
+	return strings.HasSuffix(want, "@") && strings.HasPrefix(uses, want)
+}
+
+func kinds(specs []stepSpec) string {
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.kind)
+	}
+
+	return strings.Join(out, " → ")
 }
 
 func unknownKeys(st *yaml.Node, ks, allowed []string) []string {
@@ -288,13 +383,4 @@ func mapsEqual(a, b map[string]string) bool {
 	}
 
 	return true
-}
-
-func runs(steps []runStep) []string {
-	out := make([]string, 0, len(steps))
-	for _, s := range steps {
-		out = append(out, s.run)
-	}
-
-	return out
 }

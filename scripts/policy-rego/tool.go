@@ -50,7 +50,7 @@ func output(cmd *exec.Cmd, dir string) ([]byte, error) {
 	case err == nil:
 	case errors.As(err, &exitErr) && exitErr.ProcessState != nil && exitErr.Exited():
 	default:
-		return nil, xerrors.Wrapf(errTool, "%s: %v", cmd.Path, err)
+		return nil, xerrors.Wrapf(errTool, "%s: %v", cmd, err)
 	}
 
 	return stdout.Bytes(), nil

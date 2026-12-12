@@ -59,27 +59,35 @@ func Test_checkWorkflow(t *testing.T) {
 		want string
 	}{
 		"run: を足す": {append(slices.Clone(base), "      - name: More", "        run: terraform init"),
-			"job tf-policy の run: は"},
+			"job tf-policy の step は 10 個に限ります"},
 		"検査の起動を外す": {replaceLine(t, replaceLine(t, base, "        run: ./tmp/bin/policy-rego-check"), "      - name: Check"),
-			"job tf-policy-rego の run: は"},
+			"job tf-policy-rego の step は 10 個に限ります"},
 		"ビルドの置き場を変える": {replaceLine(t, base, "        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego", "        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego"),
-			"job tf-policy-rego の run: は"},
+			"job tf-policy-rego の 8 番目の step（run）: run: は"},
+		"検査とビルドの間に checkout を足す（検査した木とビルドする木がずれる）": {replaceLine(t, base, "      - name: Build", "      - uses: actions/checkout@x", "        with:", "          ref: other", "      - name: Build"),
+			"step は 10 個に限ります"},
+		"checkout の入力を変える": {replaceLine(t, base, "          persist-credentials: false", "          persist-credentials: false", "          ref: other"),
+			"with: は map[persist-credentials:false] に限ります"},
+		"同じ接頭辞の別のローカルの action": {replaceLine(t, base, "        uses: ./.github/actions/setup-mise", "        uses: ./.github/actions/setup-mise-evil"),
+			"./.github/actions/setup-mise に限ります"},
+		"artifact の置き場を変える": {replaceLine(t, base, "          path: tmp/tf-policy/reports", "          path: scripts"),
+			"job tf-policy の 6 番目の step（download-artifact）: with: は"},
+		"upload の名前を変える": {replaceLine(t, base, "          name: tf-policy-rego-${{ matrix.shard }}", "          name: other"),
+			"job tf-policy-rego の 10 番目の step（upload-artifact）: with: は"},
 		"run: の step に条件を付ける": {replaceLine(t, base, "      - name: Entry", "      - name: Entry", "        if: false"),
 			"この step の if: は使えません"},
 		"run: の step の env を足す": {replaceLine(t, base, "          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}", "          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}", "          PATH: /tmp/evil"),
-			"決めた env だけ"},
+			"job tf-policy-rego の 9 番目の step（run）: run: は"},
 		"集約の本数を matrix とずらす": {replaceLine(t, base, "          TF_POLICY_SHARDS: 2", "          TF_POLICY_SHARDS: 1"),
-			"job tf-policy の run: は"},
+			"job tf-policy の 10 番目の step（run）: run: は"},
 		"集約の結果の取得元を変える": {replaceLine(t, base, "          REGO: ${{ needs.tf-policy-rego.result }}", "          REGO: success"),
-			"job tf-policy の run: は"},
+			"job tf-policy の 10 番目の step（run）: run: は"},
 		"複数行の run:": {replaceLine(t, base, "        run: ./tmp/bin/policy-rego-check", "        run: |", "          ./tmp/bin/policy-rego-check"),
 			"run: は1行に限ります"},
 		"引用した鍵で shell: を足す": {replaceLine(t, base, "      - name: Check", "      - name: Check", `        "shell": python`),
 			"この step の shell: は使えません"},
 		"決めていない action を置く": {replaceLine(t, base, "        uses: actions/checkout@x", "        uses: evil/action@x"),
-			"に evil/action@x は置けません"},
-		"集約の job に upload-artifact を置く": {append(slices.Clone(base), "      - uses: actions/upload-artifact@x"),
-			"job tf-policy に actions/upload-artifact@x は置けません"},
+			"actions/checkout@ に限ります"},
 		"job の env:": {replaceLine(t, base, "    runs-on: ubuntu-24.04", "    env:", "      GOFLAGS: -toolexec=/tmp/x", "    runs-on: ubuntu-24.04"),
 			"job tf-policy-rego の env: は置けません"},
 		"workflow の defaults:": {replaceLine(t, base, "on: push", "on: push", "defaults:", "  run:", "    shell: python"),
@@ -91,7 +99,7 @@ func Test_checkWorkflow(t *testing.T) {
 		"matrix の shard を 1 から並べない": {replaceLine(t, base, "        shard: [1, 2]", "        shard: [1, 3]"),
 			"strategy.matrix.shard は 1 から本数までの並びに限ります"},
 		"uses: と run: の両方を持つ step": {replaceLine(t, base, "        run: ./tmp/bin/policy-rego-check", "        run: ./tmp/bin/policy-rego-check", "        uses: x@y"),
-			"step は uses: と run: のどちらか1つを持ちます"},
+			"run: の step ではありません"},
 	} {
 		t.Run(name+"は違反", func(t *testing.T) {
 			t.Parallel()
@@ -233,20 +241,75 @@ func Test_matrixShards(t *testing.T) {
 func Test_checkJob(t *testing.T) {
 	t.Parallel()
 
+	want := []stepSpec{{kind: kindRun, run: runStep{run: "a"}}}
+
 	t.Run("steps が並びでなければ違反", func(t *testing.T) {
 		t.Parallel()
-		assert.NotEmpty(t, checkJob(regoJob, node(t, "steps: x\n"), nil))
+		assert.NotEmpty(t, checkJob(regoJob, node(t, "steps: x\n"), want))
 	})
 
 	t.Run("mapping でない step は違反", func(t *testing.T) {
 		t.Parallel()
-		assert.True(t, contains(checkJob(regoJob, node(t, "steps:\n  - x\n"), nil), "step を mapping として読めません"))
+		assert.True(t, contains(checkJob(regoJob, node(t, "steps:\n  - x\n"), want), "step を mapping として読めません"))
 	})
+
+	t.Run("決めた並びなら違反なし", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, checkJob(regoJob, node(t, "steps:\n  - run: a\n"), want))
+	})
+}
+
+func Test_checkStep(t *testing.T) {
+	t.Parallel()
 
 	t.Run("env を読めなければ違反", func(t *testing.T) {
 		t.Parallel()
-		v := checkJob(regoJob, node(t, "steps:\n  - run: a\n    env: [x]\n"), []runStep{{run: "a"}})
+		v := checkStep(regoJob, 0, node(t, "run: a\nenv: [x]\n"), stepSpec{kind: kindRun, run: runStep{run: "a"}})
 		assert.True(t, contains(v, "env: を読めません"), "%q", v)
+	})
+
+	t.Run("with を読めなければ違反", func(t *testing.T) {
+		t.Parallel()
+		v := checkStep(regoJob, 0, node(t, "uses: actions/checkout@x\nwith: [x]\n"), stepSpec{kind: kindCheckout, uses: "actions/checkout@", with: checkoutWith})
+		assert.True(t, contains(v, "with: を読めません"), "%q", v)
+	})
+
+	t.Run("再試行の準備の script が生成器の形と違えば違反", func(t *testing.T) {
+		t.Parallel()
+		v := checkStep(regoJob, 1, node(t, "run: terraform init\n"), stepSpec{kind: kindRecovery})
+		assert.True(t, contains(v, "生成器が描く再試行の準備の形ではありません"), "%q", v)
+	})
+}
+
+func Test_jobSpec(t *testing.T) {
+	t.Parallel()
+
+	t.Run("shard の job は upload を最後に、集約の job は download を run の前に置く", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "hardening → hardening の再試行の準備 → hardening → checkout → setup-mise → run → run → run → run → upload-artifact", kinds(jobSpec(regoJob, runStep{})))
+		assert.Equal(t, "hardening → hardening の再試行の準備 → hardening → checkout → setup-mise → download-artifact → run → run → run → run", kinds(jobSpec(verifyJob, runStep{})))
+	})
+}
+
+func Test_usesMatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ローカルの action はパスの完全一致、外部の action は名前@ の接頭辞", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, usesMatch("./.github/actions/setup-mise", localMise))
+		assert.False(t, usesMatch("./.github/actions/setup-mise-evil", localMise))
+		assert.True(t, usesMatch("actions/checkout@abc", "actions/checkout@"))
+		assert.False(t, usesMatch("actions/checkout-evil@abc", "actions/checkout@"))
+		assert.False(t, usesMatch("actions/checkout@abc", "actions/checkout"), "外部の期待は @ で終える")
+	})
+}
+
+func Test_kinds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("種類を矢印でつなぐ", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "run → checkout", kinds([]stepSpec{{kind: kindRun}, {kind: kindCheckout}}))
 	})
 }
 
@@ -268,14 +331,5 @@ func Test_mapsEqual(t *testing.T) {
 		assert.True(t, mapsEqual(map[string]string{"a": "1"}, map[string]string{"a": "1", "b": "2"}))
 		assert.False(t, mapsEqual(map[string]string{"a": "1"}, map[string]string{"a": "2"}))
 		assert.False(t, mapsEqual(map[string]string{"a": "1"}, map[string]string{}))
-	})
-}
-
-func Test_runs(t *testing.T) {
-	t.Parallel()
-
-	t.Run("run: の値を並べる", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{"a", "b"}, runs([]runStep{{run: "a"}, {run: "b"}}))
 	})
 }

@@ -53,20 +53,31 @@ var _ *exec.ExitError
 	fixtureHelper = "package helper\n\nconst X = 1\n"
 )
 
-// recoveryStep は、hardening の再試行の step を、生成器と同じ形で描く。
-func recoveryStep() []string { return harden.Recovery() }
-
-func jobSteps(last string, env ...string) []string {
+func head() []string {
 	out := []string{
 		"      - name: Harden the runner",
 		"        id: harden-runner",
 		"        continue-on-error: true",
 		"        uses: bullfrogsec/bullfrog@x",
 	}
-	out = append(out, recoveryStep()...)
-	out = append(out,
+	out = append(out, harden.Recovery()...)
+	return append(out,
+		"      - name: Harden the runner (retry)",
+		"        id: harden-runner-retry",
+		"        uses: bullfrogsec/bullfrog@x",
 		"      - name: Checkout",
 		"        uses: actions/checkout@x",
+		"        with:",
+		"          persist-credentials: false",
+		"      - name: Setup mise",
+		"        uses: ./.github/actions/setup-mise",
+		"        with:",
+		"          tools: go",
+	)
+}
+
+func runSteps(last string, env ...string) []string {
+	out := []string{
 		"      - name: Build check",
 		"        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check",
 		"      - name: Check",
@@ -74,7 +85,7 @@ func jobSteps(last string, env ...string) []string {
 		"      - name: Build",
 		"        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego",
 		"      - name: Entry",
-	)
+	}
 	if len(env) > 0 {
 		out = append(out, "        env:")
 		for _, e := range env {
@@ -98,20 +109,33 @@ func fixtureWorkflowLines() []string {
 		"        shard: [1, 2]",
 		"    steps:",
 	}
-	out = append(out, jobSteps(`./tmp/bin/policy-rego shard -shard "$SHARD"`, `SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}`)...)
+	out = append(out, head()...)
+	out = append(out, runSteps(`./tmp/bin/policy-rego shard -shard "$SHARD"`, `SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}`)...)
 	out = append(out,
 		"      - name: Upload",
 		"        if: always()",
 		"        uses: actions/upload-artifact@x",
 		"        with:",
-		"          name: a",
+		"          name: tf-policy-rego-${{ matrix.shard }}",
+		"          path: tmp/tf-policy/reports/",
+		"          if-no-files-found: error",
+		"          retention-days: 1",
 		"  tf-policy:",
 		"    needs: [tf-policy-rego, tf-policy-plan]",
 		"    if: ${{ always() }}",
 		"    runs-on: ubuntu-24.04",
 		"    steps:",
 	)
-	out = append(out, jobSteps(`./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`,
+	out = append(out, head()...)
+	out = append(out,
+		"      - name: Download",
+		"        uses: actions/download-artifact@x",
+		"        with:",
+		"          pattern: tf-policy-rego-*",
+		"          path: tmp/tf-policy/reports",
+		"          merge-multiple: true",
+	)
+	out = append(out, runSteps(`./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`,
 		"TF_POLICY_SHARDS: 2", "REGO: ${{ needs.tf-policy-rego.result }}", "PLAN: ${{ needs.tf-policy-plan.result }}")...)
 	return out
 }
