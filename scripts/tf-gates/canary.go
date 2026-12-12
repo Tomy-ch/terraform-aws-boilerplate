@@ -150,7 +150,7 @@ func validateFixture(base, data, ignore string, tool toolFunc) (string, error) {
 		return out.String(), err
 	}
 	results := filepath.Join(base, "tmp", "tf-validate")
-	if err := validateTargets(data, results, targets, tool); err != nil {
+	if err := validateTargets(data, results, targets, 1, tool); err != nil {
 		return out.String(), err
 	}
 	err = runResult([]string{"-base", base, "-manifest", filepath.Join(results, "manifest.tsv"), "-ignore", ignore}, &out)

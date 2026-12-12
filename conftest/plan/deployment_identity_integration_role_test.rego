@@ -377,8 +377,17 @@ ops_read_policy := "arn:aws:iam::111111111111:policy/iton*-sandbox-ops-chat-read
 
 ops_bounded := {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
 
+ops_topics := ["arn:aws:sns:ap-northeast-1:111111111111:iton*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"]
+
+ops_request_tags := {
+	"StringLike": {"aws:RequestTag/tabp:run": "iton*"},
+	"StringEquals": {"aws:RequestTag/tabp:usecase": "ops-notification"},
+	"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]},
+}
+
 ops_page_1 := [
-	{"Sid": "ManageOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"], "Resource": ["arn:aws:sns:ap-northeast-1:111111111111:iton*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"]},
+	{"Sid": "CreateOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": ops_topics, "Condition": ops_request_tags},
+	{"Sid": "ManageOpsReplicaTopics", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"], "Resource": ops_topics},
 	{"Sid": "SnsListTopics", "Effect": "Allow", "Action": "sns:ListTopics", "Resource": "*", "Condition": ops_list_regions},
 	{"Sid": "SnsListSubscriptions", "Effect": "Allow", "Action": "sns:ListSubscriptions", "Resource": "*", "Condition": ops_list_regions},
 	{"Sid": "ManageOpsReplicaEastKeys", "Effect": "Allow", "Action": ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"], "Resource": ops_east_key},
@@ -1104,60 +1113,73 @@ test_violation_audit_page_2_document_degenerate if {
 	}
 }
 
-test_violation_page_statement_differs if {
+# 頁 i の文 sid の欄を patch で置き換えると、頁 i に 07 と 08 の違反が出る。
+page_statement_differs(i, sid, patch) if {
+	changed := [x | some s in audit_pages[i]; x := set(s, [{}, patch][to_number(s.Sid == sid)])]
+	ps := [page(k, [d, changed][to_number(k == i)]) | some k, d in audit_pages]
+	msgs := messages_for(with_pages(array.concat(ps, attachments_ok)))
+	fixture.has(page_message("07", i), msgs)
+	fixture.has(page_message("08", i), msgs)
+}
+
+test_violation_page_1_statement_differs if {
 	every c in [
-		[0, "PassAuditReplicaReplicationRole", {"Resource": audit_roles}],
-		[0, "PassAuditReplicaReplicationRole", {"Condition": {"StringEquals": {"iam:PassedToService": "batchoperations.s3.amazonaws.com"}}}],
-		[0, "WriteAuditReplicaRoles", {"Action": ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy", "iam:PutRolePermissionsBoundary"]}],
-		[0, "GovernAuditReplicaVaultObjects", {"Resource": [concat("", [vault, "/*"]), concat("", [landing, "/*"])]}],
-		[0, "ManageAuditReplicaObjects", {"Condition": {}}],
-		[0, "ConfigureAuditReplicaVault", {"Resource": [vault, landing]}],
-		[0, "ManageAuditReplicaBuckets", {"Condition": {}}],
-		[0, "AllowAuditReplicaLogDelivery", {"Condition": owned}],
-		[1, "LogsPutResourcePolicy", {"Condition": {}}],
-		[1, "LogsPutResourcePolicy", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
-		[1, "LogsDescribeDeliverySources", {"Condition": {}}],
-		[1, "LogsDescribeDeliveryDestinations", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
-		[5, "CloudwatchDescribeAlarms", {"Resource": "*"}],
-		[5, "CloudwatchDescribeAlarms", {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}],
-		[1, "ManageAuditReplicaDeliveryEnds", {"Action": ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"]}],
-		[5, "ManageAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]}],
-		[5, "ManageAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": {}}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": delivery_tag_condition}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(request_tags, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"StringLike": {"aws:RequestTag/tabp:run": "it*"}, "ForAllValues:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": "arn:aws:sns:ap-northeast-1:111111111111:tabp-sandbox-ops-notification"}})}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": "arn:aws:sns:*:111111111111:*"}})}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAnyValue:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
-		[5, "CreateAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
-		[5, "CreateAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]}],
-		[1, "ManageAuditReplicaDeliveries", {"Condition": {}}],
-		[1, "ManageAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "it*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
-		[1, "CreateAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itae*"}}}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": {}}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": request_tags}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"StringLike": {"aws:RequestTag/tabp:run": "it*"}})}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": object.remove(delivery_tag_condition, ["StringEquals"])}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
-		[1, "TagAuditReplicaDeliveries", {"Resource": deliveries}],
-		[1, "TagAuditReplicaDeliveries", {"Resource": "*"}],
-		[1, "TagAuditReplicaDeliveries", {"Resource": "arn:aws:logs:*:111111111111:delivery:*"}],
-		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(request_tags, {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
-		[0, "ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
-		[1, "PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
-		[5, "ManageAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringLike"])}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringEquals"])}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(audit_alarm_request, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
-		[5, "CreateAuditReplicaAlarms", {"Condition": object.union(object.remove(audit_alarm_request, ["ForAllValues:StringEquals"]), {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
-	] {
-		changed := [x | some s in audit_pages[c[0]]; x := set(s, [{}, c[2]][to_number(s.Sid == c[1])])]
-		ps := [page(i, [d, changed][to_number(i == c[0])]) | some i, d in audit_pages]
-		msgs := messages_for(with_pages(array.concat(ps, attachments_ok)))
-		fixture.has(page_message("07", c[0]), msgs)
-		fixture.has(page_message("08", c[0]), msgs)
-	}
+		["PassAuditReplicaReplicationRole", {"Resource": audit_roles}],
+		["PassAuditReplicaReplicationRole", {"Condition": {"StringEquals": {"iam:PassedToService": "batchoperations.s3.amazonaws.com"}}}],
+		["WriteAuditReplicaRoles", {"Action": ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy", "iam:PutRolePermissionsBoundary"]}],
+		["GovernAuditReplicaVaultObjects", {"Resource": [concat("", [vault, "/*"]), concat("", [landing, "/*"])]}],
+		["ManageAuditReplicaObjects", {"Condition": {}}],
+		["ConfigureAuditReplicaVault", {"Resource": [vault, landing]}],
+		["ManageAuditReplicaBuckets", {"Condition": {}}],
+		["AllowAuditReplicaLogDelivery", {"Condition": owned}],
+		["ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
+	] { page_statement_differs(0, c[0], c[1]) }
+}
+
+test_violation_page_2_statement_differs if {
+	every c in [
+		["LogsPutResourcePolicy", {"Condition": {}}],
+		["LogsPutResourcePolicy", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
+		["LogsDescribeDeliverySources", {"Condition": {}}],
+		["LogsDescribeDeliveryDestinations", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
+		["ManageAuditReplicaDeliveryEnds", {"Action": ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"]}],
+		["ManageAuditReplicaDeliveries", {"Condition": {}}],
+		["ManageAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "it*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
+		["CreateAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itae*"}}}],
+		["TagAuditReplicaDeliveries", {"Condition": {}}],
+		["TagAuditReplicaDeliveries", {"Condition": request_tags}],
+		["TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"StringLike": {"aws:RequestTag/tabp:run": "it*"}})}],
+		["TagAuditReplicaDeliveries", {"Condition": object.remove(delivery_tag_condition, ["StringEquals"])}],
+		["TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
+		["TagAuditReplicaDeliveries", {"Resource": deliveries}],
+		["TagAuditReplicaDeliveries", {"Resource": "*"}],
+		["TagAuditReplicaDeliveries", {"Resource": "arn:aws:logs:*:111111111111:delivery:*"}],
+		["TagAuditReplicaDeliveries", {"Condition": object.union(request_tags, {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
+		["PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
+	] { page_statement_differs(1, c[0], c[1]) }
+}
+
+test_violation_page_3_statement_differs if {
+	every c in [
+		["CloudwatchDescribeAlarms", {"Resource": "*"}],
+		["CloudwatchDescribeAlarms", {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}],
+		["ManageAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]}],
+		["ManageAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]}],
+		["CreateAuditReplicaAlarms", {"Condition": {}}],
+		["CreateAuditReplicaAlarms", {"Condition": delivery_tag_condition}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(request_tags, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"StringLike": {"aws:RequestTag/tabp:run": "it*"}, "ForAllValues:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": "arn:aws:sns:ap-northeast-1:111111111111:tabp-sandbox-ops-notification"}})}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": "arn:aws:sns:*:111111111111:*"}})}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(delivery_tag_condition, {"ForAnyValue:StringLike": {"cloudwatch:AlarmActions": audit_topic}})}],
+		["CreateAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
+		["CreateAuditReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]}],
+		["ManageAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],
+		["CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringLike"])}],
+		["CreateAuditReplicaAlarms", {"Condition": object.remove(audit_alarm_request, ["StringEquals"])}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(audit_alarm_request, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
+		["CreateAuditReplicaAlarms", {"Condition": object.union(object.remove(audit_alarm_request, ["ForAllValues:StringEquals"]), {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
+	] { page_statement_differs(5, c[0], c[1]) }
 }
 
 test_violation_statement_moved_between_documents if {
@@ -2435,7 +2457,7 @@ test_violation_ops_page_reaches_resident if {
 		"arn:aws:scheduler:ap-northeast-1:111111111111:schedule/iton*-sandbox-ops-heartbeat/*",
 		"arn:aws:chatbot::111111111111:chat-configuration/slack-channel/*",
 	] {
-		x := object.union(ops_page_1[0], {"Resource": r})
+		x := object.union(by_sid(ops_page_1, "ManageOpsReplicaTopics"), {"Resource": r})
 		fixture.has(sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が", [policy_address, r]), messages_for(ops_input(replaced(ops_page_1, "ManageOpsReplicaTopics", x), ops_page_2)))
 	}
 }
@@ -2503,6 +2525,29 @@ test_violation_ops_list_region_condition_dropped if {
 		fixture.has(ops_page_message("07", 0), msgs)
 		fixture.has(ops_page_message("08", 0), msgs)
 	}
+}
+
+# topic の作成と tag 付けは、要求の tag の対と、付けてよい key の閉じで限る。
+test_violation_ops_topic_create_condition_differs if {
+	every c in [
+		{"Condition": {}},
+		{"Condition": object.remove(ops_request_tags, ["ForAllValues:StringEquals"])},
+		{"Condition": object.remove(ops_request_tags, ["StringEquals"])},
+		{"Condition": object.remove(ops_request_tags, ["StringLike"])},
+		{"Condition": object.union(ops_request_tags, {"StringEquals": {"aws:RequestTag/tabp:usecase": "private-aws-access"}})},
+		{"Condition": object.union(ops_request_tags, {"StringLike": {"aws:RequestTag/tabp:run": "itpa*"}})},
+		{"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:TagResource"]},
+	] {
+		msgs := messages_for(ops_input(replaced(ops_page_1, "CreateOpsReplicaTopics", set(by_sid(ops_page_1, "CreateOpsReplicaTopics"), c)), ops_page_2))
+		fixture.has(ops_page_message("07", 0), msgs)
+		fixture.has(ops_page_message("08", 0), msgs)
+	}
+
+	# 作成を条件のない文へ戻す。
+	merged := set(by_sid(ops_page_1, "ManageOpsReplicaTopics"), {"Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]})
+	back := messages_for(ops_input(replaced(without(ops_page_1, "CreateOpsReplicaTopics"), "ManageOpsReplicaTopics", merged), ops_page_2))
+	fixture.has(sprintf("%sの Allow の文（Sid ManageOpsReplicaTopics）が", [ops_page_message("07", 0)]), back)
+	fixture.has(sprintf("%sに、決定23 の文（Action %v、Resource %v）がありません", [ops_page_message("08", 0), ["sns:createtopic", "sns:tagresource"], sort(ops_topics)]), back)
 }
 
 # ops-notification の頁の文は、宣言の接頭辞から組む。
@@ -2585,6 +2630,13 @@ test_violation_ops_single_east_resource_outside_aws if {
 		every sid in ["ManageOpsReplicaTopics", "ManageOpsReplicaKeyAliases", "ManageOpsReplicaScheduleGroups", "ManageOpsReplicaSchedules"] {
 			st := [x | some x in regional; x.Sid == sid][0]
 			extra := object.union(st, {"Resource": array.concat(st.Resource, [sprintf("arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-%s", [lower(sid)])])})
+			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
+		}
+		# topic の文には、us-east-1 の正規の topic の ARN を足す。
+		every sid in ["CreateOpsReplicaTopics", "ManageOpsReplicaTopics"] {
+			st := [x | some x in regional; x.Sid == sid][0]
+			extra := object.union(st, {"Resource": array.concat(st.Resource, [ops_topics[1]])})
 			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
 			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
 		}

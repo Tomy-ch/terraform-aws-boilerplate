@@ -50,7 +50,7 @@ AWS の仕様のうち、この決定が依る事実は次である。
 5. break-glass の role を例外にしない（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定9、`PLAN-ORG-05`）。Log Group の鍵を予定削除するときは、先に `DenyTrailKeyChange` を外す変更を昇格してから、人が予定削除する。
 6. 検知の有効化（`guardduty:CreateDetector`・`inspector2:Enable`・`macie2:EnableMacie`・`securityhub:EnableSecurityHub`・`securityhub:CreateFindingAggregator`）も拒む。検知の有効化は、委任管理者の組織の設定、security の CI の apply、Organizations の有効化の policy（Inspector。security-tooling/ADR-0401）が行い、メンバーが自分で有効にする経路を置かない。メンバーの主体が有効にした設定は、`deny-detection-stop` の下では掃除の CI も break-glass も消せず、課金が残る。
 7. `deny-detection-stop` は、organization-baseline/ADR-0101 (organizational-units-and-policies) 決定4 に従い PolicyStaging で試してから、Security・Workloads・Sandbox へ広げる。広げた後、Sandbox の GuardDuty の拒否（`deny-guardduty-stop`）を置き換える。付け替えは、付けてから外す順に、別の昇格で行う。
-8. 守る構成物を足す変更（GuardDuty の publishing destination・threat list、Security Hub の新しい形など）は、その構成物を変える Action を同じ変更でこの SCP の文と `PLAN-ORG-12` に足す。Macie の文は、Macie の構成物を置く変更より先に置く（PolicyStaging の試しを、ほかの文と同じ回にするため）。
+8. 守る構成物を足す変更（GuardDuty の publishing destination・threat list、Security Hub の新しい形など）は、その構成物を変える Action を同じ変更でこの SCP の文と `PLAN-ORG-12` に足し、確かめの入口（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定11）の一覧に、その Action の要求か打たない理由を足す。Macie の文は、Macie の構成物を置く変更より先に置く（PolicyStaging の試しを、ほかの文と同じ回にするため）。
 
 ## 検討した代替案
 
@@ -113,7 +113,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 
 - Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `detection_scp` が、`deny-detection-stop` の文の Action・Resource・条件の完全一致と、例外の ARN が security のアカウントの ID を持つことを固定する。`detection_scp_project` が、Resource と例外が `project` から組まれることを見る。同じファイルの `policies` が、文書の大きさが上限の内であることを見る
 - Policy Test（`make tf-policy`）: `PLAN-ORG-12` が、決定1 の Action と Resource の組のすべてを Deny の文が拒み、例外が plan の security のアカウントの ID を持つ CI の apply の role だけで（queue の文は、それに `Null` の `aws:AssumedRoot` を足した形だけで、ほかの文はこの条件を持たず）、`DenyOrganizationTrailStop` が条件を持たず、2つの鍵の文が `kms:ResourceAliases` で、それぞれ trail の鍵の alias と通知の dead-letter queue の鍵の alias のどちらか1つに限り、Resource `*` の文が GuardDuty・Inspector・Macie・Security Hub・Config の外の Action を拒まないことを見る。`PLAN-ORG-05` が break-glass を例外にしないことを、`PLAN-ORG-04` が `sts:AssumeRoot` の回復の Action を root のセッションに拒まないことを見る
-- 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-probe` が、拒まれなければ何も変えない要求で文ごとの拒否を確かめる。試さない文とその理由は、付け先を広げる Pull Request に書く（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定11）。例外の経路は、広げた後に security の CI の apply が決定1 の Action を呼んで通ることで分かる。拒まれたら CloudTrail で拒否の Action と主体を確かめ、例外を直す変更を先に通す
+- 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-probe` が、拒まれなければ何も変えない要求で文ごとの拒否を確かめる。試さない文とその理由は、付け先を広げる Pull Request に書く（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定11）。例外の経路は、広げた後に security の CI の apply が決定1 の Action を呼んで通ることで分かる。拒まれたら CloudTrail で拒否の Action と主体を確かめ、例外を直す変更を先に通す。最終の付け先へ広げた後に文を足す・変える変更は、昇格の後に人が `make setup-organization-baseline-deny-probe` を sandbox の break-glass の role で打って確かめる。1つの Action の拒否を、同じ文の別の Action の拒否として扱わない。打たない Action は、理由とともに入口の出力に出る。鍵・alias・dead-letter queue の5つの文は、広げた後も打たない（保証しないこと）
 
 ## 未確認
 
