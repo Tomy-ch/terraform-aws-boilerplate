@@ -15,29 +15,31 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-var (
-	timeoutLine = regexp.MustCompile(`(?m)^POLICY_TEST_TIMEOUT[ \t]*=[ \t]*([0-9]+(?:ms|s|m))[ \t]*$`)
-	// timeoutAssign は、POLICY_TEST_TIMEOUT へのどの形の代入にも当たる行です（=・:=・::=・?=・+=・!=、override・export）。
-	timeoutAssign = regexp.MustCompile(`(?m)^[ \t]*(?:(?:override|export)[ \t]+)*POLICY_TEST_TIMEOUT[ \t]*(?:::|[:?+!])?=`)
-)
+var timeoutLine = regexp.MustCompile(`^POLICY_TEST_TIMEOUT = ([0-9]+(?:ms|s|m))$`)
 
-// readTimeout は、timeoutDecl の POLICY_TEST_TIMEOUT の値を返します。行が無いか、値が opa の時間の形（数と ms・s・m）で
-// なければ ErrRead です。
+// readTimeout は、timeoutDecl の POLICY_TEST_TIMEOUT の値を返します。ファイルはコメントと空行と
+// `POLICY_TEST_TIMEOUT = <数>{ms,s,m}` の1行だけを持てる —— ほかの行（別の形の代入、define、ターゲットごとの代入）を
+// 許すと、make が使う値とここが読む値がずれうる。外れれば ErrRead です。
 func readTimeout(root string) (string, error) {
 	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, timeoutDecl)))
 	if err != nil {
 		return "", xerrors.Wrapf(regotest.ErrRead, "%s: %v", timeoutDecl, err)
 	}
-	// 代入を先に数える。決めた形の行だけを数えると、別の形の代入が make の値を変えても気づかない。
-	if n := len(timeoutAssign.FindAll(raw, -1)); n != 1 {
-		return "", xerrors.Wrapf(regotest.ErrRead, "%s に POLICY_TEST_TIMEOUT の代入がちょうど1つ要ります（%d 行）", timeoutDecl, n)
+	value := ""
+	for i, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		switch m := timeoutLine.FindStringSubmatch(line); {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case m != nil && value == "":
+			value = m[1]
+		default:
+			return "", xerrors.Wrapf(regotest.ErrRead, "%s:%d: コメントと POLICY_TEST_TIMEOUT = <数>{ms,s,m} の1行のほかは置けません", timeoutDecl, i+1)
+		}
 	}
-	m := timeoutLine.FindAllSubmatch(raw, -1)
-	if len(m) != 1 {
-		return "", xerrors.Wrapf(regotest.ErrRead, "%s の POLICY_TEST_TIMEOUT は = <数>{ms,s,m} の形に限ります", timeoutDecl)
+	if value == "" {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s に POLICY_TEST_TIMEOUT = <数>{ms,s,m} の行がありません", timeoutDecl)
 	}
 
-	return string(m[0][1]), nil
+	return value, nil
 }
 
 // cpuModel は、/proc/cpuinfo の最初の model name を返します。読めなければ空です。runner の性能で所要が2群に分かれる

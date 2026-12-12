@@ -132,6 +132,12 @@ func Test_checkCode(t *testing.T) {
 		"output が cmd を別の関数に渡す": {"scripts/policy-rego/tool.go",
 			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tdecode(cmd)\n", 1) + "\nfunc decode(any) {}\n",
 			"output の中で cmd を使えるのは Dir・Stdout・Stderr・Run だけです"},
+		"tool.go が output という名前をローカルに宣言し直す": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nfunc c() { output := func(c *exec.Cmd, d string) ([]byte, error) { return nil, nil }; _, _ = output(exec.Command(\"opa\", \"version\"), \"\") }\n",
+			"output という名前は tool.go のパッケージの関数のほかに宣言できません"},
+		"output の第1引数をインターフェースにする": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "func output(cmd *exec.Cmd, dir string)", "func output(cmd interface{ Run() error }, dir string)", 1),
+			"output の第1引数は *exec.Cmd に限ります"},
 		"Go 以外のビルドの入力を置く": {"scripts/lib/helper/run_amd64.s",
 			"TEXT ·run(SB),$0\n",
 			"scripts/lib/helper/run_amd64.s: Go 以外のビルドの入力は、この検査が読めません"},
@@ -425,5 +431,18 @@ func Test_checkCmdFlow(t *testing.T) {
 		t.Parallel()
 		_, f := parse(t, "package p\n\nimport \"os/exec\"\n\nfunc output(cmd *exec.Cmd) error { c := cmd; return c.Run() }\n")
 		assert.Equal(t, []string{"x: output の中で cmd を使えるのは Dir・Stdout・Stderr・Run だけです"}, checkCmdFlow(f, at, "exec"))
+	})
+}
+
+func Test_isCmdPtr(t *testing.T) {
+	t.Parallel()
+
+	t.Run("*exec.Cmd だけに当たる", func(t *testing.T) {
+		t.Parallel()
+		for s, want := range map[string]bool{"*exec.Cmd": true, "exec.Cmd": false, "*exec.ExitError": false, "*other.Cmd": false, "any": false} {
+			e, err := parser.ParseExpr(s)
+			require.NoError(t, err)
+			assert.Equal(t, want, isCmdPtr(e, "exec"), s)
+		}
 	})
 }

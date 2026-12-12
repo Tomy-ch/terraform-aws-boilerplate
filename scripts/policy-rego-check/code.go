@@ -345,6 +345,16 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 	return violations
 }
 
+func isCmdPtr(e ast.Expr, execName string) bool {
+	s, ok := e.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := s.X.(*ast.SelectorExpr)
+
+	return ok && isPkg(sel.X, execName) && sel.Sel.Name == "Cmd"
+}
+
 // cmdUses は、output の中で exec.Cmd の引数に使ってよい欄とメソッドです。
 var cmdUses = []string{"Dir", "Stdout", "Stderr", "Run"}
 
@@ -374,10 +384,40 @@ func checkCmdFlow(f *ast.File, at func(ast.Node) string, execName string) []stri
 
 		return true
 	})
+	// 呼び出しの綴りが output でも、ローカルに同じ名前を宣言すれば、受け取る関数が変わる。tool.go では output という名前を
+	// パッケージの関数のほかに宣言させない。
+	ast.Inspect(f, func(n ast.Node) bool {
+		var names []*ast.Ident
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				if id, ok := l.(*ast.Ident); ok {
+					names = append(names, id)
+				}
+			}
+		case *ast.ValueSpec:
+			names = x.Names
+		case *ast.Field:
+			names = x.Names
+		case *ast.TypeSpec:
+			names = []*ast.Ident{x.Name}
+		}
+		for _, id := range names {
+			if id.Name == "output" {
+				violations = append(violations, at(id)+": output という名前は tool.go のパッケージの関数のほかに宣言できません")
+			}
+		}
+
+		return true
+	})
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Recv != nil || fd.Name.Name != "output" || fd.Body == nil {
 			continue
+		}
+		// 第1引数が *exec.Cmd でなければ（インターフェースなど）、下の追跡が空になる。
+		if ps := fd.Type.Params.List; len(ps) == 0 || len(ps[0].Names) == 0 || !isCmdPtr(ps[0].Type, execName) {
+			violations = append(violations, at(fd)+": output の第1引数は *exec.Cmd に限ります")
 		}
 		params := map[string]bool{}
 		for _, p := range fd.Type.Params.List {

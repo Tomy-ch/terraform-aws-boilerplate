@@ -10,11 +10,6 @@
 ##
 ## init は gates.mk の tf-init を共有するので、tf-validate / tf-test と1回の make で一緒に呼ぶ。
 
-# Rego のテストのケースごとの上限（opa test --timeout）。暴走した評価を、job の打ち切りより前に、どのテストかを
-# 名指して落とすための値で、最も重いケースより1桁以上大きく置く（余裕は policy-rego shard が出す遅いケースの時間で
-# 読む）。上げても違反のテストが通るようにはならない。手元と CI の policy-rego がこの行を読む。
-POLICY_TEST_TIMEOUT = 60s
-
 POLICY_PLAN_DIR = conftest/plan
 POLICY_PLAN_DECL = conftest/plan/decl.json
 # ADR-0402 決定17 の引数の一部は、ADR-0102 決定18 の宣言（層の検査の宣言）から導く（conftest/plan/README.md の「入力」）。
@@ -22,6 +17,8 @@ POLICY_LAYER_DECL = conftest/hcl/layer/decl.json
 # opa と conftest はツールランナーの中で走り、リポジトリは /app に mount される。パスは相対で渡す。tf-policy plan の -out は
 # リポジトリ直下の tmp/ の下に限るので、走査の基点（TF_BASE）とは切り離す。
 TF_POLICY_INPUT = tmp/tf-policy
+# Rego のテスト（policy-rego）は Policy の木と層の宣言を自分の定数で読む。適用だけが別の置き場を見ないよう、上書きを止める。
+POLICY_PATHS_GUARD = $(if $(filter-out conftest/plan,$(POLICY_PLAN_DIR))$(filter-out conftest/hcl/layer/decl.json,$(POLICY_LAYER_DECL)),$(error POLICY_PLAN_DIR と POLICY_LAYER_DECL は上書きできません（policy-rego が読む置き場とずれる）))
 # canary は tf-policy plan が本走査の前に同じ起動の中で走らせる（ADR-0702 決定25）。実物の terraform・opa・Conftest・
 # mock provider で段を通しで走らせ、terraform・opa・Conftest はホストの PATH のものを起動する。provider-schema は
 # ビルドした置き場を PATH の先頭に置いて起動させる。aws の fixture は state-backend の reference の版の AWS Provider を使う。
@@ -41,14 +38,14 @@ endif
 
 .PHONY: tf-policy-rego
 tf-policy-rego:
-	@$(call RUN_SCRIPT,policy-rego-check,)
+	@$(POLICY_PATHS_GUARD)$(call RUN_SCRIPT,policy-rego-check,)
 	@$(call RUN_SCRIPT,policy-rego,shard -shard 1/1)
 
 # reference の plan への適用。手元の tf-policy-plan は Rego のテストと init の両方の後に走らせる（-j2 で Rego のテストと
 # 並べると、ホストとツールランナーが同じ tmp/bin の道具を建て合う）。CI は Rego のテストを別の job で走らせ、tf-policy-eval
 # を呼ぶ。
 define TF_POLICY_EVAL
-	@$(call BUILD_SCRIPT_HOST,provider-schema)
+	@$(POLICY_PATHS_GUARD)$(call BUILD_SCRIPT_HOST,provider-schema)
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))
 	@$(call RUN_SCRIPT,provider-schema,plan-deprecated -out "$(TF_POLICY_INPUT)/provider-schema.json" -list "$(TF_POLICY_INPUT)/run/plans.txt")

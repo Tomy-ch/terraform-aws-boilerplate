@@ -14,7 +14,7 @@ import (
 
 func repo(t *testing.T, extra map[string]string) string {
 	t.Helper()
-	files := map[string]string{"conftest/plan/p.rego": policyOK, "conftest/plan/p_test.rego": policyTestOK, timeoutDecl: "X = 1\nPOLICY_TEST_TIMEOUT = 60s\n"}
+	files := map[string]string{"conftest/plan/p.rego": policyOK, "conftest/plan/p_test.rego": policyTestOK, timeoutDecl: "# 上限\n\nPOLICY_TEST_TIMEOUT = 60s\n"}
 	for k, v := range extra {
 		files[k] = v
 	}
@@ -32,7 +32,10 @@ func Test_readTimeout(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"行が無い":            "X = 1\n",
+		"行が無い":            "# x\n",
+		"ほかの行がある":         "X = 1\nPOLICY_TEST_TIMEOUT = 60s\n",
+		"define で再定義する":   "POLICY_TEST_TIMEOUT = 60s\ndefine POLICY_TEST_TIMEOUT\n5s\nendef\n",
+		"ターゲットごとに代入する":    "POLICY_TEST_TIMEOUT = 60s\ntf-policy-rego: POLICY_TEST_TIMEOUT = 5s\n",
 		"形が違う":            "POLICY_TEST_TIMEOUT = 60\n",
 		"2行ある":            "POLICY_TEST_TIMEOUT = 60s\nPOLICY_TEST_TIMEOUT = 5s\n",
 		"式で組んでいる":         "POLICY_TEST_TIMEOUT = $(X)\n",

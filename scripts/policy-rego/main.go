@@ -26,9 +26,9 @@ const (
 	policyDir = "conftest/plan"
 	// layerDecl は、Policy が data として読む層の宣言です（conftest/plan/README.md の「入力」）。
 	layerDecl = "conftest/hcl/layer/decl.json"
-	// timeoutDecl は、ケースごとの上限（opa test --timeout）を宣言する make のファイルです（ADR-0402 の検証方法は、上限を
-	// .makefiles/ が宣言することを求める）。手元も CI も、この1行を読む。
-	timeoutDecl = ".makefiles/terraform/policy.mk"
+	// timeoutDecl は、ケースごとの上限（opa test --timeout）だけを宣言する make のファイルです（ADR-0402 の検証方法は、
+	// 上限を .makefiles/ が宣言することを求める）。手元も CI も、このファイルを読む。
+	timeoutDecl = ".makefiles/terraform/policy-timeout.mk"
 	reportsDir  = "tmp/tf-policy/reports"
 )
 
