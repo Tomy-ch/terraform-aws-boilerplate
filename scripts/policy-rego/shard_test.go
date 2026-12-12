@@ -322,6 +322,25 @@ func Test_margin_report(t *testing.T) {
 		assert.Contains(t, string(raw), "| `plan.p_test.test_b` | 45s |")
 	})
 
+	t.Run("手元（summary なし）でも、所要を読めないケースがあれば読めた超過を出して ErrRead（終了コード 2）", func(t *testing.T) {
+		t.Parallel()
+		var w bytes.Buffer
+		m := &margin{label: "shard 1/1", limit: 300 * time.Second}
+		err := m.report(&w, parse(t, `[{"package":"data.plan.p_test","name":"test_a"},`+took("test_b", 45_000_000_000)+`]`))
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Contains(t, w.String(), "⚠️ plan.p_test.test_b が 45s で")
+	})
+
+	t.Run("所要を読めないうえに job summary にも書けなければ、両方の理由を返す", func(t *testing.T) {
+		t.Parallel()
+		m := &margin{label: "shard 1/1", limit: 300 * time.Second, ci: ciEnv{summary: t.TempDir()}}
+		err := m.report(&bytes.Buffer{}, parse(t, `[{"package":"data.plan.p_test","name":"test_a"}]`))
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Contains(t, err.Error(), "plan.p_test.test_a")
+		assert.Contains(t, err.Error(), "job summary")
+	})
+
 	t.Run("job summary に書けなければ ErrRead", func(t *testing.T) {
 		t.Parallel()
 		m := &margin{label: "shard 1/2", limit: 300 * time.Second, ci: ciEnv{summary: t.TempDir()}}
