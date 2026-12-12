@@ -1187,6 +1187,7 @@ test_violation_guardduty_landing_allow_not_service_only if {
 	broken := json.patch(guardduty_write([detector]), [{"op": "replace", "path": "/Principal", "value": {"AWS": folder_writer}}])
 	rcs := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector]), guardduty_write([detector]), json.patch(broken, [{"op": "replace", "path": "/Sid", "value": "Writer"}])])))
 	said07(rcs, sprintf("%s の Allow Writer が、サービス principal だけを名指していません", [decl.guardduty_landing_bucket_policy]))
+	count([m | some m in msgs(rcs); contains(m, "の Allow Writer の Principal が")]) == 0
 }
 
 folder_said(rcs) if said07(rcs, sprintf("%s が、サービスでない主体の書き込みの Deny から", [decl.guardduty_landing_bucket_policy]))

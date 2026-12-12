@@ -664,7 +664,7 @@ deny contains msg if {
 deny contains msg if {
 	some s in lib.statements(guardduty_body)
 	s.Effect == "Allow"
-	is_object(s.Principal)
+	service_only(s)
 	as_set(object.get(s.Principal, "Service", [])) != {"guardduty.amazonaws.com"}
 	msg := sprintf("[PLAN-AUDIT-07] %s の Allow %v の Principal が、guardduty.amazonaws.com だけではありません", [address("guardduty_landing_bucket_policy"), object.get(s, "Sid", "")])
 }
