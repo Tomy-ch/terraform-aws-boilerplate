@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -182,6 +184,15 @@ func Test_checkCode(t *testing.T) {
 		assert.True(t, contains(violations, "scripts/root.go:3: os/exec は"), "%q", violations)
 	})
 
+	t.Run("tool.go が無ければ違反", func(t *testing.T) {
+		t.Parallel()
+		root := fixture(t, map[string]string{"scripts/policy-rego/tool.go": "", "scripts/policy-rego/other.go": "package main\n"})
+		require.NoError(t, os.Remove(filepath.Join(root, "scripts/policy-rego/tool.go")))
+		violations, _, err := checkCode(root)
+		require.NoError(t, err)
+		assert.True(t, contains(violations, "scripts/policy-rego/tool.go がありません"), "%q", violations)
+	})
+
 	t.Run("go.mod の replace は ErrRead", func(t *testing.T) {
 		t.Parallel()
 		_, _, err := checkCode(fixture(t, map[string]string{"scripts/go.mod": "module example.com/m\n\nreplace github.com/cockroachdb/errors => ./evil\n"}))
@@ -212,9 +223,12 @@ func Test_checkCode(t *testing.T) {
 func Test_modulePath(t *testing.T) {
 	t.Parallel()
 
-	t.Run("go.mod の module を返す", func(t *testing.T) {
+	t.Run("go.mod の module を返す（行末のコメントや引用符があっても）", func(t *testing.T) {
 		t.Parallel()
 		got, err := modulePath(fixture(t, nil))
+		require.NoError(t, err)
+		assert.Equal(t, "example.com/m", got)
+		got, err = modulePath(tree(t, map[string]string{"scripts/go.mod": "module \"example.com/m\" // 説明\n"}))
 		require.NoError(t, err)
 		assert.Equal(t, "example.com/m", got)
 	})

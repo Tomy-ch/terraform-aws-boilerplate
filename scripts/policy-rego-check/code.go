@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"terraform-aws-boilerplate/scripts/lib/regotest"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -27,7 +29,7 @@ var (
 	// allowedTools は、tool.go が起動してよい道具と、その最初の引数です。
 	allowedTools = map[string][]string{"opa": {"version", "test"}, "conftest": {"--version"}}
 	// allowedExternal は、届くコードが import してよい、標準でもこのリポジトリでもない module です。その中までは読まない。
-	allowedExternal = []string{"github.com/cockroachdb/errors", "gopkg.in/yaml.v3"}
+	allowedExternal = []string{"github.com/cockroachdb/errors", "gopkg.in/yaml.v3", "golang.org/x/mod"}
 	// forbiddenImports は、os/exec を通らずに子プロセスを起動できるか、検査が読めないコードを持ち込むパッケージです。
 	forbiddenImports = []string{"C", "unsafe", "reflect", "syscall", "plugin", "golang.org/x/sys/unix", "golang.org/x/sys/windows"}
 	// execSelectors は、tool.go が exec.Command・exec.CommandContext の呼び出しのほかに使ってよい os/exec の名前です。
@@ -42,10 +44,8 @@ var (
 	// initCalls は、パッケージの変数の初期化で呼んでよい関数です（<import のパス>.<名前>。このリポジトリのパッケージは
 	// <module>/ で始める）。初期化は検査の main より先に
 	// 走るので、関数を受け取らない、副作用の無い構築だけを許す。
-	initCalls    = []string{"regexp.MustCompile", "errors.New", "strings.Join", "strings.ReplaceAll", "<module>/lib/xerrors.New"}
-	moduleLine   = regexp.MustCompile(`(?m)^module\s+(\S+)\s*$`)
-	goModReplace = regexp.MustCompile(`(?m)^\s*replace\b`)
-	directive    = regexp.MustCompile(`^//go:(linkname|cgo_)`)
+	initCalls = []string{"regexp.MustCompile", "errors.New", "strings.Join", "strings.ReplaceAll", "<module>/lib/xerrors.New"}
+	directive = regexp.MustCompile(`^//go:(linkname|cgo_)`)
 )
 
 func modulePath(root string) (string, error) {
@@ -53,16 +53,16 @@ func modulePath(root string) (string, error) {
 	if err != nil {
 		return "", xerrors.Wrapf(regotest.ErrRead, "%s: %v", moduleFile, err)
 	}
-	m := moduleLine.FindSubmatch(raw)
-	if m == nil {
-		return "", xerrors.Wrapf(regotest.ErrRead, "%s に module の行がありません", moduleFile)
+	mf, err := modfile.Parse(moduleFile, raw, nil)
+	if err != nil || mf.Module == nil {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s を module として読めません: %v", moduleFile, err)
 	}
 	// replace は、import が指すパッケージを、この検査が読む置き場の外へ向けうる。
-	if goModReplace.Match(raw) {
+	if len(mf.Replace) > 0 {
 		return "", xerrors.Wrapf(regotest.ErrRead, "%s の replace は、この検査が読めない置き場を指しうるので使えません", moduleFile)
 	}
 
-	return string(m[1]), nil
+	return mf.Module.Mod.Path, nil
 }
 
 // checkCode は、commandDirs から import でたどれるリポジトリのパッケージ（テストを除く .go）を読み、子プロセスを起動
@@ -80,6 +80,7 @@ func checkCode(root string) ([]string, int, error) {
 	}
 	var violations []string
 	files := 0
+	sawTool := false
 	for len(queue) > 0 {
 		dir := queue[0]
 		queue = queue[1:]
@@ -101,6 +102,7 @@ func checkCode(root string) ([]string, int, error) {
 				return nil, 0, xerrors.Wrapf(regotest.ErrRead, "%s: %v", rel, err)
 			}
 			files++
+			sawTool = sawTool || rel == toolFile
 			v, deps := checkFile(rel, fset, f, module)
 			violations = append(violations, v...)
 			for _, d := range deps {
@@ -111,6 +113,11 @@ func checkCode(root string) ([]string, int, error) {
 				}
 			}
 		}
+	}
+
+	// tool.go が無ければ、output の形も exec.Cmd の流れも見ないまま通る。
+	if !sawTool {
+		violations = append(violations, toolFile+" がありません（子プロセスの起動を置く1つのファイル）")
 	}
 
 	return violations, files, nil
