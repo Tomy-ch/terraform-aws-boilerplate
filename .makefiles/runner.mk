@@ -20,10 +20,12 @@ else
 # ホストの gh からトークンを借りる。未認証の GitHub API は 60 req/hour・IP 単位で、
 # イメージの install 群を賄えず 403 になる。
 # 生成物をホストの所有者で書き出すため uid/gid を渡す（root で書くと本人が消せない）。
+# --build: run はイメージが在ると組み直さないので、Dockerfile か mise.toml を変えた後も前のイメージで走る。
+# 前のイメージに無い置き場へ名前付きの volume を付けると、volume は root の 755 で作られて書けない。
 COMPOSE_RUN = RUNNER_UID=$$(id -u) RUNNER_GID=$$(id -g) \
 	RUNNER_GIT_COMMON_DIR="$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
 	GITHUB_TOKEN="$${GITHUB_TOKEN:-$$(gh auth token 2>/dev/null || true)}" \
-	docker compose run --rm -T
+	docker compose run --build --quiet-build --rm -T
 GO_TOOL := $(COMPOSE_RUN) go_tool_runner
 NODE_TOOL := $(COMPOSE_RUN) node_tool_runner
 endif
