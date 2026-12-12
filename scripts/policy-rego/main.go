@@ -33,22 +33,29 @@ const (
 )
 
 func main() {
-	err := run(os.Args[1:], os.Stdout, ".")
+	err := run(os.Args[1:], os.Stdout, ".", ciEnv{annotate: os.Getenv("GITHUB_ACTIONS") == "true", summary: os.Getenv("GITHUB_STEP_SUMMARY")})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ policy-rego: %v\n", err)
 	}
 	os.Exit(exitCode(err))
 }
 
+// ciEnv は、GitHub Actions の中で出す先です。annotate なら警告を ::warning:: の注釈にし、summary が空でなければ
+// その job summary のファイルへ追記する。手元ではどちらも空です。
+type ciEnv struct {
+	annotate bool
+	summary  string
+}
+
 // run の root はリポジトリ直下です。
-func run(args []string, w io.Writer, root string) error {
+func run(args []string, w io.Writer, root string, ci ciEnv) error {
 	if len(args) == 0 {
 		return xerrors.Wrap(regotest.ErrUsage, "サブコマンドがありません")
 	}
 	rest := args[1:]
 	switch args[0] {
 	case "shard":
-		return runShard(rest, w, root)
+		return runShard(rest, w, root, ci)
 	case "verify":
 		return runVerify(rest, w, root)
 	default:

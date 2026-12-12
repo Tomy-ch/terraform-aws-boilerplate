@@ -16,15 +16,15 @@ func Test_run(t *testing.T) {
 
 	t.Run("サブコマンドが無いか知らなければ ErrUsage", func(t *testing.T) {
 		t.Parallel()
-		require.ErrorIs(t, run(nil, &bytes.Buffer{}, t.TempDir()), regotest.ErrUsage)
-		require.ErrorIs(t, run([]string{"apply"}, &bytes.Buffer{}, t.TempDir()), regotest.ErrUsage)
+		require.ErrorIs(t, run(nil, &bytes.Buffer{}, t.TempDir(), ciEnv{}), regotest.ErrUsage)
+		require.ErrorIs(t, run([]string{"apply"}, &bytes.Buffer{}, t.TempDir(), ciEnv{}), regotest.ErrUsage)
 	})
 
 	t.Run("各サブコマンドへ渡す", func(t *testing.T) {
 		t.Parallel()
 		for _, sub := range []string{"shard", "verify"} {
 			var out bytes.Buffer
-			require.ErrorIs(t, run([]string{sub, "-no-such-flag"}, &out, t.TempDir()), regotest.ErrUsage)
+			require.ErrorIs(t, run([]string{sub, "-no-such-flag"}, &out, t.TempDir(), ciEnv{}), regotest.ErrUsage)
 			assert.Contains(t, out.String(), "-no-such-flag", "%s の flag の解釈に届いている", sub)
 		}
 	})
