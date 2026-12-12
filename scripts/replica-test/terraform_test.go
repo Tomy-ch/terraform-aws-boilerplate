@@ -643,7 +643,9 @@ func Test_job_driftChanges(t *testing.T) {
 		}
 
 		for name, body := range map[string]string{
-			"actions が空":           withKnown(actions()),
+			"actions が空の配列":        withKnown(actions([]string{}...)),
+			"actions が null":       withKnown(actions()),
+			"外での変更の change が無い":    toJSON(t, map[string]any{"resource_drift": []any{known, map[string]any{"address": "a.b"}}}),
 			"change が無い":           withKnown(map[string]any{"address": "a.b"}),
 			"知らない action":          withKnown(actions("unknown")),
 			"空の文字列の action":        withKnown(actions("")),
