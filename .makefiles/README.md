@@ -165,7 +165,7 @@ region と確認の `-usecase` を log-archive の workload root（`env/log-arch
 ops-notification・account-baseline・finops の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`・`SINCE`）はレシピの本文に埋めず、
 `literal_value` で字面のまま環境変数にして渡す。
 `security-tooling.mk` は security のアカウントで行う手順で、region と `-usecase` を security の workload root（`env/security`）と `usecases/security-tooling` に固定し、`PROFILE` を受ける（`notification-check` は security を読める profile、`sample-findings` と `alarm-notify` は security の break-glass の role の profile、`dlq-read` は読み手の permission set の profile）。`macie-members` は加えて管理アカウントの `ORG_PROFILE` を、`alarm-notify` は省ける `KIND` を受ける。
-organization-baseline の 3.7 の入口は、`staging-placement-check` が管理アカウントの profile、`staging-probe` が sandbox の break-glass の role の profile を受ける。
+organization-baseline の 3.7 の入口は、`staging-placement-check` が管理アカウントの profile を受け、`staging-probe` は sandbox の break-glass の role の profile を `PROFILE` で、配置を読む管理アカウントの profile を `ORG_PROFILE` で受ける。3.18 の `deny-probe` も同じ2つを受ける。
 3.15 の `ec2-report`・`-check`・`-cancel` は、管理アカウントの account status report の role（`<project>-ec2-report`）の profile を受ける。
 `ec2-report` と `-check` は `MEMBER_ENV` か `OU` のちょうど1つを、`-check` は加えて `ec2-report` が出した ReportId を `REPORT_ID` で受ける。
 3.15 の手順3 の `ec2-impact` は、`MEMBER_ENV` のメンバーアカウントの read-only の permission set の profile を `PROFILE` で、資格情報のアカウントの ID を組織から引く account status report の role の profile を `ORG_PROFILE` で、`MEMBER_ENV` と受ける。

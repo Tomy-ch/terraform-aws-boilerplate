@@ -89,40 +89,32 @@ func Test_entries(t *testing.T) {
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
 			"staging-placement-check":              nil,
-			"staging-probe": {
-				"guardduty update-filter", "inspector2 update-filter", "macie2 update-findings-filter", "securityhub delete-finding-aggregator",
-				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
-				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy", "events delete-rule",
-			},
-			"account-baseline-preflight-check": nil,
-			"account-baseline-deny-probe": {
-				"configservice stop-configuration-recorder", "configservice delete-configuration-recorder", "configservice delete-delivery-channel",
-				"configservice delete-retention-configuration", "s3control put-public-access-block", "emr put-block-public-access-configuration",
-				"ecr put-registry-scanning-configuration", "ssm update-service-setting", "iam delete-account-alias",
-			},
-			"finops-preflight-check":            nil,
-			"account-baseline-security-contact": {"ssm put-parameter"},
-			"dns-delegation-values":             nil,
-			"dns-signing-check":                 nil,
-			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
-			"ec2-report":                        {"ec2 start-declarative-policies-report"},
-			"ec2-report-check":                  nil,
-			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
-			"ec2-impact":                        nil,
-			"ec2-defaults-check":                nil,
-			"output-read-check":                 nil,
-			"sectool-notification-check":        nil,
-			"sectool-aggregator-check":          nil,
-			"sectool-sample-findings":           {"guardduty create-sample-findings"},
-			"sectool-dlq-read":                  {"sqs receive-message"},
-			"sectool-alarm-notify":              {"cloudwatch set-alarm-state"},
-			"sectool-export-check":              nil,
-			"sectool-macie-check":               nil,
-			"sectool-macie-members":             {"macie2 create-member"},
-			"sectool-retired-regions-check":     nil,
-			"sectool-retired-regions-disable":   {"guardduty delete-detector", "securityhub disable-security-hub"},
+			"staging-probe":                        scpWritesWant,
+			"organization-baseline-deny-probe":     scpWritesWant,
+			"account-baseline-preflight-check":     nil,
+			"finops-preflight-check":               nil,
+			"account-baseline-security-contact":    {"ssm put-parameter"},
+			"dns-delegation-values":                nil,
+			"dns-signing-check":                    nil,
+			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
+			"ec2-report":                           {"ec2 start-declarative-policies-report"},
+			"ec2-report-check":                     nil,
+			"ec2-report-cancel":                    {"ec2 cancel-declarative-policies-report"},
+			"ec2-impact":                           nil,
+			"ec2-defaults-check":                   nil,
+			"output-read-check":                    nil,
+			"sectool-notification-check":           nil,
+			"sectool-aggregator-check":             nil,
+			"sectool-sample-findings":              {"guardduty create-sample-findings"},
+			"sectool-dlq-read":                     {"sqs receive-message"},
+			"sectool-alarm-notify":                 {"cloudwatch set-alarm-state"},
+			"sectool-export-check":                 nil,
+			"sectool-macie-check":                  nil,
+			"sectool-macie-members":                {"macie2 create-member"},
+			"sectool-retired-regions-check":        nil,
+			"sectool-retired-regions-disable":      {"guardduty delete-detector", "securityhub disable-security-hub"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -297,9 +289,12 @@ func Test_entries(t *testing.T) {
 		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
 		}, "", "organizations list-parents --child-id " + stagingAccount},
-		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
-			return stagingWorld(t, scpDenied(t))
+		"staging-probe": {[]string{"-usecase", testUsecase, "-org-profile", "org"}, func(t *testing.T) *fakeAWS {
+			return stagingRunWorld(t, scpDenied(t))
 		}, "tabp\n", "guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe"},
+		"organization-baseline-deny-probe": {[]string{"-usecase", denyOrgDir, "-org-profile", "org"}, func(t *testing.T) *fakeAWS {
+			return denyRunWorld(t, scpDenied(t))
+		}, "tabp\n", "iam delete-account-alias --account-alias " + denyProbeName},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -318,9 +313,6 @@ func Test_entries(t *testing.T) {
 		"account-baseline-preflight-check": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return preflightWorld(t, nil)
 		}, "", describeChannel},
-		"account-baseline-deny-probe": {[]string{"-usecase", denyUsecase, "-env", stagingEnv}, func(t *testing.T) *fakeAWS {
-			return denyWorld(t, denyAllSCP(t))
-		}, "tabp\n", denyWrites[0]},
 		"finops-preflight-check": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return finopsWorld(t, nil)
 		}, "", getBudgets},
@@ -427,9 +419,9 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check":                auditFiles(auditRootTF, auditPolicyTF),
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
-		"account-baseline-deny-probe": denyFiles(t, denyPoliciesTF(t)),
-		"finops-preflight-check":      opsFiles(),
-		"staging-placement-check":     stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
+		"organization-baseline-deny-probe": denyFiles(t, denyPoliciesTF(t)),
+		"finops-preflight-check":           opsFiles(),
+		"staging-placement-check":          stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 		"output-read-check":         orFiles(),
 		"inspector-preflight-check": inspectorFiles(),
@@ -444,6 +436,8 @@ func Test_entries(t *testing.T) {
 		"sectool-retired-regions-check": retiredFiles(), "sectool-retired-regions-disable": retiredFiles(),
 	}
 
+	runPlans := map[string]scpPlan{"staging-probe": testStagingPlan(), "organization-baseline-deny-probe": testDenyPlan()}
+
 	runHidden := map[string]func() ([]byte, error){
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
@@ -453,7 +447,7 @@ func Test_entries(t *testing.T) {
 	// リージョンの集合を引く partition を資格情報から読む。
 	readsCaller := map[string]bool{
 		"inspector-preflight-check": true, "inspector-member-status": true, "guardduty-check": true, "guardduty-member-check": true,
-		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "account-baseline-deny-probe": true,
+		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true, "organization-baseline-deny-probe": true,
 		"sectool-aggregator-check": true, "member-accounts-check": true, "sectool-macie-check": true,
 	}
 
@@ -471,6 +465,10 @@ func Test_entries(t *testing.T) {
 			d := testDeps(f, tc.input, nil)
 			if files, found := runFiles[name]; found {
 				d.readFile = readFiles(files)
+			}
+
+			if plan, found := runPlans[name]; found {
+				d.plan = &plan
 			}
 
 			if hidden, found := runHidden[name]; found {
@@ -1218,12 +1216,11 @@ func Test_run(t *testing.T) {
 	t.Run("staging-probe は、sandbox の break-glass の role のセッションでなければ、試しの要求を打たずに errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
-		f := stagingWorld(t, scpDenied(t))
+		f := stagingRunWorld(t, scpDenied(t))
 		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
-		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
+		d := planDeps(f, "tabp\n", stagingFiles(detectionStagedTF(t)), testStagingPlan())
 
-		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
+		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-org-profile", "org"}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
@@ -1239,12 +1236,11 @@ func Test_run(t *testing.T) {
 		t.Run("staging-probe は、"+name+"で、試しの要求を打たない", func(t *testing.T) {
 			t.Parallel()
 
-			f := stagingWorld(t, scpDenied(t))
+			f := stagingRunWorld(t, scpDenied(t))
 			f.responses[accountIDsParam] = value(t)
-			d := testDeps(f, "tabp\n", nil)
-			d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
+			d := planDeps(f, "tabp\n", stagingFiles(detectionStagedTF(t)), testStagingPlan())
 
-			args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
+			args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-org-profile", "org"}
 			err := run(args, &bytes.Buffer{}, d)
 			require.Error(t, err)
 
