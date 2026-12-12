@@ -13,6 +13,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 | security の break-glass を使える人と、管理アカウントを読める人 | 既に在るメンバーアカウントを Macie のメンバーに足す（3.7） |
 | security のアカウントを読める人 | Macie の session・組織の設定・メンバーの状態・自動の機微データ検出の確かめ（3.8） |
 | break-glass を使える人 | 使用の alarm が Slack まで届くことの確かめ（3.9） |
+| security のアカウントを読める人 | IAM Access Analyzer の組織の外部アクセスの analyzer の確かめ（3.10） |
 
 この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
 
@@ -23,6 +24,7 @@ security のアカウントの GuardDuty の finding を、`ops-notification` �
 - 配送の alarm は、どれも ALARM でない
 - 使うリージョンの finding の書き出し先が、保管庫へ書き出せている（`PUBLISHING`）。書き出しを外している間は、この項を除く（3.6）
 - 使うリージョンのそれぞれで、security の Macie の session が `ENABLED` で、委任管理者の組織の設定の `autoEnable` が `true` で、共有のアカウントの ID の一覧の security のほかのアカウントが Macie のメンバーとして `Enabled` で、自動の機微データ検出の `status` が `ENABLED`、メンバーへの自動の有効化（`autoEnableOrganizationMembers`）が `ALL` である（3.7・3.8）
+- 使うリージョンのそれぞれに、IAM Access Analyzer の type が `ORGANIZATION` の analyzer が、宣言の名前 `<project>-organization-external` の1つだけ在り、状態が `ACTIVE` である（3.10）
 
 ## 3. 手順
 
@@ -200,7 +202,22 @@ make setup-security-tooling-alarm-notify PROFILE=<security の break-glass の r
 - 手で変えた状態は、次の評価で metric の値から決め直される。事象が無ければ `OK` に戻るが、事象が続けば `ALARM` のままになる。入口は、書いてから alarm の1回の評価の長さ（宣言の `period` × `evaluation_periods`）の5倍の期限まで、15秒ごとに状態を読み直す。書く直前より状態の時刻が新しい `OK` が期限までに読めれば `✅` を出す。そのとき、選んだ alarm の名前の OK の通知も1通届くことを見る。期限までに読めなければ、状態を出して NG で終わる
 - 入口が確かめるのは、書き換えの要求が成功したことと、`OK` に戻ったことまでである。届いたことは、人が Slack で見る。事象に filter が当たることは、毎月の break-glass の試験（[`organization-baseline.md`](organization-baseline.md) の 3.6）で確かめる
 
+### 3.10 IAM Access Analyzer の組織の analyzer を確かめる
+
+security の workload root の apply の後と、監査の前に、security のアカウントの資格情報で行う（[security-tooling/ADR-0303](../../usecases/security-tooling/docs/adr/0303-organization-access-analyzer.md)）。読み取りだけである。
+
+```sh
+make setup-security-tooling-access-analyzer-check PROFILE=<security の profile>
+```
+
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる
+- analyzer の名前と使うリージョン（provider の region と us-east-1）は、`usecases/security-tooling` の analyzer の module の宣言から読む。宣言が読めないか、type が `ORGANIZATION` の literal でないか、リージョンの集合が使うリージョン（`used_by_partition`）でなければ、analyzer の一覧を読まずに止まる。使うリージョンの外は読まない
+- 使うリージョンごとに、type が `ORGANIZATION` の analyzer の一覧を読み、ちょうど1つで、名前が宣言の名前で、type が `ORGANIZATION` で、状態が `ACTIVE` であることを見る。0件・2件以上・名前の違い・type の違い・`ACTIVE` でない状態と、読めなかった一覧は `❌` で、ほかのリージョンへ進む。宣言の外の analyzer の名前は出さない。状態が `ACTIVE` でなければ、`statusReason` の code を添える
+- `DISABLED` は、委任管理者の指定か信頼アクセスが外れたときに現れる（IAM User Guide）。`make setup-organization-baseline-delegated-admin-check`・`-service-access-check` で、管理アカウントの側を確かめる。`FAILED` は、メンバーアカウントの service-linked role を作れなかったときに現れる（IAM Access Analyzer API Reference）
+
 ## 4. 確かめていないこと
+
+- 組織の analyzer が、メンバーアカウントの資源の外部アクセスを実際に finding にすること。3.10 は analyzer の状態だけを見る
 
 - aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
 - recorder の無いアカウント（sandbox）が、aggregator の状態や結果にどう現れるか
