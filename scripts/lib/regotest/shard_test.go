@@ -42,6 +42,13 @@ func TestDeclaredTests(t *testing.T) {
 		assert.Len(t, got, CountTests(files), "数え方が違うと、割り当てに無いテストを verify-result の件数が数える")
 	})
 
+	t.Run("package の行の行末のコメントを名前に含めない（opa が報告する名前と突き合わせる）", func(t *testing.T) {
+		t.Parallel()
+		got, err := DeclaredTests([]File{{Rel: "p_test.rego", Src: "package plan.p_test # 説明\n\ntest_a if true\n", Test: true}})
+		require.NoError(t, err)
+		assert.Equal(t, ids("plan.p_test:test_a"), got)
+	})
+
 	t.Run("package の行より前のテストは ErrRead", func(t *testing.T) {
 		t.Parallel()
 		_, err := DeclaredTests([]File{{Rel: "p_test.rego", Src: "test_a if true\npackage plan.p_test\n", Test: true}})
@@ -251,6 +258,15 @@ func TestReadShardReports(t *testing.T) {
 			assert.Contains(t, err.Error(), c.msg)
 		})
 	}
+
+	t.Run("割り当てが空の shard があれば、skip だけの報告でも ErrNoInput", func(t *testing.T) {
+		t.Parallel()
+		sameLast := ids("plan.p_test:test_a", "plan.p_test:test_ba")
+		dir := tree(t, map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_ba")), "verify-2-of-2.json": `[{"package":"data.plan.p_test","name":"todo_test_z","skip":true}]`})
+		_, _, err := ReadShardReports(dir, sameLast, 2, 0, &bytes.Buffer{})
+		require.ErrorIs(t, err, ErrNoInput)
+		assert.Contains(t, err.Error(), "shard 2/2 に割り当てた Rego のテストがありません")
+	})
 
 	t.Run("割り当てとの食い違いは、テストの名前を出す", func(t *testing.T) {
 		t.Parallel()

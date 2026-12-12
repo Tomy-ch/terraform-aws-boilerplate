@@ -544,12 +544,16 @@ jobs:
           tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # この job の run: は、policy-rego check が決めた3つの起動に限る（terraform を走らせないことの根拠）。
-      - name: Build the Rego test command
-        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego
+      # この job の形（鍵・action・run: の並び）は policy-rego-check が決める（terraform を走らせないことの根拠）。
+      # policy-rego をビルドする前に走らせる。
+      - name: Build the check of the Rego test jobs
+        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check
 
-      - name: Check that the command starts only opa and Conftest
-        run: ./tmp/bin/policy-rego check
+      - name: Check that the Rego test jobs start only opa and Conftest
+        run: ./tmp/bin/policy-rego-check
+
+      - name: Build the Rego test command
+        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego
 
       - name: Run the shard of the Rego tests
         env:
@@ -836,12 +840,15 @@ jobs:
           path: tmp/tf-policy/reports
           merge-multiple: true
 
-      # この job の run: は、policy-rego check が決めた3つの起動に限る。
-      - name: Build the Rego test command
-        run: go -C scripts build -o tmp/bin/policy-rego ./policy-rego
+      # この job の形は policy-rego-check が決める。
+      - name: Build the check of the Rego test jobs
+        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check
 
-      - name: Check that the command starts only opa and Conftest
-        run: ./tmp/bin/policy-rego check
+      - name: Check that the Rego test jobs start only opa and Conftest
+        run: ./tmp/bin/policy-rego-check
+
+      - name: Build the Rego test command
+        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego
 
       # 本数は tf-policy-rego の matrix の値の数。報告の名前から読まずにここで渡し、全件を入れた1本の報告を通さない。
       - name: Verify the Rego tests across the shards

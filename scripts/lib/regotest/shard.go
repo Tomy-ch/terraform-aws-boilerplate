@@ -39,7 +39,10 @@ func DeclaredTests(files []File) ([]TestID, error) {
 		pkg := ""
 		for line := range strings.SplitSeq(f.Src, "\n") {
 			if rest, ok := strings.CutPrefix(line, "package "); ok && pkg == "" {
-				pkg = strings.TrimSpace(rest)
+				// 行末のコメントを名前に含めない。opa が報告する package の名前と突き合わせる。
+				if f := strings.Fields(rest); len(f) > 0 {
+					pkg = f[0]
+				}
 
 				continue
 			}
@@ -168,6 +171,11 @@ func ReadShardReports(dir string, ids []TestID, total, only int, w io.Writer) ([
 		return nil, 0, xerrors.Wrapf(ErrRead, "%s: shard の報告は %s が要ります（あったもの: %s）", dir, strings.Join(want, "・"), strings.Join(got, "・"))
 	}
 	assigned := AssignShards(ids, total)
+	for _, k := range shards {
+		if len(assigned[k-1]) == 0 {
+			return nil, 0, xerrors.Wrapf(ErrNoInput, "shard %d/%d に割り当てた Rego のテストがありません（宣言 %d 件）", k, total, len(ids))
+		}
+	}
 	seen := map[TestID]int{}
 	var all []Entry
 	declared := 0

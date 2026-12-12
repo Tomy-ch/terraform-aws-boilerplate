@@ -127,8 +127,9 @@ scripts/lib/xerrors/                       @Tomy-ch
 scripts/tf-job-lint/                       @Tomy-ch
 # Rego のテストを走らせる opa の版を、検出の Conftest の内蔵の OPA と突き合わせる（tf-policy opa-parity。hcl-input.mk が起動する）。
 scripts/tf-policy/                         @Tomy-ch
-# Policy の木の Rego のテストと、その CI の job が opa と Conftest のほかを起動しないことの検査（policy-rego check）。
+# Policy の木の Rego のテストと、その CI の job が opa と Conftest のほかを起動しないことの検査（policy-rego-check）。
 scripts/policy-rego/                       @Tomy-ch
+scripts/policy-rego-check/                 @Tomy-ch
 scripts/lib/regotest/                      @Tomy-ch
 scripts/lib/policyresult/                  @Tomy-ch
 scripts/lib/tfexec/                        @Tomy-ch

@@ -6,6 +6,7 @@
 ## scripts/provider-schema が、適用の結果の評価の数の突き合わせは tf-local policy-result が持つ。ここが持つのは段を
 ## 起動する順だけである（ADR-0702 決定24・25）。Conftest の終了コードは捨て、合否は結果を読む段が決める。
 ## CI は Rego のテストを shard に分けて別の runner で走らせ、同じ policy-rego を直接呼ぶ（terraform-gates.yaml）。
+## 手元も CI も、policy-rego の前に policy-rego-check を走らせる。
 ##
 ## init は gates.mk の tf-init を共有するので、tf-validate / tf-test と1回の make で一緒に呼ぶ。
 
@@ -13,7 +14,6 @@ POLICY_PLAN_DIR = conftest/plan
 POLICY_PLAN_DECL = conftest/plan/decl.json
 # ADR-0402 決定17 の引数の一部は、ADR-0102 決定18 の宣言（層の検査の宣言）から導く（conftest/plan/README.md の「入力」）。
 POLICY_LAYER_DECL = conftest/hcl/layer/decl.json
-CONFTEST_BIN ?= conftest
 # opa と conftest はツールランナーの中で走り、リポジトリは /app に mount される。パスは相対で渡す。tf-policy plan の -out は
 # リポジトリ直下の tmp/ の下に限るので、走査の基点（TF_BASE）とは切り離す。
 TF_POLICY_INPUT = tmp/tf-policy
@@ -36,7 +36,7 @@ endif
 
 .PHONY: tf-policy-rego
 tf-policy-rego:
-	@$(call RUN_SCRIPT,policy-rego,check)
+	@$(call RUN_SCRIPT,policy-rego-check,)
 	@$(call RUN_SCRIPT,policy-rego,shard -shard 1/1)
 
 # reference の plan への適用。手元の tf-policy-plan は Rego のテストと init の両方の後に走らせる（-j2 で Rego のテストと
@@ -47,7 +47,7 @@ define TF_POLICY_EVAL
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))
 	@$(call RUN_SCRIPT,provider-schema,plan-deprecated -out "$(TF_POLICY_INPUT)/provider-schema.json" -list "$(TF_POLICY_INPUT)/run/plans.txt")
-	-@$(GO_TOOL) $(CONFTEST_BIN) test --combine --all-namespaces --no-color -o json --policy $(POLICY_PLAN_DIR) --data $(POLICY_PLAN_DECL) --data $(POLICY_LAYER_DECL) \
+	-@$(GO_TOOL) conftest test --combine --all-namespaces --no-color -o json --policy $(POLICY_PLAN_DIR) --data $(POLICY_PLAN_DECL) --data $(POLICY_LAYER_DECL) \
 		--data "$(TF_POLICY_INPUT)/provider-schema.json" "$(TF_POLICY_INPUT)/run/inputs" > "$(TF_POLICY_INPUT)/result.json"
 	@$(call RUN_SCRIPT,tf-local,policy-result -policy $(POLICY_PLAN_DIR) $(TF_POLICY_INPUT)/result.json)
 endef

@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// policy-rego が子プロセスを起動するのは、このファイルの3つの関数だけです。check がそれを確かめる —— このファイルの外で
-// os/exec を使うこと、ここで opa version・opa test・conftest --version 以外を起動することを落とす。CI はこのコマンドを
-// terraform を走らせない job から呼ぶので（tf-job-lint の対象の外）、その根拠をここに閉じる。
+// policy-rego が子プロセスを起動するのは、このファイルの3つの関数だけです。policy-rego-check がそれを確かめる —— この
+// ファイルの外で os/exec を使うこと、ここで opa version・opa test・conftest --version 以外を起動すること、exec.Cmd を
+// 作り替えることを落とす。CI はこのコマンドを terraform を走らせない job から呼ぶので（tf-job-lint の対象の外）、その
+// 根拠をここに閉じる。
 
 // errTool は、道具を起動できない、またはシグナルで終わったことを表します。終了コードは 2 です。
 var errTool = xerrors.New("道具を起動できません")
@@ -35,12 +37,13 @@ func opaTest(ctx context.Context, dir, selector string) ([]byte, error) {
 	return output(exec.CommandContext(ctx, "opa", "test", policyDir, layerDecl, "-f", "json", "--timeout", testTimeout, "--run", selector), dir)
 }
 
-// output は、cmd を dir で走らせて stdout を返します。0 以外の終了コードはエラーにしない。起動できない、またはシグナルで
-// 終わったときは errTool です。
+// output は、cmd を dir で走らせて stdout を返します。stderr はそのまま出す（opa のコンパイルの誤りの位置が出る）。
+// 0 以外の終了コードはエラーにしない。起動できない、またはシグナルで終わったときは errTool です。
 func output(cmd *exec.Cmd, dir string) ([]byte, error) {
 	cmd.Dir = dir
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
+	cmd.Stderr = os.Stderr
 	err := cmd.Run()
 	var exitErr *exec.ExitError
 	switch {

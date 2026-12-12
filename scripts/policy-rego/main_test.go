@@ -27,9 +27,6 @@ func Test_run(t *testing.T) {
 			require.ErrorIs(t, run([]string{sub, "-no-such-flag"}, &out, t.TempDir()), regotest.ErrUsage)
 			assert.Contains(t, out.String(), "-no-such-flag", "%s の flag の解釈に届いている", sub)
 		}
-		err := run([]string{"check", "x"}, &bytes.Buffer{}, t.TempDir())
-		require.ErrorIs(t, err, regotest.ErrUsage)
-		assert.Contains(t, err.Error(), "check は引数を取りません")
 	})
 }
 

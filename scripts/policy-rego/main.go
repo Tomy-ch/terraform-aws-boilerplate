@@ -4,12 +4,11 @@
 //
 //	policy-rego shard -shard <番号>/<本数>
 //	policy-rego verify -shards <本数> -rego-result <結果> -plan-result <結果>
-//	policy-rego check
 //
 // shard は、Rego の形の検査と opa と Conftest の内蔵の OPA の版の突き合わせを行い、その shard のテストを走らせ、報告を
 // 書いて、自分の shard の分を宣言と名前で突き合わせます。手元は 1/1 で全部を走らせる。verify は、前の job の結果と、
-// shard ごとの報告を集めて突き合わせます。check は、このコマンドから届くリポジトリのコードが opa と Conftest のほかに
-// 子プロセスを起動しないことと、CI の2つの job の run: が決めた起動だけであることを確かめます。
+// shard ごとの報告を集めて突き合わせます。子プロセスを起動するのは tool.go の opa と Conftest だけで、そのことと CI の
+// 2つの job の形は policy-rego-check が、このコマンドをビルドする前に確かめます。
 //
 // 落ちた検査は終了コード 1、入力を読めない・対象が0件・道具を起動できない・使い方の誤りは 2 です。
 package main
@@ -53,8 +52,6 @@ func run(args []string, w io.Writer, root string) error {
 		return runShard(rest, w, root)
 	case "verify":
 		return runVerify(rest, w, root)
-	case "check":
-		return runCheck(rest, w, root)
 	default:
 		return xerrors.Wrapf(regotest.ErrUsage, "知らないサブコマンド %q", args[0])
 	}

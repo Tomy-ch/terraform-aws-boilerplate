@@ -1,0 +1,145 @@
+package main
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"terraform-aws-boilerplate/scripts/lib/harden"
+)
+
+// tree は files（`/` 区切りの相対パスから中身）を一時ディレクトリに置き、そのパスを返す。
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	base := t.TempDir()
+	for rel, body := range files {
+		p := filepath.Join(base, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	}
+	return base
+}
+
+// lines は、行を改行でつなぎ、最後にも改行を置く。YAML の字下げを Go の raw string に書かないため。
+func lines(ls ...string) string { return strings.Join(ls, "\n") + "\n" }
+
+const (
+	fixtureTool = `package main
+
+import (
+	"bytes"
+	"context"
+	"os/exec"
+)
+
+func a(ctx context.Context, sel string) *exec.Cmd { return exec.CommandContext(ctx, "opa", "test", "x", sel) }
+
+func b(dir string) *exec.Cmd {
+	cmd := exec.Command("conftest", "--version")
+	var out bytes.Buffer
+	cmd.Dir = dir
+	cmd.Stdout = &out
+	return cmd
+}
+
+var _ *exec.ExitError
+`
+	fixtureMain   = "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/cockroachdb/errors\"\n\n\t\"example.com/m/lib/helper\"\n)\n\nfunc main() { fmt.Println(helper.X, errors.New(\"x\")) }\n"
+	fixtureCheck  = "package main\n\nimport (\n\t\"gopkg.in/yaml.v3\"\n\n\t\"example.com/m/lib/helper\"\n)\n\nvar _ = yaml.Node{}\n\nconst _ = helper.X\n"
+	fixtureHelper = "package helper\n\nconst X = 1\n"
+)
+
+// recoveryStep は、hardening の再試行の step を、生成器と同じ形で描く。
+func recoveryStep() []string { return harden.Recovery() }
+
+func jobSteps(last string, env ...string) []string {
+	out := []string{
+		"      - name: Harden the runner",
+		"        id: harden-runner",
+		"        continue-on-error: true",
+		"        uses: bullfrogsec/bullfrog@x",
+	}
+	out = append(out, recoveryStep()...)
+	out = append(out,
+		"      - name: Checkout",
+		"        uses: actions/checkout@x",
+		"      - name: Build check",
+		"        run: go -C scripts build -o ../tmp/bin/policy-rego-check ./policy-rego-check",
+		"      - name: Check",
+		"        run: ./tmp/bin/policy-rego-check",
+		"      - name: Build",
+		"        run: go -C scripts build -o ../tmp/bin/policy-rego ./policy-rego",
+		"      - name: Entry",
+	)
+	if len(env) > 0 {
+		out = append(out, "        env:")
+		for _, e := range env {
+			out = append(out, "          "+e)
+		}
+	}
+	return append(out, "        run: "+last)
+}
+
+func fixtureWorkflowLines() []string {
+	out := []string{
+		"name: x",
+		"on: push",
+		"permissions: {}",
+		"jobs:",
+		"  tf-policy-rego:",
+		"    name: shard",
+		"    runs-on: ubuntu-24.04",
+		"    strategy:",
+		"      matrix:",
+		"        shard: [1, 2]",
+		"    steps:",
+	}
+	out = append(out, jobSteps(`./tmp/bin/policy-rego shard -shard "$SHARD"`, `SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}`)...)
+	out = append(out,
+		"      - name: Upload",
+		"        if: always()",
+		"        uses: actions/upload-artifact@x",
+		"        with:",
+		"          name: a",
+		"  tf-policy:",
+		"    needs: [tf-policy-rego, tf-policy-plan]",
+		"    if: ${{ always() }}",
+		"    runs-on: ubuntu-24.04",
+		"    steps:",
+	)
+	out = append(out, jobSteps(`./tmp/bin/policy-rego verify -shards "$TF_POLICY_SHARDS" -rego-result "$REGO" -plan-result "$PLAN"`,
+		"TF_POLICY_SHARDS: 2", "REGO: ${{ needs.tf-policy-rego.result }}", "PLAN: ${{ needs.tf-policy-plan.result }}")...)
+	return out
+}
+
+func fixtureFiles() map[string]string {
+	return map[string]string{
+		"scripts/go.mod":                         "module example.com/m\n\ngo 1.27\n",
+		"scripts/policy-rego/main.go":            fixtureMain,
+		"scripts/policy-rego/tool.go":            fixtureTool,
+		"scripts/policy-rego/main_test.go":       "package main\n\nimport \"os/exec\"\n\nvar _ = exec.Command(\"terraform\")\n",
+		"scripts/policy-rego-check/main.go":      fixtureCheck,
+		"scripts/lib/helper/helper.go":           fixtureHelper,
+		".github/workflows/terraform-gates.yaml": lines(fixtureWorkflowLines()...),
+	}
+}
+
+func fixture(t *testing.T, override map[string]string) string {
+	t.Helper()
+	files := fixtureFiles()
+	maps.Copy(files, override)
+	return tree(t, files)
+}
+
+func contains(list []string, sub string) bool {
+	for _, s := range list {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}

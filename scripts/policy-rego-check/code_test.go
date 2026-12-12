@@ -1,0 +1,264 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"terraform-aws-boilerplate/scripts/lib/regotest"
+)
+
+func Test_checkCode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("2つのコマンドから届くコードを読み、テストのファイルは読まない", func(t *testing.T) {
+		t.Parallel()
+		violations, files, err := checkCode(fixture(t, nil))
+		require.NoError(t, err)
+		assert.Empty(t, violations)
+		assert.Equal(t, 4, files, "main.go・tool.go・policy-rego-check/main.go・helper.go")
+	})
+
+	for name, c := range map[string]struct {
+		path, src, want string
+	}{
+		"共有の helper から terraform を起動する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport \"os/exec\"\n\nconst X = 1\n\nfunc Run() error { return exec.Command(\"terraform\", \"plan\").Run() }\n",
+			"helper.go:3: os/exec は scripts/policy-rego/tool.go のほかで使えません"},
+		"検査自身から届く helper で terraform を起動する": {"scripts/policy-rego-check/main.go",
+			fixtureCheck + "\nfunc init() { _ = exec.Command(\"terraform\").Run() }\n",
+			"policy-rego-check/main.go"},
+		"共有の helper から os.StartProcess で起動する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport \"os\"\n\nconst X = 1\n\nvar _, _ = os.StartProcess(\"terraform\", nil, nil)\n",
+			"helper.go:7: os.StartProcess は使えません"},
+		"os を . で import する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport . \"os\"\n\nconst X = 1\n\nvar _, _ = StartProcess(\"terraform\", nil, nil)\n",
+			"helper.go:3: os を . で import しています"},
+		"syscall を import する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport _ \"syscall\"\n\nconst X = 1\n",
+			"helper.go:3: syscall は使えません"},
+		"cgo を使う": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport \"C\"\n\nconst X = 1\n",
+			"helper.go:3: C は使えません"},
+		"unsafe と //go:linkname を使う": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport _ \"unsafe\"\n\nconst X = 1\n\n//go:linkname run os/exec.Command\nfunc run()\n",
+			"helper.go:7: //go:linkname は使えません"},
+		"決めていない外部の module を使う": {"scripts/policy-rego/main.go",
+			strings.Replace(fixtureMain, `"github.com/cockroachdb/errors"`, `errors "github.com/evil/errors"`, 1),
+			"main.go:6: 決めていない外部の module です: github.com/evil/errors"},
+		"tool.go が shell を起動する": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, `exec.Command("conftest", "--version")`, `exec.Command("sh", "-c", "terraform init")`, 1),
+			"sh -c は起動してよい道具ではありません"},
+		"tool.go が許していない opa のサブコマンドを起動する": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, `"opa", "test"`, `"opa", "eval"`, 1),
+			"opa eval は起動してよい道具ではありません"},
+		"tool.go が道具の名前を変数で渡す": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, `exec.CommandContext(ctx, "opa", "test", "x", sel)`, `exec.CommandContext(ctx, sel, "test")`, 1),
+			"道具と最初の引数を、それぞれ文字列で書いてください"},
+		"tool.go が引数を展開して渡す": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, `exec.CommandContext(ctx, "opa", "test", "x", sel)`, `exec.CommandContext(ctx, "opa", []string{"test"}...)`, 1),
+			"道具と最初の引数を、それぞれ文字列で書いてください"},
+		"tool.go が exec.Command を値として使う": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nvar run = exec.Command\n",
+			"exec.Command を呼び出しのほかで使っています"},
+		"tool.go が exec.LookPath を使う": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nvar _, _ = exec.LookPath(\"terraform\")\n",
+			"exec.LookPath は使えません"},
+		"tool.go が os/exec を . で import する": {"scripts/policy-rego/tool.go",
+			"package main\n\nimport . \"os/exec\"\n\nvar _ = Command(\"terraform\")\n",
+			"tool.go:3: os/exec を _ や . で import しています"},
+		"tool.go が作った後に Path を書き換える": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tcmd.Path = \"/usr/bin/terraform\"\n", 1),
+			"Path への代入は使えません"},
+		"tool.go が Args を書き換える": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tcmd.Args = []string{\"terraform\"}\n", 1),
+			"Args への代入は使えません"},
+		"tool.go が exec.Cmd を直接作る": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nvar _ = &exec.Cmd{Path: \"/usr/bin/terraform\"}\n",
+			"exec.Cmd を直接作れません"},
+		"tool.go が new で exec.Cmd を作る": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nvar _ = new(exec.Cmd)\n",
+			"exec.Cmd を直接作れません"},
+		"Go 以外のビルドの入力を置く": {"scripts/lib/helper/run_amd64.s",
+			"TEXT ·run(SB),$0\n",
+			"scripts/lib/helper/run_amd64.s: Go 以外のビルドの入力は、この検査が読めません"},
+	} {
+		t.Run(name+"は違反", func(t *testing.T) {
+			t.Parallel()
+			src := c.src
+			if name == "検査自身から届く helper で terraform を起動する" {
+				src = strings.Replace(src, "import (\n", "import (\n\t\"os/exec\"\n", 1)
+			}
+			violations, _, err := checkCode(fixture(t, map[string]string{c.path: src}))
+			require.NoError(t, err)
+			assert.True(t, contains(violations, c.want), "%q に %q が無い", violations, c.want)
+		})
+	}
+
+	t.Run("import が指すリポジトリのパッケージが無ければ ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := checkCode(fixture(t, map[string]string{"scripts/policy-rego/main.go": strings.Replace(fixtureMain, "lib/helper", "lib/none", 1)}))
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
+
+	t.Run("Go のファイルがテストだけのパッケージは ErrRead", func(t *testing.T) {
+		t.Parallel()
+		root := fixture(t, map[string]string{"scripts/lib/other/x_test.go": "package other\n", "scripts/lib/helper/helper.go": "package helper\n\nimport _ \"example.com/m/lib/other\"\n\nconst X = 1\n"})
+		_, _, err := checkCode(root)
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Contains(t, err.Error(), "scripts/lib/other に Go のファイルがありません")
+	})
+
+	t.Run("解釈できない Go のファイルは ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := checkCode(fixture(t, map[string]string{"scripts/policy-rego/main.go": "package main\n\nfunc {\n"}))
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
+}
+
+func Test_modulePath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("go.mod の module を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := modulePath(fixture(t, nil))
+		require.NoError(t, err)
+		assert.Equal(t, "example.com/m", got)
+	})
+
+	t.Run("go.mod が無いか module の行が無ければ ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, err := modulePath(t.TempDir())
+		require.ErrorIs(t, err, regotest.ErrRead)
+		_, err = modulePath(tree(t, map[string]string{"scripts/go.mod": "go 1.27\n"}))
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
+}
+
+func Test_packageFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("テストを除く .go と、Go 以外のビルドの入力を、それぞれ名前の順に返す", func(t *testing.T) {
+		t.Parallel()
+		dir := tree(t, map[string]string{"b.go": "", "a.go": "", "a_test.go": "", "c.txt": "", "x.c": "", "d/e.go": "", "y.syso": ""})
+		names, others, err := packageFiles(dir)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.go", "b.go"}, names)
+		assert.Equal(t, []string{"x.c", "y.syso"}, others)
+	})
+
+	t.Run("置き場が無ければ ErrRead", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := packageFiles(t.TempDir() + "/none")
+		require.ErrorIs(t, err, regotest.ErrRead)
+	})
+}
+
+func parse(t *testing.T, src string) (*token.FileSet, *ast.File) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, parser.ParseComments)
+	require.NoError(t, err)
+	return fset, f
+}
+
+func Test_checkFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("リポジトリの import をたどる先として返し、標準と外部のパッケージは返さない", func(t *testing.T) {
+		t.Parallel()
+		fset, f := parse(t, fixtureMain)
+		violations, deps := checkFile("scripts/policy-rego/main.go", fset, f, "example.com/m")
+		assert.Empty(t, violations)
+		assert.Equal(t, []string{"lib/helper"}, deps)
+	})
+
+	t.Run("os/exec の名前を変えて import しても、その名前で呼び出しを見る", func(t *testing.T) {
+		t.Parallel()
+		fset, f := parse(t, "package main\n\nimport x \"os/exec\"\n\nvar _ = x.Command(\"terraform\", \"init\")\n")
+		violations, _ := checkFile(toolFile, fset, f, "example.com/m")
+		assert.Equal(t, []string{"scripts/policy-rego/tool.go:5: terraform init は起動してよい道具ではありません（opa version・opa test・conftest --version だけ）"}, violations)
+	})
+}
+
+func Test_checkExec(t *testing.T) {
+	t.Parallel()
+
+	at := func(ast.Node) string { return "x" }
+
+	t.Run("tool のほかでは、exec.Cmd の欄への代入を見ない（os/exec を使えないので届かない）", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\ntype s struct{ Path string }\n\nfunc g(v *s) { v.Path = \"x\" }\n")
+		assert.Empty(t, checkExec(f, at, "", "", false))
+	})
+
+	t.Run("tool では、決めた欄のほかへの代入を落とす", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\ntype s struct{ Env []string }\n\nfunc g(v *s) { v.Env = nil }\n")
+		assert.Equal(t, []string{"x: Env への代入は使えません（Dir・Stdout・Stderr だけ）"}, checkExec(f, at, "", "", true))
+	})
+}
+
+func Test_cmpOr(t *testing.T) {
+	t.Parallel()
+
+	t.Run("空でなければ1つ目、空なら2つ目", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "x", cmpOr("x", "exec"))
+		assert.Equal(t, "exec", cmpOr("", "exec"))
+	})
+}
+
+func Test_isPkg(t *testing.T) {
+	t.Parallel()
+
+	t.Run("名前が一致する識別子だけ。名前が空なら一致しない", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, isPkg(ast.NewIdent("exec"), "exec"))
+		assert.False(t, isPkg(ast.NewIdent("exec"), "os"))
+		assert.False(t, isPkg(ast.NewIdent("exec"), ""))
+		assert.False(t, isPkg(&ast.BasicLit{}, "exec"))
+	})
+}
+
+func Test_checkToolCall(t *testing.T) {
+	t.Parallel()
+
+	call := func(t *testing.T, expr string) *ast.CallExpr {
+		t.Helper()
+		e, err := parser.ParseExpr(expr)
+		require.NoError(t, err)
+		return e.(*ast.CallExpr)
+	}
+
+	t.Run("許した道具と最初の引数なら空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, checkToolCall(call(t, `exec.CommandContext(ctx, "opa", "version")`), true))
+		assert.Empty(t, checkToolCall(call(t, `exec.Command("conftest", "--version")`), false))
+	})
+
+	t.Run("最初の引数が無ければ違反", func(t *testing.T) {
+		t.Parallel()
+		assert.NotEmpty(t, checkToolCall(call(t, `exec.Command("opa")`), false))
+	})
+}
+
+func Test_stringLit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("文字列のリテラルだけを返す", func(t *testing.T) {
+		t.Parallel()
+		e, err := parser.ParseExpr(`"opa"`)
+		require.NoError(t, err)
+		got, ok := stringLit(e)
+		assert.True(t, ok)
+		assert.Equal(t, "opa", got)
+		_, ok = stringLit(ast.NewIdent("opa"))
+		assert.False(t, ok)
+	})
+}
