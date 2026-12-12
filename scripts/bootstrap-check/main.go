@@ -80,7 +80,7 @@ type deps struct {
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now, writeFile: writeNew,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, listDir: readDirNames, stdin: os.Stdin, aws: hostAWS("aws", "."), getenv: os.Getenv, now: time.Now, writeFile: writeNew,
 	}))
 }
 
