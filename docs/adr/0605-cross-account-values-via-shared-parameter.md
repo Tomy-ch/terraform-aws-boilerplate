@@ -1,4 +1,4 @@
-# ADR-0605: アカウントをまたぐ識別子は、組織の情報を AWS から読み、アカウントの ID の一覧を組織へ共有した parameter で配る
+# ADR-0605: アカウントをまたぐ識別子と、同一アカウントのリポジトリ間の払い出し値の受け渡しを定める
 
 - Status: Accepted
 - Date: 2026-11-27
@@ -21,6 +21,8 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 - Organizations の DescribeOrganization は、メンバーアカウントからも呼べる。組織の ID・ARN と管理アカウントの ID を返す（AWS Organizations API Reference）。アカウントの一覧（ListAccounts）は、管理アカウントか委任管理者からしか呼べない
 - Systems Manager の advanced tier の parameter は、AWS RAM で組織か OU へ共有できる。共有の宛先は読み取りだけの permission を受け、値を変えられない。RAM の組織との共有を有効にしてからでないと、組織を宛先にできない（Systems Manager User Guide「Working with shared parameters」）
 
+dev・stg・prd・sandbox のアカウントには、本リポジトリの identity root が払い出す Bucket・鍵・role を使って、サービス基盤のリポジトリも apply する（ADR-0604 決定14）。サービス基盤のリポジトリの CI は、認証と backend の初期化に、それらの識別子を要る。認証の前の値は AWS から読めない。
+
 ## Decision
 
 1. メンバーアカウントの root は、組織の ID・ARN と管理アカウントの ID を、自分のアカウントで data source（DescribeOrganization）から読む。値を写さない。
@@ -31,6 +33,12 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 3. メンバーアカウントの CI の role に、管理アカウントの state の読み取りを与えない（ADR-0301 決定18、ADR-0604）。
 4. RAM の組織との共有の有効化は Terraform に持たせず、人の手順にする。組織の信頼アクセスをサービスの側で有効にする扱い（ADR-0601 の `aws_service_access_principals` の行）と同じにする。手順の入口は、確認の入口と対で置く（ADR-0702）。
 5. 受け側の CI の plan と apply の role には、共有の parameter の ARN に限った `ssm:GetParameter` だけを与える。parameter の名前は送り側の公開契約が固定し、受け側は管理アカウントの ID（決定1）とその名前から ARN を組む。
+
+### 同一アカウントのリポジトリの間
+
+6. 決定1-5 はアカウントの間に、決定6-8 は同じアカウントへ apply する2つのリポジトリの間に当てる。送り側はその env の identity root、受け側はサービス基盤のリポジトリとする。受け側の CI の role に、本リポジトリの state の読み取りを与えない（決定3、ADR-0604 決定16）。
+7. 人が、送り側の出力から、対象のアカウントの ID、各 CI の role の ARN、払い出した state Bucket の名前と鍵の ARN、払い出しの契約の版を、受け側の対応する保護された environment に設定し、確認の手順で出力と照合する。本リポジトリの CI に、受け側のリポジトリの設定を書く資格情報を持たせない。受け側の CI は、認証の後、backend の初期化の前に、STS が返すアカウントの ID が期待した値と異なれば止まる。STS で確かめられるのはアカウントの ID の一致までで、同じアカウントの中の Bucket・鍵・role の取り違えは、人の照合が見る。
+8. 認証の後の識別子は、送り側が名前を固定する同じアカウントの standard tier の String の parameter に、送り側の出力から組んだ版つきの JSON として置く。値は、OIDC provider の ARN、push の role の boundary の ARN、出力を置く Bucket の識別子を含む。RAM の共有を作らず、受け側の plan と apply の role に、その ARN に限った `ssm:GetParameter` を与える。
 
 ## 検討した代替案
 
@@ -67,6 +75,7 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 - 管理アカウントの apply の前に、メンバーアカウントが新しいアカウントの ID を読めること。parameter は管理アカウントの apply が書く。
 - RAM の組織との共有を Terraform で持つこと。
 - 1つの parameter を advanced tier に置く費用（parameter ごとに月額がかかり、受け側の API の呼び出しも課金される）。
+- 同じアカウントのリポジトリの間で、認証の前の値を受け側の plan で正本と突き合わせること。environment の値は人が置く写しで、受け側が機械で確かめられるのはアカウントの ID の一致だけである（決定7）。
 
 ## 保証範囲
 
@@ -76,12 +85,16 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 - 保証しないこと
   - RAM の組織との共有が有効であること。人の手順と、その確認の入口が見る
   - 受け側が読んだ値と、管理アカウントの state の現在の値が一致すること。parameter は管理アカウントの apply が書くので、その apply の前の値を読むことがある
+  - 決定6-8 の払い出しの値と読み取りの権限。その検査は未配線で、払い出しを置く変更が作る（検証方法）。受け側の environment の値が送り側の出力と一致すること（人の照合が見る。決定7）
 
 ## 検証方法
 
 - Policy Test: `plan.ram_resource_share`（`PLAN-RAM-01`）が、入力のすべての共有の `allow_external_principals` が plan で `false` に決まることを見る
 - Unit Test: `organization-baseline` の `internal/account-ids` が、parameter の名前・型・tier・値と、共有と宛先を固定する。`deployment-identity` の Unit Test が、管理アカウントの CI の role の parameter と共有の権限を固定する
 - 人の手順: RAM の組織との共有の有効化と確認（`docs/setup/organization-baseline.md` 3.11）
+- Unit Test（`deployment-identity`。未配線）: 同じアカウントの parameter の名前・型・tier と、公開の出力・JSON・契約の版の対応、受け側の role の `ssm:GetParameter` の Resource がその ARN だけであること（決定8）
+- 受け側の CI（サービス基盤のリポジトリが持つ。未配線）: 契約の版の適合と、STS のアカウントの ID が期待した値と異なるときに止まること（決定7・8）
+- 人の手順（未配線）: 受け側の environment に値を設定する入口と、出力と照合する確認の入口（決定7）
 
 ## 影響
 
