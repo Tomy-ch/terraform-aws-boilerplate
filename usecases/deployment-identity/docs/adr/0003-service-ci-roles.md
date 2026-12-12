@@ -42,8 +42,8 @@ boundary の数が減る。ただし push の role の上限が CI の role の�
 
 ## 検証方法
 
-- Policy Test（未配線）: 3つの role の信頼条件の完全一致とワイルドカードの不在、各 role への boundary の付与、boundary の Allow の列挙と Deny、role の作成・変更が用途ごとの boundary の ARN を条件に持つこと。plan の role 自身の policy が許す変更系の Action が `s3:PutObject` だけで、その Resource が払い出した plan の出力の Bucket の中の object の ARN に限られること（決定2・3・5）
-- Unit Test（未配線）: 3つの role と parameter を dev・stg・prd・sandbox の identity root だけが持つこと、parameter の値（決定6）。lock の解除の role の `s3:ListBucket` の Resource が払い出した state Bucket の ARN に限られ、`s3:prefix` が払い出しの契約の lock の object の key と `StringEquals` で完全一致し、読み取りと削除が払い出しの契約の lock の object の ARN に限られ、復号を Key Policy が暗号化コンテキストで同じ object に限ること（決定1・3・6）
+- Policy Test（未配線）: 3つの role の信頼条件の完全一致とワイルドカードの不在、各 role への boundary の付与、boundary の Allow の列挙と Deny、role の作成・変更が用途ごとの boundary の ARN を条件に持つこと。plan の role 自身の policy が許す変更系の Action が `s3:PutObject` だけで、その Resource が払い出した plan の出力の Bucket の中の object の ARN に限られること。lock の解除の role の `s3:ListBucket` の Resource が払い出した state Bucket の ARN に限られ、`s3:prefix` が払い出しの契約の lock の object の key と `StringEquals` で完全一致し、読み取りと削除が払い出しの契約の lock の object の ARN に限られ、復号を Key Policy が暗号化コンテキストで同じ object に限ること（決定2・3・5）
+- Unit Test（未配線）: 3つの role と parameter を dev・stg・prd・sandbox の identity root だけが持つこと、parameter の値（決定1・6）
 - 実環境の受け入れ（未配線）: サービス基盤のリポジトリの実際の role で、本リポジトリの state の読み取りと統制の構成物の変更が拒まれること（決定5）
 
 ## 見直し条件
