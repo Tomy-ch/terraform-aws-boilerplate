@@ -39,7 +39,6 @@ override_resource {
 variables {
   project                        = "t4bp"
   archive                        = { bucket_name = "t4bp-log-archive-audit-222222222222-us-east-1-an", kms_key_arn = "arn:aws:kms:us-east-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
-  finding_export_bucket_name     = "t4bp-log-archive-audit-gd-222222222222-us-east-1-an"
   permissions_boundary_arn       = "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling"
   log_retention_days             = 400
   notify_topic_arn               = "arn:aws:sns:us-east-1:123456789012:t4bp-security-ops-notification"
@@ -61,14 +60,5 @@ run "provider_region_us_east_1" {
     ]]
     # us-east-1 の IAM Identity Center の role は、path にリージョンを持たない（modules/kms）。
     error_message = "読み手の文の kms:ViaService と permission set の role の pattern が、provider の region に従っていません。"
-  }
-}
-
-run "finding_export_us_east_1" {
-  command = plan
-
-  assert {
-    condition     = module.finding_export.regions == toset(["us-east-1"])
-    error_message = "provider の region が us-east-1 のとき、書き出し先のリージョンが us-east-1 だけになっていません。"
   }
 }
