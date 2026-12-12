@@ -1,4 +1,4 @@
-# 発火側（本リポジトリの外のリポジトリの CI）を信頼する role の信頼条件の形（ADR-0602 決定14 の第1項・決定15・決定19）。
+# 発火側（本リポジトリの外のリポジトリの CI。サービス基盤の CI の role（ADR-0602 決定20-21）を除く）を信頼する role の信頼条件の形（ADR-0602 決定14 の第1項・決定15・決定19）。
 # Principal の OIDC provider は入力で受けるので、同じ plan の resource とではなく ARN の形と突き合わせる。
 package plan.publisher_trust
 
