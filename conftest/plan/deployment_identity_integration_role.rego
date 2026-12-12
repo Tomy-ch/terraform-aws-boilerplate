@@ -927,7 +927,8 @@ page_expected("audit-evidence", 1, prefix) := ({
 
 page_expected("audit-evidence", 2, prefix) := {
 	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(request_tag_condition("audit-evidence", prefix), {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": sprintf("arn:%s:sns:%s:%s:%s-notify", [partition, region, account, name])}})),
-	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"], alarms, {}),
+	statement(["cloudwatch:DeleteAlarms"], alarms, resource_tag_condition("audit-evidence", prefix)),
+	statement(["cloudwatch:ListTagsForResource"], alarms, {}),
 	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
 } if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
@@ -1005,7 +1006,8 @@ ops_arns(regional, east) := array.concat([regional], [east | some _ in ops_east_
 
 page_expected("ops-notification", 0, prefix) := ({
 	statement(["sns:CreateTopic", "sns:TagResource"], topics, request_tag_condition("ops-notification", prefix)),
-	statement(["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes"], topics, {}),
+	statement(["sns:DeleteTopic", "sns:SetTopicAttributes"], topics, resource_tag_condition("ops-notification", prefix)),
+	statement(["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource"], topics, {}),
 	statement(
 		["kms:CreateAlias", "kms:DeleteAlias"],
 		array.concat(
