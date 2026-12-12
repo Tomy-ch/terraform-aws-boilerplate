@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"terraform-aws-boilerplate/scripts/lib/regotest"
+
 	"terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 )
 
@@ -21,6 +23,11 @@ const layerWithNulls = `{"layer_decl": {"attachments": {
 	"aws_s3_bucket_acl": {"parent_arguments": {"aws_s3_bucket": {"acl": null, "grant": "x"}}},
 	"aws_s3_bucket_website_configuration": {"parent_arguments": {"aws_s3_bucket": {"website": null}}}},
 	"unrelated_deprecated_arguments": {"aws_s3_bucket": {"policy": {"unwritten": null}, "region": {"unwritten": "x"}}}}}`
+
+const (
+	policyOK     = "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"[PLAN-IAM-01] x\"\n}\n"
+	policyTestOK = "package plan.p_test\n\ntest_violation_x if { \"[PLAN-IAM-01]\" }\n\ntest_pass_x if true\n"
+)
 
 func policyTree(t *testing.T) string {
 	t.Helper()
@@ -326,13 +333,13 @@ func Test_verifyKey(t *testing.T) {
 	t.Run("Rego か宣言の中身か段が変われば鍵が変わる", func(t *testing.T) {
 		t.Parallel()
 		dir := tree(t, map[string]string{"rego/decl.json": "a", "layer-decl.json": "b"})
-		files := []regoFile{{rel: "p.rego", src: "x"}}
+		files := []regotest.File{{Rel: "p.rego", Src: "x"}}
 		k1, err := verifyKey(dir, stepVerify, files)
 		require.NoError(t, err)
 		again, err := verifyKey(dir, stepVerify, files)
 		require.NoError(t, err)
 		assert.Equal(t, k1, again, "対照: 同じ入力なら同じ鍵")
-		k2, err := verifyKey(dir, stepVerify, []regoFile{{rel: "p.rego", src: "y"}})
+		k2, err := verifyKey(dir, stepVerify, []regotest.File{{Rel: "p.rego", Src: "y"}})
 		require.NoError(t, err)
 		k4, err := verifyKey(dir, stepVerifyTimeout, files)
 		require.NoError(t, err)

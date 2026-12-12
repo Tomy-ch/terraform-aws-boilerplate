@@ -18,6 +18,7 @@ import (
 
 	"terraform-aws-boilerplate/scripts/lib/atomicwrite"
 	"terraform-aws-boilerplate/scripts/lib/policyresult"
+	"terraform-aws-boilerplate/scripts/lib/regotest"
 	"terraform-aws-boilerplate/scripts/lib/tfexec"
 	"terraform-aws-boilerplate/scripts/lib/toolrun"
 	"terraform-aws-boilerplate/scripts/lib/workdir"
@@ -356,11 +357,11 @@ func copyPolicy(src, dst string) error {
 // 持ち回りません。
 func policyChain(dir, data, verifyStep string, tool toolFunc, verified map[string][]byte) (string, error) {
 	var out bytes.Buffer
-	files, err := readPolicy(filepath.Join(dir, "rego"))
+	files, err := regotest.ReadPolicy(filepath.Join(dir, "rego"))
 	if err != nil {
 		return out.String(), err
 	}
-	if problems := checkRego(files); len(problems) > 0 {
+	if problems := regotest.CheckRego(files); len(problems) > 0 {
 		for _, p := range problems {
 			fmt.Fprintf(&out, "❌ %s\n", p)
 		}
@@ -383,7 +384,7 @@ func policyChain(dir, data, verifyStep string, tool toolFunc, verified map[strin
 		report = buf.Bytes()
 		verified[key] = report
 	}
-	if _, failed, err := judgeVerify(report, countTests(files)); err != nil {
+	if _, failed, err := regotest.JudgeVerify(report, regotest.CountTests(files)); err != nil {
 		for _, f := range failed {
 			fmt.Fprintf(&out, "  %s\n", f)
 		}
@@ -460,11 +461,11 @@ func policyChain(dir, data, verifyStep string, tool toolFunc, verified map[strin
 }
 
 // verifyKey は、Rego の木と Rego のテストに渡す宣言の中身と段から、opa test の結果を持ち回る鍵を作ります。
-func verifyKey(dir, verifyStep string, files []regoFile) (string, error) {
+func verifyKey(dir, verifyStep string, files []regotest.File) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "step\x00%s\x00", verifyStep)
 	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%s\x00", f.rel, f.src)
+		fmt.Fprintf(h, "%s\x00%s\x00", f.Rel, f.Src)
 	}
 	for _, name := range []string{"rego/decl.json", "layer-decl.json"} {
 		raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, name)))

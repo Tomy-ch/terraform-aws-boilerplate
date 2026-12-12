@@ -1,6 +1,6 @@
 # Policy Test
 
-[ADR-0402](../../docs/adr/0402-policy-test-scope-and-verification.md) の Policy 層である。本リポジトリの ADR を読まなければ書けない invariant だけを持つ（同 決定1-3）。`make tf-policy` が実行し、本走査の前にその検査自体を canary で検査する（[`.makefiles/terraform/policy.mk`](../../.makefiles/terraform/policy.mk)）。Rego の形の検査、Rego のテストの件数の突き合わせ、reference の root ごとの plan の取得と取り出し、canary は [`scripts/tf-policy`](../../scripts/README.md) が持つ。
+[ADR-0402](../../docs/adr/0402-policy-test-scope-and-verification.md) の Policy 層である。本リポジトリの ADR を読まなければ書けない invariant だけを持つ（同 決定1-3）。`make tf-policy` が実行し、本走査の前にその検査自体を canary で検査する（[`.makefiles/terraform/policy.mk`](../../.makefiles/terraform/policy.mk)）。Rego のテスト（形の検査、opa test の起動、宣言のテストとの突き合わせ）は [`scripts/policy-rego`](../../scripts/README.md) が、reference の root ごとの plan の取得と取り出し、canary は [`scripts/tf-policy`](../../scripts/README.md) が持つ。CI は同じ policy-rego で、Rego のテストを shard に分けて別の runner で走らせ、各 shard が自分の報告を、`tf-policy` の job が全 shard の報告を、宣言のテストと名前で突き合わせる（[`.github/workflows/terraform-gates.yaml`](../../.github/workflows/terraform-gates.yaml)）。opa test は CPU で律速し、1つの runner の中で分けても速くならないためである。
 
 ## 入力
 
@@ -14,7 +14,7 @@ policy の文書が参照する ARN は、`override_resource`（`override_during
 
 `env/` の root は `make tf-policy` の入力にしない。資格情報なしでは plan できないためである。CI の plan と apply の経路（`.makefiles/terraform/operation/ci.mk` の `CI_PLAN` と `CI_APPLY`）は、実 provider の plan の `terraform show -json` に、root ごとに同じファイルの `POLICY_NAMESPACES_<ENV>_<IDENTITY|WORKLOAD>` が並べる package を掛ける（target ごとの `CI_POLICY_NAMESPACES`）。ほかの package は mock の入力を前提にしているので、実 plan には掛けない。CI は `plan.input` を掛けないので、Key Policy が無いことと読めないことは `plan.kms_key_policy` 自身が落とす（`PLAN-KMS-00`・`09`）
 
-入力は `tmp/tf-policy/` に書かれる。mock の値だけを含む。`make tf-policy` も CI の `tf-policy` job も、これを artifact や Pull Request のコメントへ出さない。
+入力は `tmp/tf-policy/` に書かれる。mock の値だけを含む。`make tf-policy` も CI の job も、これを artifact や Pull Request のコメントへ出さない。CI の shard が artifact で渡すのは、Rego のテストの結果（`tmp/tf-policy/reports/`）だけである。
 
 ## 宣言
 
