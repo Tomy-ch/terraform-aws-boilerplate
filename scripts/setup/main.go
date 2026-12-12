@@ -100,7 +100,7 @@
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
 //	sectool-export-check        使うリージョン（-region と us-east-1）の各リージョンに GuardDuty の detector と finding の書き出し先が
-//	                            1つずつ在り、書き出し先が保管庫へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
+//	                            1つずつ在り、書き出し先が GuardDuty の受けの Bucket へ書き出せている（PUBLISHING）ことを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-check         使うリージョン（-region と us-east-1）の各リージョンで、security の Macie の session が ENABLED で、
 //	                            委任管理者の組織の設定の autoEnable が true で、共有のアカウントの ID の一覧の security のほかの
 //	                            アカウントのそれぞれがメンバーとして Enabled で、自動の機微データ検出が ENABLED かつメンバーへの
@@ -143,7 +143,8 @@
 //	audit-vault-check        書き手の前の確認: log-archive の資格情報で、保管庫の Object Lock の既定の保持、Bucket Policy の文の
 //	                         Sid と Effect、配信の途絶の alarm、アクセスログの delivery と、Config の配信元が在れば受けの Bucket の
 //	                         Object Lock が無いこと、Bucket Policy の文の Sid と Effect、保管庫への複製のルール、複製の失敗と
-//	                         滞りの alarm（-usecase は保管庫を呼ぶ workload root の env/log-archive。Bucket Policy の文はその
+//	                         滞りの alarm、GuardDuty の書き手を渡せば GuardDuty の受けの Bucket の同じ行と、detector のリージョン
+//	                         ごとの folder（-usecase は保管庫を呼ぶ workload root の env/log-archive。Bucket Policy の文はその
 //	                         module の source の2つの policy.tf から読む）
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
@@ -156,7 +157,9 @@
 //	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
-//	                         job が Complete で、失敗した task が無い
+//	                         job が Complete で、失敗した task が無く、運んだ版が在る
+//	audit-guardduty-replication-retry GuardDuty の受けの Bucket の複製の失敗の後: audit-config-replication-retry と同じ
+//	audit-guardduty-replication-retry-check audit-guardduty-replication-retry の後: audit-config-replication-retry-check と同じ
 //
 // env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
 // ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
@@ -571,14 +574,25 @@ var entries = map[string]entry{
 		},
 	},
 	"audit-config-replication-retry-check": {
-		run: func(_ options, c *client, t *terminal, _ organization) error {
-			return checkConfigReplicationRetry(c, t.out)
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkReplicationRetry(o, c, t.out, configLanding)
 		},
 	},
 	"audit-config-replication-retry": {
 		writes: []string{"s3control create-job"}, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return retryConfigReplication(o, c, t)
+			return retryReplication(o, c, t, configLanding)
+		},
+	},
+	"audit-guardduty-replication-retry-check": {
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkReplicationRetry(o, c, t.out, guarddutyLanding)
+		},
+	},
+	"audit-guardduty-replication-retry": {
+		writes: []string{"s3control create-job"}, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return retryReplication(o, c, t, guarddutyLanding)
 		},
 	},
 	"staging-placement-check": {

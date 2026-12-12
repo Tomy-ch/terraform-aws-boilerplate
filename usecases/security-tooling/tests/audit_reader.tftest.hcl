@@ -19,6 +19,7 @@ variables {
   permissions_boundary_arn         = "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling"
   log_retention_days               = 400
   notify_topic_arn                 = "arn:aws:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"
+  finding_export_bucket_name       = "t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an"
   audit_reader_permission_set_name = "t4bp-audit-reader"
 }
 
