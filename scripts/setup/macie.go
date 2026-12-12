@@ -14,6 +14,8 @@ import (
 const (
 	// macieFile は、Macie の module を呼ぶ usecase の root のファイル（-usecase からの相対パス）。
 	macieFile = "macie.tf"
+	// sectoolRegionsFile は、使うリージョンを組む module を呼ぶ usecase の root のファイル（-usecase からの相対パス）。
+	sectoolRegionsFile = "regions.tf"
 	// macieModule は、Macie の組織の設定を置く module の名前。macieResource をリージョンの集合の引数 macieRegionsVariable で置く。
 	macieModule          = "macie"
 	macieModuleMain      = "main.tf"
@@ -37,7 +39,7 @@ const (
 // 読む。組織の設定の for_each が var.regions でないか、region が each.key でなければ errDeclShape（置くリージョンが読んだ
 // 集合と違う宣言を、読めたものとして進めない）。
 func readMacieRegions(o options) ([]string, error) {
-	body, merged, err := parseWithRegions(o, macieFile)
+	body, err := parseFile(o.readFile, path.Join(o.usecase, macieFile))
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +75,12 @@ func readMacieRegions(o options) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, macieResource+" の for_each が var."+macieRegionsVariable+" でないか、region が each.key ではありません")
 	}
 
-	regions, err := moduleRegions(o, merged, module, macieRegionsVariable)
+	regionsBody, err := parseFile(o.readFile, path.Join(o.usecase, sectoolRegionsFile))
+	if err != nil {
+		return nil, err
+	}
+
+	regions, err := moduleRegions(o, regionsBody, module, macieRegionsVariable)
 	if err != nil {
 		return nil, err
 	}
