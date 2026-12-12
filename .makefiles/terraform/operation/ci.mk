@@ -568,6 +568,11 @@ ci-test-sandbox-image-registry: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,in
 ci-test-sandbox-image-registry:
 	@$(call CI_TEST,sandbox,image-registry)
 
+.PHONY: ci-test-sandbox-security-tooling ## [CI] sandbox アカウントで security-tooling の実環境テストの複製（GuardDuty の finding の通知の経路）を作り、照らし、消す
+ci-test-sandbox-security-tooling: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-security-tooling:
+	@$(call CI_TEST,sandbox,security-tooling)
+
 .PHONY: ci-test-sandbox-account-baseline ## [CI] sandbox アカウントで account-baseline の実環境テストの複製（Config）を作り、照らし、消す
 ci-test-sandbox-account-baseline: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration-config)
 ci-test-sandbox-account-baseline:
