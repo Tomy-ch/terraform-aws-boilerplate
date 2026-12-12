@@ -105,6 +105,8 @@
 //	                            委任管理者の組織の設定の autoEnable が true で、共有のアカウントの ID の一覧の security のほかの
 //	                            アカウントのそれぞれがメンバーとして Enabled で、自動の機微データ検出が ENABLED かつメンバーへの
 //	                            自動の有効化が ALL であることを、読み取りだけで確かめる（-usecase）
+//	sectool-access-analyzer-check  使うリージョン（-region と us-east-1）の各リージョンで、type が ORGANIZATION の IAM Access
+//	                            Analyzer の analyzer が宣言の名前の1つだけで、ACTIVE であることを、読み取りだけで確かめる（-usecase）
 //	sectool-macie-members       security の資格情報と、-org-profile の管理アカウントの資格情報で、使うリージョンの各リージョンの、
 //	                            共有のアカウントの ID の一覧の security のほかのアカウントのうち Macie のメンバーでないものを、
 //	                            組織の一覧のメールで委任管理者のメンバーに足す。メールは引数にも出力にも載せない（-usecase）
@@ -513,6 +515,12 @@ var entries = map[string]entry{
 		terraform: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkMacie(o, c, t.out)
+		},
+	},
+	"sectool-access-analyzer-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkOrgAnalyzers(o, c, t.out)
 		},
 	},
 	"sectool-macie-members": {

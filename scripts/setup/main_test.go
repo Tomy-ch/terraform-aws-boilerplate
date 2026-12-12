@@ -112,6 +112,7 @@ func Test_entries(t *testing.T) {
 			"sectool-alarm-notify":                 {"cloudwatch set-alarm-state"},
 			"sectool-export-check":                 nil,
 			"sectool-macie-check":                  nil,
+			"sectool-access-analyzer-check":        nil,
 			"sectool-macie-members":                {"macie2 create-member"},
 			"sectool-retired-regions-check":        nil,
 			"sectool-retired-regions-disable":      {"guardduty delete-detector", "securityhub disable-security-hub"},
@@ -136,7 +137,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 36, checks)
+		assert.Equal(t, 37, checks)
 	})
 
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
@@ -398,9 +399,10 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", receiveDLQ},
-		"sectool-export-check":  {[]string{"-usecase", testUsecase}, exportWorld, "", describeDestination},
-		"sectool-macie-check":   {[]string{"-usecase", testUsecase}, macieWorld, "", getAutomatedDiscovery},
-		"sectool-macie-members": {[]string{"-usecase", testUsecase, "-org-profile", icOrgProfile}, macieMembersRunWorld, "tabp\n", macieCreateMember},
+		"sectool-export-check":          {[]string{"-usecase", testUsecase}, exportWorld, "", describeDestination},
+		"sectool-macie-check":           {[]string{"-usecase", testUsecase}, macieWorld, "", getAutomatedDiscovery},
+		"sectool-access-analyzer-check": {[]string{"-usecase", testUsecase}, analyzerWorld, "", listOrgAnalyzers},
+		"sectool-macie-members":         {[]string{"-usecase", testUsecase, "-org-profile", icOrgProfile}, macieMembersRunWorld, "tabp\n", macieCreateMember},
 		"sectool-retired-regions-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			f := retiredWorld(t, `{}`, nil)
 			f.responses[listRetiredDetectors] = ok(`{"DetectorIds":[]}`)
@@ -432,6 +434,7 @@ func Test_entries(t *testing.T) {
 		"sectool-aggregator-check":      aggFiles(),
 		"sectool-export-check":          exportFiles(),
 		"sectool-macie-check":           macieFiles(),
+		"sectool-access-analyzer-check": analyzerFiles(),
 		"sectool-macie-members":         macieFiles(),
 		"sectool-retired-regions-check": retiredFiles(), "sectool-retired-regions-disable": retiredFiles(),
 	}
