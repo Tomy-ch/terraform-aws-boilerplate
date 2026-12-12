@@ -4,6 +4,6 @@ output "regions" {
 }
 
 output "destinations" {
-  description = "リージョンから、書き出し先の宛先の ARN と鍵の ARN への対応。usecase が渡した Bucket と鍵を Unit Test が見る。"
+  description = "リージョンから、書き出し先の宛先の ARN と鍵の ARN への対応。usecase が渡した保管庫と鍵を Unit Test が見る。"
   value       = { for r, d in aws_guardduty_publishing_destination.this : r => { destination_arn = d.destination_arn, kms_key_arn = d.kms_key_arn } }
 }
