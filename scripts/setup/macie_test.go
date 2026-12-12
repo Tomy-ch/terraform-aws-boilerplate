@@ -132,17 +132,22 @@ func Test_readMacieRegions(t *testing.T) {
 		require.ErrorIs(t, err, errHCL)
 	})
 
-	t.Run("root のファイルと regions.tf を合わせて module default_regions が無ければ errDeclShape", func(t *testing.T) {
-		t.Parallel()
+	for name, regionsTF := range map[string]string{
+		"regions.tf が空":            "",
+		"regions.tf がほかの block だけ": "locals {}\n",
+	} {
+		t.Run("root のファイルと regions.tf を合わせて module default_regions が無ければ errDeclShape（"+name+"）", func(t *testing.T) {
+			t.Parallel()
 
-		files := macieFiles()
-		files[path.Join(testUsecase, sectoolRegionsFile)] = ""
-		o := sectoolOptions()
-		o.readFile = readFiles(files)
+			files := macieFiles()
+			files[path.Join(testUsecase, sectoolRegionsFile)] = regionsTF
+			o := sectoolOptions()
+			o.readFile = readFiles(files)
 
-		_, err := readMacieRegions(o)
-		require.ErrorIs(t, err, errDeclShape)
-	})
+			_, err := readMacieRegions(o)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
 
 	t.Run("macie.tf にも module default_regions が在れば errDeclShape", func(t *testing.T) {
 		t.Parallel()
