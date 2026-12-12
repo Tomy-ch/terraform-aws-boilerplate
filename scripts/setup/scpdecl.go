@@ -1,0 +1,397 @@
+package main
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
+
+	"terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+const (
+	elemResource    = "Resource"
+	elemNotResource = "NotResource"
+	elemCondition   = "Condition"
+	principalArnKey = "aws:PrincipalArn"
+	// projectMark は、値や例外の理由が名指す値の中で、var.project の値に置き換える印。
+	projectMark = "<project>"
+)
+
+// scpFunctions は、SCP の文と、それが参照する locals の評価に使ってよい関数。ほかの関数は評価できず errDeclShape になる。
+var scpFunctions = map[string]function.Function{
+	"concat":  stdlib.ConcatFunc,
+	"flatten": stdlib.FlattenFunc,
+	"merge":   stdlib.MergeFunc,
+	"sort":    stdlib.SortFunc,
+}
+
+// negatedPrincipalOps は、主体の ARN の Condition のうち、当たる主体を拒否から外す演算子。
+var negatedPrincipalOps = []string{"ArnNotEquals", "ArnNotLike", "StringNotEquals", "StringNotLike"}
+
+// valueUnit は、SCP の1つの文の値の1つ。Resource と NotResource は value だけを、Condition は演算子・key・値を持つ。
+// アカウント・OU・組織・root の ID は、評価の時点で決まらないので記号（${account:<env>}・${ou:<name>}・${org}・${root}）で持つ。
+type valueUnit struct {
+	element, operator, key, value string
+}
+
+func (u valueUnit) String() string {
+	if u.element != elemCondition {
+		return u.element + " " + u.value
+	}
+
+	return elemCondition + " " + u.operator + " " + u.key + " " + u.value
+}
+
+// exception は、u が主体を文の拒否から外しうる値であるか。集合の前置き（ForAnyValue:・ForAllValues:）と IfExists の後置きを
+// 持つ演算子も含む。Condition の key は大文字と小文字を区別しない。
+func (u valueUnit) exception() bool {
+	op, found := strings.CutPrefix(u.operator, "ForAnyValue:")
+	if !found {
+		op = strings.TrimPrefix(op, "ForAllValues:")
+	}
+
+	op = strings.TrimSuffix(op, "IfExists")
+
+	return u.element == elemCondition && strings.EqualFold(u.key, principalArnKey) && slices.Contains(negatedPrincipalOps, op)
+}
+
+// scpContext は、policies.tf の locals を、参照されたものだけ依存の順に評価する。アカウント・OU・組織の resource の参照と、
+// policies.tf の外の local の root_id は記号に置き換える。
+type scpContext struct {
+	body       *hclsyntax.Body
+	vars       map[string]cty.Value
+	resources  map[string]cty.Value
+	locals     map[string]cty.Value
+	evaluating map[string]bool
+}
+
+// newSCPContext は、policies（policies.tf）を vars で評価する文脈を作る。OU の名前は ou（OU の階層を持つ main.tf）から、
+// アカウントの env は accounts（対応表を持つ accounts.tf）から読む。読めなければ errDeclShape。
+func newSCPContext(policies, ou, accounts *hclsyntax.Body, vars map[string]cty.Value) (*scpContext, error) {
+	hierarchy, err := readOUHierarchy(ou)
+	if err != nil {
+		return nil, xerrors.Join(errDeclShape, err)
+	}
+
+	members, err := readMemberAccounts(accounts, hierarchy)
+	if err != nil {
+		return nil, xerrors.Join(errDeclShape, err)
+	}
+
+	ous := map[string]cty.Value{}
+
+	for res, names := range hierarchy {
+		m := map[string]cty.Value{}
+		for name := range names {
+			m[name] = cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("${ou:" + name + "}")})
+		}
+
+		ous[res] = cty.MapVal(m)
+	}
+
+	accts := map[string]cty.Value{}
+	for _, a := range members {
+		accts[a.env] = cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("${account:" + a.env + "}")})
+	}
+
+	org := cty.ObjectVal(map[string]cty.Value{
+		"id":                cty.StringVal("${org}"),
+		"master_account_id": cty.StringVal("${account:management}"),
+		"roots":             cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("${root}")})}),
+	})
+
+	c := &scpContext{
+		body: policies, vars: vars, locals: map[string]cty.Value{}, evaluating: map[string]bool{},
+		resources: map[string]cty.Value{
+			"aws_organizations_organization":        cty.ObjectVal(map[string]cty.Value{"this": org}),
+			"aws_organizations_organizational_unit": cty.ObjectVal(ous),
+			"aws_organizations_account":             cty.ObjectVal(map[string]cty.Value{"this": cty.MapVal(accts)}),
+		},
+	}
+
+	// root_id は policies.tf か OU の階層を持つ main.tf のどちらかにちょうど1つ在る。main.tf に在れば、その式を同じ文脈で評価する。
+	switch inPolicies, inOU := localCount(policies, "root_id"), localCount(ou, "root_id"); {
+	case inPolicies+inOU != 1:
+		return nil, xerrors.Wrapf(errDeclShape, "locals の root_id が policies.tf に %d 件、OU の main.tf に %d 件", inPolicies, inOU)
+	case inOU == 1:
+		attr, _ := singleLocal(ou, "root_id")
+
+		v, err := c.value(attr.Expr)
+		if err != nil {
+			return nil, xerrors.Wrap(err, "OU の main.tf の locals の root_id")
+		}
+
+		c.locals["root_id"] = v
+	}
+
+	return c, nil
+}
+
+// localCount は、body の locals に name が書かれた数。
+func localCount(body *hclsyntax.Body, name string) int {
+	count := 0
+
+	for _, b := range body.Blocks {
+		if _, ok := b.Body.Attributes[name]; ok && b.Type == "locals" {
+			count++
+		}
+	}
+
+	return count
+}
+
+// value は、e を評価した、すべて決まった値。e が参照する local を先に評価する。参照を束ねられないか、値が決まらなければ
+// errDeclShape（空の値として先へ進めない）。
+func (c *scpContext) value(e hclsyntax.Expression) (cty.Value, error) {
+	for _, tr := range e.Variables() {
+		if tr.RootName() != "local" || len(tr) < 2 {
+			continue
+		}
+
+		attr, ok := tr[1].(hcl.TraverseAttr)
+		if !ok {
+			return cty.NilVal, xerrors.Wrap(errDeclShape, "local の参照の形を読めません")
+		}
+
+		if err := c.local(attr.Name); err != nil {
+			return cty.NilVal, err
+		}
+	}
+
+	vars := map[string]cty.Value{"var": cty.ObjectVal(c.vars), "local": cty.ObjectVal(c.locals)}
+	for k, v := range c.resources {
+		vars[k] = v
+	}
+
+	v, d := e.Value(&hcl.EvalContext{Variables: vars, Functions: scpFunctions})
+	if d.HasErrors() || !v.IsWhollyKnown() || v.IsNull() {
+		return cty.NilVal, xerrors.Wrap(errDeclShape, "SCP の値を、var・local・記号に置き換えた ID で評価できません: "+d.Error())
+	}
+
+	return v, nil
+}
+
+// local は、参照が循環すると errDeclShape を返す。
+func (c *scpContext) local(name string) error {
+	if _, done := c.locals[name]; done {
+		return nil
+	}
+
+	if c.evaluating[name] {
+		return xerrors.Wrap(errDeclShape, "locals の "+name+" が自分を参照します")
+	}
+
+	attr, err := singleLocal(c.body, name)
+	if err != nil {
+		return err
+	}
+
+	c.evaluating[name] = true
+	v, err := c.value(attr.Expr)
+	delete(c.evaluating, name)
+
+	if err != nil {
+		return xerrors.Wrap(err, "locals の "+name)
+	}
+
+	c.locals[name] = v
+
+	return nil
+}
+
+// conditionUnits は、Condition の値（演算子から、key から文字列か文字列の並びへの写像への写像）の値の一覧。演算子・key・値の
+// どれかが空か、形が違えば errDeclShape。
+func conditionUnits(v cty.Value) ([]valueUnit, error) {
+	if !v.Type().IsObjectType() && !v.Type().IsMapType() || v.LengthInt() == 0 {
+		return nil, xerrors.Wrap(errDeclShape, "Condition が、空でない演算子の object ではありません")
+	}
+
+	var out []valueUnit
+
+	for op, keys := range v.AsValueMap() {
+		// 集合の前置きは1つまで。重ねた演算子は IAM の文法の外なので、読み飛ばさずに止める。
+		if _, rest, set := strings.Cut(op, ":"); set && strings.Contains(rest, ":") {
+			return nil, xerrors.Wrap(errDeclShape, "Condition の演算子 "+op+" が集合の前置きを重ねています")
+		}
+
+		if op == "" || !keys.Type().IsObjectType() && !keys.Type().IsMapType() || keys.LengthInt() == 0 {
+			return nil, xerrors.Wrap(errDeclShape, "Condition の "+op+" が、空でない key の object ではありません")
+		}
+
+		for key, vals := range keys.AsValueMap() {
+			list, err := stringList(vals)
+			if key == "" || err != nil || len(list) == 0 || slices.Contains(list, "") {
+				return nil, xerrors.Wrap(errDeclShape, "Condition の "+op+" の "+key+" が、空でない文字列か、その並びではありません")
+			}
+
+			// key は大文字と小文字を区別しないので、主体の ARN の key は理由と同じ綴りにそろえる。
+			if strings.EqualFold(key, principalArnKey) {
+				key = principalArnKey
+			}
+
+			for _, s := range list {
+				out = append(out, valueUnit{element: elemCondition, operator: op, key: key, value: s})
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// probeContext は、試しの要求を打つ主体と、その主体のアカウント。sandbox のアカウントの記号は、そのアカウントの ID に置き換える。
+type probeContext struct {
+	principal, account string
+}
+
+func (p probeContext) resolve(v string) string {
+	return strings.ReplaceAll(v, "${account:"+stagingEnv+"}", p.account)
+}
+
+// judge は、resource を名指す試しの要求が、文の値 u を確かめるか（covered）と、u が文をその要求に当てないか（blocks）。
+// Resource は名前が当たれば確かめる。当たらない Resource が文を外すかは、文の Resource のすべてを見る appliesTo が決める。
+// NotResource は名前が当たれば文を外し、当たらなければ確かめる。主体の ARN を外す Condition（前置きと後置きの無い
+// negatedPrincipalOps）は、主体が値に当たれば文を外し、当たらなければ確かめる。ほかの Condition は試しの文脈で評価しないので、
+// 確かめない（理由で覆う）。
+func (p probeContext) judge(u valueUnit, resource string) (bool, bool) {
+	switch {
+	case u.element == elemResource:
+		return iamGlob(p.resolve(u.value), resource, false), false
+	case u.element == elemNotResource:
+		hit := iamGlob(p.resolve(u.value), resource, false)
+
+		return !hit, hit
+	case u.exception() && slices.Contains(negatedPrincipalOps, u.operator):
+		// ARN の演算子は Equals も Like もワイルドカードを受ける。String の Equals だけが完全一致である。
+		var hit bool
+		if u.operator == "StringNotEquals" {
+			hit = p.resolve(u.value) == p.principal
+		} else {
+			hit = iamGlob(p.resolve(u.value), p.principal, false)
+		}
+
+		return !hit, hit
+	default:
+		return false, false
+	}
+}
+
+type valueClaim struct {
+	sid, label, resource string
+}
+
+// valueReason は、試しの要求が確かめない値とその理由。値の書き方は projectMark を参照。
+type valueReason struct {
+	sid    string
+	unit   valueUnit
+	reason string
+}
+
+// exceptionReason は、試す文の、主体を拒否から外す値（sids のそれぞれの文に在る）と、その主体が拒まれないことを試さない理由。
+type exceptionReason struct {
+	sids            []string
+	operator, value string
+	reason          string
+}
+
+// valueProblems は、試す文（sids）の各値が要求か values の理由のちょうど一方で覆われるかを確かめる。
+// 拒否から外す主体には、その主体が拒まれないことを試さない理由も exceptions に要る。どちらの理由も宣言にある値を指す。
+// 文から外れる要求は、その文を確かめる要求として扱えない。
+func valueProblems(statements map[string]stagingStatement, sids []string, claims []valueClaim, values []valueReason,
+	exceptions []exceptionReason, p probeContext, project string,
+) []string {
+	var problems []string
+
+	declared := map[string]valueUnit{}
+
+	for _, sid := range sids {
+		for _, u := range statements[sid].values {
+			declared[sid+" の "+u.String()] = u
+		}
+	}
+
+	covered := map[string]bool{}
+
+	for _, c := range claims {
+		if !slices.Contains(sids, c.sid) {
+			continue
+		}
+
+		for _, u := range statements[c.sid].values {
+			hit, blocks := p.judge(u, c.resource)
+			if blocks {
+				problems = append(problems, "試す要求 "+c.label+" が、文 "+c.sid+" の "+u.String()+" に外される")
+			}
+
+			if hit {
+				covered[c.sid+" の "+u.String()] = true
+			}
+		}
+	}
+
+	reasoned := map[string]bool{}
+
+	for _, r := range values {
+		u := r.unit
+		u.value = strings.ReplaceAll(u.value, projectMark, project)
+		k := r.sid + " の " + u.String()
+		_, ok := declared[k]
+
+		switch {
+		case !ok:
+			problems = append(problems, "理由の値 "+k+" が、試す文の宣言に無い")
+		case reasoned[k]:
+			problems = append(problems, "値 "+k+" の理由が2つ在る")
+		case strings.TrimSpace(r.reason) == "":
+			problems = append(problems, "値 "+k+" の理由が空")
+		}
+
+		reasoned[k] = true
+	}
+
+	excused := map[string]bool{}
+
+	for _, e := range exceptions {
+		if strings.TrimSpace(e.reason) == "" {
+			problems = append(problems, "例外 "+e.value+" の理由が空")
+		}
+
+		if len(e.sids) == 0 {
+			problems = append(problems, "例外 "+e.value+" の理由が文を名指さない")
+		}
+
+		for _, sid := range e.sids {
+			u := valueUnit{element: elemCondition, operator: e.operator, key: principalArnKey, value: strings.ReplaceAll(e.value, projectMark, project)}
+			k := sid + " の " + u.String()
+
+			switch {
+			case !slices.Contains(sids, sid) || !declared[k].exception():
+				problems = append(problems, "例外の理由の値 "+k+" が、試す文の宣言に無い")
+			case excused[k]:
+				problems = append(problems, "例外 "+k+" の理由が2つ在る")
+			}
+
+			excused[k] = true
+		}
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(declared)) {
+		switch {
+		case covered[k] && reasoned[k]:
+			problems = append(problems, "値 "+k+" は試す要求が確かめるので、理由を置けない")
+		case !covered[k] && !reasoned[k]:
+			problems = append(problems, "値 "+k+" を、試す要求も理由も覆わない")
+		}
+
+		if declared[k].exception() && !excused[k] {
+			problems = append(problems, "例外 "+k+" の主体が拒まれないことを、試さない理由が無い")
+		}
+	}
+
+	return problems
+}
