@@ -172,7 +172,7 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 	over := regotest.Over(entries, warnAt)
 	head := fmt.Sprintf("上限 %s の 1/%d（%s）を超えたケース: %d 件", m.limit, warnDivisor, warnAt, len(over))
 	for _, e := range over {
-		msg := fmt.Sprintf("%s が %s で、上限 %s の 1/%d（%s）を超えました。テストを分ける対象です", e.CaseName(), e.Elapsed(), m.limit, warnDivisor, warnAt)
+		msg := fmt.Sprintf("%s が %s で、上限 %s の 1/%d（%s）を超えました。テストを分ける対象です", e.CaseName(), shown(e, warnAt), m.limit, warnDivisor, warnAt)
 		if m.ci.annotate {
 			fmt.Fprintf(w, "::warning title=Rego のテストの所要::%s\n", msg)
 		} else {
@@ -188,7 +188,7 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 	if len(over) > 0 {
 		b.WriteString("\n| ケース | 所要 |\n| --- | --- |\n")
 		for _, e := range over {
-			fmt.Fprintf(&b, "| `%s` | %s |\n", e.CaseName(), e.Elapsed())
+			fmt.Fprintf(&b, "| `%s` | %s |\n", e.CaseName(), shown(e, warnAt))
 		}
 	}
 	f, err := os.OpenFile(filepath.Clean(m.ci.summary), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -206,9 +206,18 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 	return nil
 }
 
+// shown は、警告に出す所要です。ミリ秒に丸めると閾値と同じ値に見えるケースは、丸めずに出す。
+func shown(e regotest.Entry, warnAt time.Duration) time.Duration {
+	if d := e.Elapsed(); d > warnAt {
+		return d
+	}
+
+	return time.Duration(e.Duration)
+}
+
 // judge は、reports の下の報告を宣言 ids と突き合わせ、落ちたテストを名指し、通れば件数と遅いケースを出します。only が
 // 0 なら n 本すべて、k なら shard k/n の報告だけを見る。m が在れば、判定の後に上限との余裕を出す（落ちたときも出し、
-// 落ちた理由のほうを返す）。
+// 余裕を出せなかった理由も合わせて返す）。
 func judge(w io.Writer, reports string, ids []regotest.TestID, n, only int, m *margin) error {
 	entries, declared, err := regotest.ReadShardReports(reports, ids, n, only, w)
 	if err != nil {
@@ -220,7 +229,7 @@ func judge(w io.Writer, reports string, ids []regotest.TestID, n, only int, m *m
 	}
 	if err != nil {
 		if m != nil {
-			_ = m.report(w, entries) // 落ちた理由のほうを返す。
+			return xerrors.Join(err, m.report(w, entries))
 		}
 
 		return err

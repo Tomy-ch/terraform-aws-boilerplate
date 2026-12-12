@@ -215,6 +215,15 @@ func Test_judge(t *testing.T) {
 		assert.Contains(t, string(raw), "| `plan.p_test.test_pass_a` | 31s |")
 	})
 
+	t.Run("落ちたうえに job summary にも書けなければ、両方の理由を返す（終了コードは落ちたほうの 1）", func(t *testing.T) {
+		t.Parallel()
+		dir := tree(t, map[string]string{"verify-1-of-1.json": report(took("test_pass_a", 31_000_000_000), `{"package":"data.plan.p_test","name":"test_violation_b","fail":true}`)})
+		err := judge(&bytes.Buffer{}, dir, ids, 1, 0, &margin{label: "shard 1/1", limit: 300 * time.Second, ci: ciEnv{summary: t.TempDir()}})
+		require.ErrorIs(t, err, regotest.ErrFailed)
+		require.ErrorIs(t, err, regotest.ErrRead)
+		assert.Equal(t, 1, exitCode(err))
+	})
+
 	t.Run("skip のケースは通った数に入れず ErrFailed", func(t *testing.T) {
 		t.Parallel()
 		dir := tree(t, map[string]string{"verify-1-of-1.json": report(pass("test_pass_a"), `{"package":"data.plan.p_test","name":"test_violation_b","skip":true}`)})
@@ -240,6 +249,18 @@ func Test_margin_report(t *testing.T) {
 		assert.Contains(t, w.String(), "⚠️ plan.p_test.test_over が 30.001s で、上限 5m0s の 1/10（30s）を超えました")
 		assert.NotContains(t, w.String(), "test_eq")
 		assert.Contains(t, w.String(), "上限 5m0s の 1/10（30s）を超えたケース: 1 件\n")
+	})
+
+	t.Run("丸めると閾値と同じに見える直上のケースは、丸めずに警告と表に出す", func(t *testing.T) {
+		t.Parallel()
+		summary := filepath.Join(t.TempDir(), "summary.md")
+		var w bytes.Buffer
+		m := &margin{label: "shard 1/2", limit: 300 * time.Second, ci: ciEnv{summary: summary}}
+		require.NoError(t, m.report(&w, parse(t, report(took("test_ns", 30_000_000_001)))))
+		assert.Contains(t, w.String(), "⚠️ plan.p_test.test_ns が 30.000000001s で")
+		raw, err := os.ReadFile(filepath.Clean(summary))
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "| `plan.p_test.test_ns` | 30.000000001s |")
 	})
 
 	t.Run("CI では超えたケースを長い順に全件 ::warning:: にし、job summary に全件の表を追記する", func(t *testing.T) {
@@ -284,4 +305,21 @@ func Test_margin_report(t *testing.T) {
 		m := &margin{label: "shard 1/2", limit: 300 * time.Second, ci: ciEnv{summary: t.TempDir()}}
 		require.ErrorIs(t, m.report(&bytes.Buffer{}, nil), regotest.ErrRead)
 	})
+}
+
+func Test_shown(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		ns   int64
+		want time.Duration
+	}{
+		"丸めても閾値を超えるならミリ秒に丸める": {31_234_567_891, 31235 * time.Millisecond},
+		"丸めると閾値と同じに見えるなら丸めない": {30_000_000_001, 30*time.Second + 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, shown(regotest.Entry{Duration: c.ns}, 30*time.Second))
+		})
+	}
 }
