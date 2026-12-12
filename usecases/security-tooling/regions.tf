@@ -1,5 +1,5 @@
 # 使うリージョン（repository-wide/ADR-0209 決定8）。委任管理者の指定と同じリージョンに置く構成物（Macie の組織の設定、組織の
-# analyzer）が引く（同 決定1）。
+# analyzer）と、GuardDuty の finding の書き出し先（export.tf）が引く（同 決定1）。
 module "default_regions" {
   source = "../../modules/default-regions"
 

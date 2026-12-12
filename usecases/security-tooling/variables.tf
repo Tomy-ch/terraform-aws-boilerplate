@@ -30,6 +30,17 @@ variable "archive" {
   }
 }
 
+variable "finding_export_bucket_name" {
+  description = "GuardDuty の finding の書き出し先の Bucket の名前。log-archive のアカウントの audit-evidence の出力 guardduty_bucket_name の値（GuardDuty の受けの Bucket）。鍵は archive.kms_key_arn を使う。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.finding_export_bucket_name))
+    error_message = "finding_export_bucket_name は S3 の Bucket の名前にしてください。"
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "このユースケースが作る IAM role のすべてに付ける permissions boundary の customer managed policy の ARN。同じアカウントの policy にする。"
   type        = string
