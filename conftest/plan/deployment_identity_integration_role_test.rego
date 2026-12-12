@@ -2856,7 +2856,7 @@ st_statement_differs(sid, patch) if {
 	fixture.has(st_page_message("08"), msgs)
 }
 
-# 変更と削除を資源の tag の対から外す、別の usecase の対にする、読み取りの文へ移す。
+# 変更と削除の文を、資源の tag の対から外す、別の usecase の対にする。
 test_violation_st_change_without_resource_tags if {
 	every c in [
 		["ManageFindingReplicaTopicAndAlarms", {"Condition": {}}],
@@ -2871,6 +2871,7 @@ test_violation_st_change_without_resource_tags if {
 	] { st_statement_differs(c[0], c[1]) }
 }
 
+# 読み取りの文を、資源の tag の対から外す、別の usecase の対にする。変更と削除の Action を読み取りの文へ移す。
 test_violation_st_read_without_resource_tags if {
 	every c in [
 		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:ListTagsForResource", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
