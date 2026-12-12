@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"terraform-aws-boilerplate/scripts/lib/misetoml"
 	"terraform-aws-boilerplate/scripts/lib/tfexec"
@@ -76,12 +78,31 @@ var (
 	detectLint     = []int{2}
 )
 
-// runEach は、targets のそれぞれで step を起動し、出力を w へ流し、落ちたディレクトリを集めて失敗にします。
-// detect が空なら 0 以外をすべて落ちたディレクトリとし、空でなければ detect の値だけを落ちたディレクトリ、ほかの
-// 0 以外を [errToolFailed] とします。[errTool] と [errToolFailed] のときは、残りを起動せずに返します。それまでに
-// 落ちたディレクトリは文面にだけ添えます。
+// runEach は、targets のそれぞれで step を1つずつ起動します（[runEachN] の jobs が 1）。
 func runEach(name string, targets []target, w io.Writer, detect []int, cmdOf func(target) *exec.Cmd) error {
-	var failed []string
+	return runEachN(name, targets, w, detect, 1, cmdOf)
+}
+
+// runEachN は、targets のそれぞれで step を同時に jobs 本まで起動し、出力を対象ごとに受けて targets の順に w へ流し、
+// 落ちたディレクトリを集めて失敗にします。detect が空なら 0 以外をすべて落ちたディレクトリとし、空でなければ detect
+// の値だけを落ちたディレクトリ、ほかの 0 以外を [errToolFailed] とします。[errTool] と [errToolFailed] のときと、
+// 出力を w へ流せないときは、新しい対象を起動せず、起動済みの終わりを待って返します。起動済みの対象の出力は、
+// 打ち切った後も targets の順に流します。打ち切った対象より前に落ちたディレクトリは文面にだけ添えます。
+func runEachN(name string, targets []target, w io.Writer, detect []int, jobs int, cmdOf func(target) *exec.Cmd) error {
+	type outcome struct {
+		done bool
+		out  bytes.Buffer
+		code int
+		err  error
+	}
+	results := make([]outcome, len(targets))
+	var (
+		mu       sync.Mutex
+		next     int
+		failed   []string
+		abortErr error
+		writeErr error
+	)
 	abort := func(err error, t target) error {
 		if len(failed) > 0 {
 			return xerrors.Wrapf(err, "%s: %s で打ち切りました（それまでに落ちたディレクトリ: %s）", name, t.path, strings.Join(failed, " "))
@@ -89,23 +110,55 @@ func runEach(name string, targets []target, w io.Writer, detect []int, cmdOf fun
 
 		return xerrors.Wrapf(err, "%s: %s で打ち切りました", name, t.path)
 	}
-	for _, t := range targets {
-		cmd := cmdOf(t)
-		cmd.Stdout, cmd.Stderr = w, w
-		code, err := toolrun.Exec(cmd)
-		if err != nil {
-			return abort(err, t)
-		}
-		if code != 0 && len(detect) > 0 && !slices.Contains(detect, code) {
-			return abort(xerrors.Wrapf(errToolFailed, "exit status %d", code), t)
-		}
-		if code != 0 {
-			fmt.Fprintf(w, "%s: %s: exit status %d\n", name, t.path, code)
-			failed = append(failed, t.path)
+	notDetected := func(code int) bool { return code != 0 && len(detect) > 0 && !slices.Contains(detect, code) }
+	// emit は、終わった対象を targets の順に流します。mu を持って呼びます。
+	put := func(b []byte, t target, stop func()) {
+		if _, err := w.Write(b); err != nil && writeErr == nil {
+			writeErr = xerrors.Wrapf(errTool, "%s: %s の出力を流せません: %v", name, t.path, err)
+			stop()
 		}
 	}
+	emit := func(stop func()) {
+		for next < len(results) && results[next].done {
+			r, t := &results[next], targets[next]
+			put(r.out.Bytes(), t, stop)
+			r.out = bytes.Buffer{}
+			switch {
+			case abortErr != nil:
+			case r.err != nil:
+				abortErr = abort(r.err, t)
+			case notDetected(r.code):
+				abortErr = abort(xerrors.Wrapf(errToolFailed, "exit status %d", r.code), t)
+			case r.code != 0:
+				put(fmt.Appendf(nil, "%s: %s: exit status %d\n", name, t.path, r.code), t, stop)
+				failed = append(failed, t.path)
+			}
+			next++
+		}
+	}
+	dispatched := forEachBounded(len(targets), jobs, func(i int, stop func()) {
+		r := &results[i]
+		cmd := cmdOf(targets[i])
+		cmd.Stdout, cmd.Stderr = &r.out, &r.out
+		code, err := toolrun.Exec(cmd)
+		if err != nil || notDetected(code) {
+			stop()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		r.done, r.code, r.err = true, code, err
+		emit(stop)
+	})
+	if abortErr != nil || writeErr != nil {
+		return xerrors.Join(abortErr, writeErr)
+	}
+	if dispatched != len(targets) || next != len(targets) {
+		return xerrors.Wrapf(errTool, "%s: %d 件のうち %d 件しか結果を受けていません", name, len(targets), next)
+	}
 	if len(failed) > 0 {
-		fmt.Fprintf(w, "❌ %s が落ちたディレクトリ: %s\n", name, strings.Join(failed, " "))
+		if _, err := fmt.Fprintf(w, "❌ %s が落ちたディレクトリ: %s\n", name, strings.Join(failed, " ")); err != nil {
+			return xerrors.Wrapf(errTool, "%s: 落ちたディレクトリの報告を流せません: %v", name, err)
+		}
 
 		return xerrors.Wrapf(errDirsFailed, "%s: %d 件", name, len(failed))
 	}
@@ -226,7 +279,9 @@ type canaryFunc func(args []string, w io.Writer, tool toolFunc) error
 // 直下です。
 func runValidate(args []string, w io.Writer, tool toolFunc, canary canaryFunc, root string) error {
 	var out, canaryData, canaryWork, canaryReference string
+	var jobs int
 	data, targets, err := parseData("validate", args, w, func(f *flag.FlagSet) {
+		jobsFlag(f, &jobs)
 		f.StringVar(&out, "out", "", "出力と一覧を置くディレクトリ")
 		f.StringVar(&canaryData, "canary-data", "", "canary の TF_DATA_DIR を置くディレクトリ（絶対パス）")
 		f.StringVar(&canaryWork, "canary-work", "", "canary の fixture を建てるディレクトリ")
@@ -241,15 +296,21 @@ func runValidate(args []string, w io.Writer, tool toolFunc, canary canaryFunc, r
 	if _, err := workdir.Resolve(root, canaryWork); err != nil {
 		return xerrors.Wrapf(errUsage, "-canary-work %v", err)
 	}
+	if jobs, err = defaultJobs(jobs); err != nil {
+		return err
+	}
 	if err := canary([]string{"-data", canaryData, "-work", canaryWork, "-reference", canaryReference}, w, tool); err != nil {
 		return xerrors.Wrap(err, "canary が落ちたので、本走査を行いません")
 	}
 
-	return validateTargets(data, out, targets, tool)
+	return validateTargets(data, out, targets, jobs, tool)
 }
 
-// validateTargets は、[errTool] のときは、残りを起動せずに一覧を書かないまま [errTool] を返します。前の起動の一覧は先に消し、打ち切った後に古い一覧が残らないようにします。
-func validateTargets(data, out string, targets []target, tool toolFunc) error {
+// validateTargets は、各ディレクトリの validate を同時に jobs 本まで起動し、出力をディレクトリごとのファイルに置き、
+// targets の順の一覧を書きます。[errTool] のときは、新しい対象を起動せず、起動済みの終わりを待って、一覧を書かない
+// まま、targets の順で最初の [errTool] を返します。前の起動の一覧は先に消し、打ち切った後に古い一覧が残らないように
+// します。
+func validateTargets(data, out string, targets []target, jobs int, tool toolFunc) error {
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return xerrors.Wrapf(err, "%s の作成", out)
 	}
@@ -257,29 +318,23 @@ func validateTargets(data, out string, targets []target, tool toolFunc) error {
 	if err := os.Remove(manifestPath); err != nil && !xerrors.Is(err, fs.ErrNotExist) {
 		return xerrors.Wrapf(err, "%s の削除", manifestPath)
 	}
+	results := make([]validateResult, len(targets))
+	dispatched := forEachBounded(len(targets), jobs, func(i int, stop func()) {
+		results[i] = validateOne(data, out, i, targets[i], tool)
+		if results[i].err != nil {
+			stop()
+		}
+	})
 	var manifest strings.Builder
-	for i, t := range targets {
-		jsonPath := filepath.Join(out, strconv.Itoa(i+1)+".json")
-		errPath := filepath.Join(out, strconv.Itoa(i+1)+".err")
-		stdout, err := os.Create(filepath.Clean(jsonPath))
-		if err != nil {
-			return xerrors.Wrapf(err, "%s の作成", jsonPath)
+	for i := range dispatched {
+		r := results[i]
+		if r.err != nil {
+			return r.err
 		}
-		stderr, err := os.Create(filepath.Clean(errPath))
-		if err != nil {
-			_ = stdout.Close()
-
-			return xerrors.Wrapf(err, "%s の作成", errPath)
-		}
-		cmd := tool(context.Background(), t.path, tfexec.Env(os.Environ(), "TF_DATA_DIR="+tfexec.DataDir(data, t.rel)), stepValidate)
-		cmd.Stdout, cmd.Stderr = stdout, stderr
-		code, err := toolrun.Exec(cmd)
-		_ = stdout.Close()
-		_ = stderr.Close()
-		if err != nil {
-			return xerrors.Wrapf(err, "%s の validate で打ち切りました", t.path)
-		}
-		fmt.Fprintf(&manifest, "%s\t%d\t%s\t%s\n", t.path, code, jsonPath, errPath)
+		fmt.Fprintf(&manifest, "%s\t%d\t%s\t%s\n", targets[i].path, r.code, r.jsonPath, r.errPath)
+	}
+	if dispatched != len(targets) {
+		return xerrors.Wrapf(errTool, "validate: %d 件のうち %d 件しか起動していません", len(targets), dispatched)
 	}
 	if err := os.WriteFile(manifestPath, []byte(manifest.String()), 0o600); err != nil {
 		return xerrors.Wrapf(err, "%s の書き込み", manifestPath)
@@ -288,10 +343,53 @@ func validateTargets(data, out string, targets []target, tool toolFunc) error {
 	return nil
 }
 
+// validateResult は、1つの対象の validate の終了コードと、出力を置いたファイルです。err は検査を成り立たせられなかったことです。
+type validateResult struct {
+	code              int
+	jsonPath, errPath string
+	err               error
+}
+
+// validateOne は、i 番目の対象の validate を起動し、stdout と stderr を out の下の i+1 番のファイルに置きます。
+func validateOne(data, out string, i int, t target, tool toolFunc) (r validateResult) {
+	r.jsonPath = filepath.Join(out, strconv.Itoa(i+1)+".json")
+	r.errPath = filepath.Join(out, strconv.Itoa(i+1)+".err")
+	stdout, err := os.Create(filepath.Clean(r.jsonPath))
+	if err != nil {
+		r.err = xerrors.Wrapf(err, "%s の作成", r.jsonPath)
+
+		return r
+	}
+	stderr, err := os.Create(filepath.Clean(r.errPath))
+	if err != nil {
+		_ = stdout.Close()
+		r.err = xerrors.Wrapf(err, "%s の作成", r.errPath)
+
+		return r
+	}
+	cmd := tool(context.Background(), t.path, tfexec.Env(os.Environ(), "TF_DATA_DIR="+tfexec.DataDir(data, t.rel)), stepValidate)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	code, err := toolrun.Exec(cmd)
+	_ = stdout.Close()
+	_ = stderr.Close()
+	if err != nil {
+		r.err = xerrors.Wrapf(err, "%s の validate で打ち切りました", t.path)
+
+		return r
+	}
+	r.code = code
+
+	return r
+}
+
 // runTest は、*.tftest.hcl を持つディレクトリで terraform test を起動します。そうしたディレクトリが0件なら落とします。
 func runTest(args []string, w io.Writer, tool toolFunc) error {
-	data, targets, err := parseData("test", args, w, nil)
+	var jobs int
+	data, targets, err := parseData("test", args, w, func(f *flag.FlagSet) { jobsFlag(f, &jobs) })
 	if err != nil {
+		return err
+	}
+	if jobs, err = defaultJobs(jobs); err != nil {
 		return err
 	}
 	var tested []target
@@ -308,9 +406,14 @@ func runTest(args []string, w io.Writer, tool toolFunc) error {
 		return xerrors.Wrap(errNoTargets, "*.tftest.hcl を持つディレクトリが0件です")
 	}
 
-	return runEach("tf-test", tested, w, nil, func(t target) *exec.Cmd {
+	if err := runEachN("tf-test", tested, w, nil, jobs, func(t target) *exec.Cmd {
 		return tool(context.Background(), t.path, tfexec.Env(os.Environ(), "TF_DATA_DIR="+tfexec.DataDir(data, t.rel)), stepTest)
-	})
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "✅ tf-test: %d ディレクトリで terraform test が通りました\n", len(tested))
+
+	return nil
 }
 
 // runLint は、置かれた AWS ruleset の版が mise.toml の宣言と同じことを確かめてから、各ディレクトリで TFLint を
