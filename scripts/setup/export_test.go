@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path"
 	"strings"
 	"testing"
@@ -14,17 +15,11 @@ const (
 	listExportDetectors = "guardduty list-detectors"
 	listDestinations    = "guardduty list-publishing-destinations --detector-id d1"
 	describeDestination = "guardduty describe-publishing-destination --detector-id d1 --destination-id p1"
-	exportVaultARN      = "arn:aws:s3:::" + auditBucket
+	exportDestARN       = "arn:aws:s3:::tabp-log-archive-audit-gd-" + auditLA + "-" + testRegion + "-an"
 )
 
 const (
-	exportTF = `module "default_regions" {
-	source = "../../modules/default-regions"
-
-	home_region = data.aws_region.current.region
-}
-
-module "finding_export" {
+	exportTF = `module "finding_export" {
 	source = "./internal/finding-export"
 
 	regions = module.default_regions.used_by_partition[data.aws_partition.current.partition]
@@ -41,6 +36,7 @@ module "finding_export" {
 func exportFiles() map[string]string {
 	files := sectoolFiles()
 	files[path.Join(testUsecase, exportFile)] = exportTF
+	files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF
 	files[path.Join(testUsecase, "internal/finding-export", exportModuleMain)] = exportMainTF
 	files[abRegionsPath] = abRegionsTF
 
@@ -58,7 +54,7 @@ func destinationJSON(status, arn string) string {
 	return `{"DestinationId":"p1","DestinationType":"S3","Status":"` + status + `","PublishingFailureStartTimestamp":0,"DestinationProperties":{"DestinationArn":"` + arn + `","KmsKeyArn":"arn:aws:kms:ap-northeast-1:111111111111:key/k"}}`
 }
 
-// exportWorld は、security のアカウントの資格情報で、どのリージョンにも detector d1 と、保管庫へ書き出せている書き出し先 p1 が在る世界。
+// exportWorld は、security のアカウントの資格情報で、どのリージョンにも detector d1 と、GuardDuty の受けの Bucket へ書き出せている書き出し先 p1 が在る世界。
 func exportWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
@@ -68,7 +64,7 @@ func exportWorld(t *testing.T) *fakeAWS {
 		accountIDsParam:     accountIDsOf(t, `{"log-archive":"`+auditLA+`","security":"333333333333"}`),
 		listExportDetectors: ok(`{"DetectorIds":["d1"]}`),
 		listDestinations:    ok(`{"Destinations":[{"DestinationId":"p1","DestinationType":"S3","Status":"PUBLISHING"}]}`),
-		describeDestination: ok(destinationJSON("PUBLISHING", exportVaultARN)),
+		describeDestination: ok(destinationJSON("PUBLISHING", exportDestARN)),
 	})
 }
 
@@ -127,12 +123,72 @@ func Test_readExportRegions(t *testing.T) {
 		_, err := readExportRegions(o)
 		require.ErrorIs(t, err, errDeclShape)
 	})
+
+	t.Run("root のファイルと regions.tf を合わせて module default_regions が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, sectoolRegionsFile)] = ""
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("export.tf にも module default_regions が在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, exportFile)] = sectoolRegionsTF + "\n" + exportTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("module finding_export が export.tf に無く regions.tf に在れば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		files[path.Join(testUsecase, exportFile)] = "locals {}\n"
+		files[path.Join(testUsecase, sectoolRegionsFile)] = sectoolRegionsTF + "\n" + exportTF
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("regions.tf が無ければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		files := exportFiles()
+		delete(files, path.Join(testUsecase, sectoolRegionsFile))
+		o := sectoolOptions()
+		o.readFile = readFiles(files)
+
+		_, err := readExportRegions(o)
+		require.ErrorIs(t, err, errHCL)
+	})
+
+	t.Run("実の宣言（usecases/security-tooling）から使うリージョンを読む", func(t *testing.T) {
+		t.Parallel()
+
+		o := sectoolOptions()
+		o.usecase, o.readFile = realSectoolDir, os.ReadFile
+
+		got, err := readExportRegions(o)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, got)
+	})
 }
 
-func Test_vaultARN(t *testing.T) {
+func Test_destinationBucketARN(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "arn:aws:s3:::tabp-log-archive-audit-222222222222-ap-northeast-1-an", vaultARN("tabp", "222222222222", "ap-northeast-1"))
+	assert.Equal(t, "arn:aws:s3:::tabp-log-archive-audit-gd-222222222222-ap-northeast-1-an", destinationBucketARN("tabp", "222222222222", "ap-northeast-1"))
 }
 
 func Test_exportRegion_healthy(t *testing.T) {
@@ -141,26 +197,27 @@ func Test_exportRegion_healthy(t *testing.T) {
 	one := func(status, arn string) exportRegion {
 		return exportRegion{detectors: []string{"d1"}, destinations: []publishingDestination{{id: "p1", status: status, destinationARN: arn}}}
 	}
-	good := publishingDestination{id: "p1", status: "PUBLISHING", destinationARN: exportVaultARN}
+	good := publishingDestination{id: "p1", status: "PUBLISHING", destinationARN: exportDestARN}
 
 	for name, tc := range map[string]struct {
 		r    exportRegion
 		want bool
 	}{
-		"detector と保管庫への書き出し先が1つずつで PUBLISHING なら真": {one("PUBLISHING", exportVaultARN), true},
+		"detector と受けの Bucket への書き出し先が1つずつで PUBLISHING なら真": {one("PUBLISHING", exportDestARN), true},
 		"detector が無ければ偽":                                    {exportRegion{}, false},
 		"detector が2つなら偽":                                    {exportRegion{detectors: []string{"d1", "d2"}, destinations: []publishingDestination{good}}, false},
 		"書き出し先が無ければ偽":                                        {exportRegion{detectors: []string{"d1"}}, false},
 		"書き出し先が2つなら偽":                                        {exportRegion{detectors: []string{"d1"}, destinations: []publishingDestination{good, good}}, false},
-		"状態が UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY なら偽": {one("UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", exportVaultARN), false},
+		"状態が UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY なら偽": {one("UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", exportDestARN), false},
 		"宛先が Config の受けの Bucket なら偽":                         {one("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-cfg-"+auditLA+"-ap-northeast-1-an"), false},
-		"宛先が別のアカウントの名前の Bucket なら偽":                          {one("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-999999999999-ap-northeast-1-an"), false},
-		"宛先が保管庫の prefix なら偽":                                 {one("PUBLISHING", exportVaultARN+"/x"), false},
+		"宛先が保管庫なら偽":                                          {one("PUBLISHING", "arn:aws:s3:::"+auditBucket), false},
+		"宛先が別のアカウントの名前の Bucket なら偽":                          {one("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-gd-999999999999-ap-northeast-1-an"), false},
+		"宛先が受けの Bucket の prefix なら偽":                         {one("PUBLISHING", exportDestARN+"/x"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tc.want, tc.r.healthy(exportVaultARN))
+			assert.Equal(t, tc.want, tc.r.healthy(exportDestARN))
 		})
 	}
 }
@@ -171,18 +228,18 @@ func Test_readDestination(t *testing.T) {
 	t.Run("状態と宛先と失敗の時刻を読む", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{describeDestination: ok(`{"Status":"UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY","PublishingFailureStartTimestamp":1765000000000,"DestinationProperties":{"DestinationArn":"` + exportVaultARN + `"}}`)})
+		f := newFakeAWS(t, map[string]awsResult{describeDestination: ok(`{"Status":"UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY","PublishingFailureStartTimestamp":1765000000000,"DestinationProperties":{"DestinationArn":"` + exportDestARN + `"}}`)})
 
 		d, err := readDestination(testClient(f), "us-east-1", "d1", "p1")
 		require.NoError(t, err)
-		assert.Equal(t, publishingDestination{id: "p1", status: "UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", destinationARN: exportVaultARN, failureStart: 1765000000000}, d)
+		assert.Equal(t, publishingDestination{id: "p1", status: "UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", destinationARN: exportDestARN, failureStart: 1765000000000}, d)
 		assert.Equal(t, []string{"us-east-1"}, calledRegionsOf(f, describeDestination))
 	})
 
 	t.Run("Status の無い応答は errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{describeDestination: ok(`{"DestinationProperties":{"DestinationArn":"` + exportVaultARN + `"}}`)})
+		f := newFakeAWS(t, map[string]awsResult{describeDestination: ok(`{"DestinationProperties":{"DestinationArn":"` + exportDestARN + `"}}`)})
 
 		_, err := readDestination(testClient(f), "us-east-1", "d1", "p1")
 		require.ErrorIs(t, err, errAWSResponse)
@@ -197,7 +254,7 @@ func Test_readExportRegion(t *testing.T) {
 
 		r, err := readExportRegion(testClient(exportWorld(t)), "ap-northeast-1")
 		require.NoError(t, err)
-		assert.Equal(t, exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{id: "p1", status: "PUBLISHING", destinationARN: exportVaultARN}}}, r)
+		assert.Equal(t, exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{id: "p1", status: "PUBLISHING", destinationARN: exportDestARN}}}, r)
 	})
 
 	t.Run("detector が無ければ書き出し先を読まない", func(t *testing.T) {
@@ -246,12 +303,12 @@ func Test_readExportRegion(t *testing.T) {
 func Test_describeExport(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "ap-northeast-1: GuardDuty の detector が 0 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1"}, exportVaultARN))
-	assert.Equal(t, "ap-northeast-1: 書き出し先が無い", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}}, exportVaultARN))
-	assert.Equal(t, "ap-northeast-1: 書き出し先が 2 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{}, {}}}, exportVaultARN))
-	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が PUBLISHING", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: exportVaultARN}}}, exportVaultARN))
-	assert.Equal(t, "ap-northeast-1: 書き出し先 arn:aws:s3:::other が PUBLISHING（期待する保管庫の ARN と一致しない）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: "arn:aws:s3:::other"}}}, exportVaultARN))
-	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportVaultARN+" が STOPPED（書き出せなくなった時刻 2025-12-06T05:46:40Z）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "STOPPED", destinationARN: exportVaultARN, failureStart: 1765000000000}}}, exportVaultARN))
+	assert.Equal(t, "ap-northeast-1: GuardDuty の detector が 0 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1"}, exportDestARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先が無い", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}}, exportDestARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先が 2 個（1つのはず）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{}, {}}}, exportDestARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportDestARN+" が PUBLISHING", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: exportDestARN}}}, exportDestARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 arn:aws:s3:::other が PUBLISHING（期待する GuardDuty の受けの Bucket の ARN と一致しない）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "PUBLISHING", destinationARN: "arn:aws:s3:::other"}}}, exportDestARN))
+	assert.Equal(t, "ap-northeast-1: 書き出し先 "+exportDestARN+" が STOPPED（書き出せなくなった時刻 2025-12-06T05:46:40Z）", describeExport(exportRegion{region: "ap-northeast-1", detectors: []string{"d1"}, destinations: []publishingDestination{{status: "STOPPED", destinationARN: exportDestARN, failureStart: 1765000000000}}}, exportDestARN))
 }
 
 func Test_checkFindingExport(t *testing.T) {
@@ -265,8 +322,8 @@ func Test_checkFindingExport(t *testing.T) {
 		var out bytes.Buffer
 
 		require.NoError(t, checkFindingExport(exportOptions(), testClient(f), &out))
-		assert.Contains(t, out.String(), "✅ ap-northeast-1: 書き出し先 "+exportVaultARN+" が PUBLISHING")
-		assert.Contains(t, out.String(), "✅ us-east-1: 書き出し先 "+exportVaultARN+" が PUBLISHING")
+		assert.Contains(t, out.String(), "✅ ap-northeast-1: 書き出し先 "+exportDestARN+" が PUBLISHING")
+		assert.Contains(t, out.String(), "✅ us-east-1: 書き出し先 "+exportDestARN+" が PUBLISHING")
 		for _, op := range []string{listExportDetectors, listDestinations, describeDestination} {
 			assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, calledRegionsOf(f, op), op)
 		}
@@ -279,7 +336,7 @@ func Test_checkFindingExport(t *testing.T) {
 
 		f := exportWorld(t)
 		f.responses[strings.Replace(accountIDsParam, ":"+testRegion+":", ":us-east-1:", 1)] = accountIDsOf(t, `{"log-archive":"`+auditLA+`","security":"333333333333"}`)
-		f.responses[describeDestination] = ok(destinationJSON("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-"+auditLA+"-us-east-1-an"))
+		f.responses[describeDestination] = ok(destinationJSON("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-gd-"+auditLA+"-us-east-1-an"))
 		o := exportOptions()
 		o.region = "us-east-1"
 		c := testClient(f)
@@ -338,7 +395,7 @@ func Test_checkFindingExport(t *testing.T) {
 		"書き出し先が無い": {map[string]awsResult{listDestinations: ok(`{"Destinations":[]}`)}, "❌ ap-northeast-1: 書き出し先が無い"},
 		"書き出し先が2つ": {map[string]awsResult{
 			listDestinations: ok(`{"Destinations":[{"DestinationId":"p1"},{"DestinationId":"p2"}]}`),
-			"guardduty describe-publishing-destination --detector-id d1 --destination-id p2": ok(destinationJSON("PUBLISHING", exportVaultARN)),
+			"guardduty describe-publishing-destination --detector-id d1 --destination-id p2": ok(destinationJSON("PUBLISHING", exportDestARN)),
 		}, "❌ ap-northeast-1: 書き出し先が 2 個（1つのはず）"},
 	} {
 		t.Run(name+"なら errNG", func(t *testing.T) {
@@ -361,27 +418,27 @@ func Test_checkFindingExport(t *testing.T) {
 
 		f := exportWorld(t)
 		f.seq = map[string][]awsResult{describeDestination: {
-			ok(destinationJSON("PUBLISHING", exportVaultARN)),
-			ok(destinationJSON("STOPPED", exportVaultARN)),
+			ok(destinationJSON("PUBLISHING", exportDestARN)),
+			ok(destinationJSON("STOPPED", exportDestARN)),
 		}}
 
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkFindingExport(exportOptions(), testClient(f), &out), errNG)
-		assert.Contains(t, out.String(), "✅ ap-northeast-1: 書き出し先 "+exportVaultARN+" が PUBLISHING")
-		assert.Contains(t, out.String(), "❌ us-east-1: 書き出し先 "+exportVaultARN+" が STOPPED")
+		assert.Contains(t, out.String(), "✅ ap-northeast-1: 書き出し先 "+exportDestARN+" が PUBLISHING")
+		assert.Contains(t, out.String(), "❌ us-east-1: 書き出し先 "+exportDestARN+" が STOPPED")
 	})
 
 	t.Run("書き出せていないリージョンが在れば errNG", func(t *testing.T) {
 		t.Parallel()
 
 		f := exportWorld(t)
-		f.responses[describeDestination] = ok(destinationJSON("UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", exportVaultARN))
+		f.responses[describeDestination] = ok(destinationJSON("UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY", exportDestARN))
 
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkFindingExport(exportOptions(), testClient(f), &out), errNG)
-		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 "+exportVaultARN+" が UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY")
+		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 "+exportDestARN+" が UNABLE_TO_PUBLISH_FIX_DESTINATION_PROPERTY")
 	})
 
 	t.Run("読めないリージョンは errNG で、ほかのリージョンへ進む", func(t *testing.T) {
@@ -409,16 +466,16 @@ func Test_checkFindingExport(t *testing.T) {
 		assert.Empty(t, calledRegionsOf(f, listExportDetectors))
 	})
 
-	t.Run("宛先が保管庫でなければ errNG", func(t *testing.T) {
+	t.Run("宛先が GuardDuty の受けの Bucket でなければ errNG", func(t *testing.T) {
 		t.Parallel()
 
 		f := exportWorld(t)
-		f.responses[describeDestination] = ok(destinationJSON("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-999999999999-ap-northeast-1-an"))
+		f.responses[describeDestination] = ok(destinationJSON("PUBLISHING", "arn:aws:s3:::tabp-log-archive-audit-gd-999999999999-ap-northeast-1-an"))
 
 		var out bytes.Buffer
 
 		require.ErrorIs(t, checkFindingExport(exportOptions(), testClient(f), &out), errNG)
-		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 arn:aws:s3:::tabp-log-archive-audit-999999999999-ap-northeast-1-an が PUBLISHING（期待する保管庫の ARN と一致しない）")
+		assert.Contains(t, out.String(), "❌ ap-northeast-1: 書き出し先 arn:aws:s3:::tabp-log-archive-audit-gd-999999999999-ap-northeast-1-an が PUBLISHING（期待する GuardDuty の受けの Bucket の ARN と一致しない）")
 	})
 
 	t.Run("security のアカウントでなければ読まない", func(t *testing.T) {
