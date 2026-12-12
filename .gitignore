@@ -90,3 +90,6 @@ node_modules/
 
 # Codex の作業用 worktree
 .codex/worktrees/
+
+# bootstrap-check が aws へ policy の文書を渡す一時ディレクトリ（中断で残ったときに commit しない）
+.aws-doc-*/
