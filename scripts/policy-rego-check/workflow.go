@@ -50,6 +50,8 @@ var (
 	// artifactKeys は、artifact の step が持ってよい鍵です。download は条件も失敗の無視も持てない。upload の if: は
 	// hardenedAlways に限る。
 	artifactKeys = []string{"name", "uses", "with", "if"}
+	// fixedKeys は、checkout と setup-mise が持ってよい鍵です。条件や失敗の無視で、取得や道具の導入を飛ばさせない。
+	fixedKeys    = []string{"name", "uses", "with"}
 	recoveryKeys = []string{"name", "if", "continue-on-error", "timeout-minutes", "run"}
 	runKeys      = []string{"name", "run", "env"}
 )
@@ -353,6 +355,8 @@ func checkStep(id string, i int, st *yaml.Node, spec stepSpec) []string {
 			if spec.kind == kindUpload && (cond == nil || cond.Value != hardenedAlways) {
 				add("if: は %s に限ります", hardenedAlways)
 			}
+		case kindCheckout, kindMise:
+			violations = append(violations, unknownKeys(st, ks, fixedKeys)...)
 		default:
 			violations = append(violations, unknownKeys(st, ks, usesKeys)...)
 		}

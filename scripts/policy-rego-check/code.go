@@ -151,12 +151,17 @@ func checkFile(rel string, fset *token.FileSet, f *ast.File, module string) ([]s
 		}
 	}
 	execName, osName := "", ""
+	seenImport := map[string]bool{}
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		name := ""
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
+		if (p == "os/exec" || p == "os") && seenImport[p] {
+			violations = append(violations, at(imp)+": "+p+" を2回 import しています（別名で検査を逃れられる）")
+		}
+		seenImport[p] = true
 		switch {
 		case p == "os/exec":
 			if rel != toolFile {
@@ -294,6 +299,9 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 			paramCmd[e] = true
 		}
 	}
+	if tool {
+		violations = append(violations, checkCmdFlow(f, at, execName)...)
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
@@ -333,6 +341,75 @@ func checkExec(f *ast.File, at func(ast.Node) string, execName, osName string, t
 
 		return true
 	})
+
+	return violations
+}
+
+// cmdUses は、output の中で exec.Cmd の引数に使ってよい欄とメソッドです。
+var cmdUses = []string{"Dir", "Stdout", "Stderr", "Run"}
+
+// checkCmdFlow は、tool.go の exec.Cmd の流れを見ます。exec.Command(Context) の戻り値は output の第1引数に直接渡す形
+// だけで、output の中で引数の cmd を使えるのは cmdUses の欄とメソッドだけです。別の関数に渡せば、型も欄の名前も
+// 書かずに中身を書き換えられる。
+func checkCmdFlow(f *ast.File, at func(ast.Node) string, execName string) []string {
+	var violations []string
+	direct := map[ast.Expr]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "output" && len(c.Args) > 0 {
+				direct[c.Args[0]] = true
+			}
+		}
+
+		return true
+	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok && isPkg(sel.X, execName) && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") && !direct[c] {
+			violations = append(violations, at(c)+": exec."+sel.Sel.Name+" の戻り値は output の第1引数に直接渡してください")
+		}
+
+		return true
+	})
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil || fd.Name.Name != "output" || fd.Body == nil {
+			continue
+		}
+		params := map[string]bool{}
+		for _, p := range fd.Type.Params.List {
+			e := p.Type
+			if s, ok := e.(*ast.StarExpr); ok {
+				e = s.X
+			}
+			if sel, ok := e.(*ast.SelectorExpr); !ok || !isPkg(sel.X, execName) || sel.Sel.Name != "Cmd" {
+				continue
+			}
+			for _, name := range p.Names {
+				params[name.Name] = true
+			}
+		}
+		allowed := map[*ast.Ident]bool{}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok && params[id.Name] && slices.Contains(cmdUses, sel.Sel.Name) {
+					allowed[id] = true
+				}
+			}
+
+			return true
+		})
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && params[id.Name] && !allowed[id] {
+				violations = append(violations, at(id)+": output の中で "+id.Name+" を使えるのは "+strings.Join(cmdUses, "・")+" だけです")
+			}
+
+			return true
+		})
+	}
 
 	return violations
 }

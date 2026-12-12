@@ -15,7 +15,11 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-var timeoutLine = regexp.MustCompile(`(?m)^POLICY_TEST_TIMEOUT[ \t]*=[ \t]*([0-9]+(?:ms|s|m))[ \t]*$`)
+var (
+	timeoutLine = regexp.MustCompile(`(?m)^POLICY_TEST_TIMEOUT[ \t]*=[ \t]*([0-9]+(?:ms|s|m))[ \t]*$`)
+	// timeoutAssign は、POLICY_TEST_TIMEOUT へのどの形の代入にも当たる行です（=・:=・::=・?=・+=・!=、override・export）。
+	timeoutAssign = regexp.MustCompile(`(?m)^[ \t]*(?:(?:override|export)[ \t]+)*POLICY_TEST_TIMEOUT[ \t]*(?:::|[:?+!])?=`)
+)
 
 // readTimeout は、timeoutDecl の POLICY_TEST_TIMEOUT の値を返します。行が無いか、値が opa の時間の形（数と ms・s・m）で
 // なければ ErrRead です。
@@ -24,9 +28,13 @@ func readTimeout(root string) (string, error) {
 	if err != nil {
 		return "", xerrors.Wrapf(regotest.ErrRead, "%s: %v", timeoutDecl, err)
 	}
+	// 代入を先に数える。決めた形の行だけを数えると、別の形の代入が make の値を変えても気づかない。
+	if n := len(timeoutAssign.FindAll(raw, -1)); n != 1 {
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s に POLICY_TEST_TIMEOUT の代入がちょうど1つ要ります（%d 行）", timeoutDecl, n)
+	}
 	m := timeoutLine.FindAllSubmatch(raw, -1)
 	if len(m) != 1 {
-		return "", xerrors.Wrapf(regotest.ErrRead, "%s に POLICY_TEST_TIMEOUT = <数>{ms,s,m} の行がちょうど1つ要ります（%d 行）", timeoutDecl, len(m))
+		return "", xerrors.Wrapf(regotest.ErrRead, "%s の POLICY_TEST_TIMEOUT は = <数>{ms,s,m} の形に限ります", timeoutDecl)
 	}
 
 	return string(m[0][1]), nil

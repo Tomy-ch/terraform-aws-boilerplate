@@ -120,6 +120,18 @@ func Test_checkCode(t *testing.T) {
 		"初期化で関数を受け取る関数にコールバックを渡す": {"scripts/lib/helper/helper.go",
 			"package helper\n\nimport \"strings\"\n\nconst X = 1\n\nvar y = strings.Map(func(r rune) rune { return r }, \"x\")\n",
 			"パッケージの変数の初期化で strings.Map を呼べません"},
+		"os/exec を別名で2回 import する": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\t\"os/exec\"\n", "\t\"os/exec\"\n\tx \"os/exec\"\n", 1) + "\nfunc c() { _, _ = output(x.Command(\"terraform\", \"init\"), \"\") }\n",
+			"os/exec を2回 import しています"},
+		"os を別名で2回 import する": {"scripts/lib/helper/helper.go",
+			"package helper\n\nimport (\n\t\"os\"\n\tx \"os\"\n)\n\nconst X = 1\n\nvar _ = os.Args\n\nfunc f() { _, _ = x.StartProcess(\"terraform\", nil, nil) }\n",
+			"os を2回 import しています"},
+		"tool.go が exec.Command の戻り値を output のほかに渡す": {"scripts/policy-rego/tool.go",
+			fixtureTool + "\nfunc c() { keep(exec.Command(\"opa\", \"version\")) }\n\nfunc keep(any) {}\n",
+			"exec.Command の戻り値は output の第1引数に直接渡してください"},
+		"output が cmd を別の関数に渡す": {"scripts/policy-rego/tool.go",
+			strings.Replace(fixtureTool, "\tcmd.Dir = dir\n", "\tcmd.Dir = dir\n\tdecode(cmd)\n", 1) + "\nfunc decode(any) {}\n",
+			"output の中で cmd を使えるのは Dir・Stdout・Stderr・Run だけです"},
 		"Go 以外のビルドの入力を置く": {"scripts/lib/helper/run_amd64.s",
 			"TEXT ·run(SB),$0\n",
 			"scripts/lib/helper/run_amd64.s: Go 以外のビルドの入力は、この検査が読めません"},
@@ -246,7 +258,7 @@ func Test_checkFile(t *testing.T) {
 		t.Parallel()
 		fset, f := parse(t, "package main\n\nimport x \"os/exec\"\n\nfunc f() { _ = x.Command(\"terraform\", \"init\") }\n")
 		violations, _ := checkFile(toolFile, fset, f, "example.com/m")
-		assert.Equal(t, []string{"scripts/policy-rego/tool.go:5: terraform init は起動してよい道具ではありません（opa version・opa test・conftest --version だけ）"}, violations)
+		assert.Contains(t, violations, "scripts/policy-rego/tool.go:5: terraform init は起動してよい道具ではありません（opa version・opa test・conftest --version だけ）")
 	})
 }
 
@@ -389,5 +401,29 @@ func Test_callName(t *testing.T) {
 		assert.Equal(t, "run", callName(ast.NewIdent("run")))
 		assert.Equal(t, "a.b", callName(&ast.SelectorExpr{X: ast.NewIdent("a"), Sel: ast.NewIdent("b")}))
 		assert.Empty(t, callName(&ast.FuncLit{}))
+	})
+}
+
+func Test_checkCmdFlow(t *testing.T) {
+	t.Parallel()
+
+	at := func(ast.Node) string { return "x" }
+
+	t.Run("戻り値を output に直接渡し、output の中で決めた欄とメソッドだけを使えば違反なし", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, fixtureTool)
+		assert.Empty(t, checkCmdFlow(f, at, "exec"))
+	})
+
+	t.Run("exec.Cmd 型でない output の引数は見ない", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\nimport \"os/exec\"\n\nfunc output(cmd *exec.Cmd, dir string) error { cmd.Dir = dir; use(dir); return cmd.Run() }\n\nfunc use(string) {}\n")
+		assert.Empty(t, checkCmdFlow(f, at, "exec"))
+	})
+
+	t.Run("cmd を変数に代入し直すのも違反", func(t *testing.T) {
+		t.Parallel()
+		_, f := parse(t, "package p\n\nimport \"os/exec\"\n\nfunc output(cmd *exec.Cmd) error { c := cmd; return c.Run() }\n")
+		assert.Equal(t, []string{"x: output の中で cmd を使えるのは Dir・Stdout・Stderr・Run だけです"}, checkCmdFlow(f, at, "exec"))
 	})
 }

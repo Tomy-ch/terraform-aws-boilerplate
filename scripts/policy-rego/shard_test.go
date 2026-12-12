@@ -32,10 +32,13 @@ func Test_readTimeout(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"行が無い":    "X = 1\n",
-		"形が違う":    "POLICY_TEST_TIMEOUT = 60\n",
-		"2行ある":    "POLICY_TEST_TIMEOUT = 60s\nPOLICY_TEST_TIMEOUT = 5s\n",
-		"式で組んでいる": "POLICY_TEST_TIMEOUT = $(X)\n",
+		"行が無い":            "X = 1\n",
+		"形が違う":            "POLICY_TEST_TIMEOUT = 60\n",
+		"2行ある":            "POLICY_TEST_TIMEOUT = 60s\nPOLICY_TEST_TIMEOUT = 5s\n",
+		"式で組んでいる":         "POLICY_TEST_TIMEOUT = $(X)\n",
+		"別の形の代入が後にある":     "POLICY_TEST_TIMEOUT = 60s\nPOLICY_TEST_TIMEOUT := 5m\n",
+		"override で上書きする": "POLICY_TEST_TIMEOUT = 60s\noverride POLICY_TEST_TIMEOUT = 5m\n",
+		"?= で置く":          "POLICY_TEST_TIMEOUT ?= 60s\n",
 	} {
 		t.Run(name+"なら ErrRead", func(t *testing.T) {
 			t.Parallel()
