@@ -166,15 +166,16 @@ type margin struct {
 }
 
 // report は、閾値を超えたケースを長い順にすべて、CI なら ::warning:: の注釈、手元なら ⚠️ の行で出し、件数（0件も）を
-// 出します。ci.summary が在れば、同じ件数と一覧を job summary へ追記する。通ったケースに所要を読めないものがあるか、
-// 書けなければ ErrRead です。
+// 出します。ci.summary が在れば、同じ件数と一覧を job summary へ追記する。書けなければ ErrRead です。通ったケースに
+// 所要を読めないものがあれば、読めたケースの超過を出したうえで、その件数も書いて ErrRead を返す（0件と数えない）。
 func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
-	if bad := regotest.Unmeasured(entries); len(bad) > 0 {
-		return xerrors.Wrapf(regotest.ErrRead, "所要を読めないケースが %d 件あり、上限との余裕を数えられません（%s）", len(bad), strings.Join(bad, "、"))
-	}
 	warnAt := m.limit / warnDivisor
 	over := regotest.Over(entries, warnAt)
+	bad := regotest.Unmeasured(entries)
 	head := fmt.Sprintf("上限 %s の 1/%d（%s）を超えたケース: %d 件", m.limit, warnDivisor, warnAt, len(over))
+	if len(bad) > 0 {
+		head += fmt.Sprintf("（ほかに所要を読めないケース %d 件）", len(bad))
+	}
 	for _, e := range over {
 		msg := fmt.Sprintf("%s が %s で、上限 %s の 1/%d（%s）を超えました。テストを分ける対象です", e.CaseName(), shown(e, warnAt), m.limit, warnDivisor, warnAt)
 		if m.ci.annotate {
@@ -184,8 +185,12 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 		}
 	}
 	fmt.Fprintf(w, "%s\n", head)
+	var unmeasured error
+	if len(bad) > 0 {
+		unmeasured = xerrors.Wrapf(regotest.ErrRead, "所要を読めないケースが %d 件あり、上限との余裕を数えきれません（%s）", len(bad), strings.Join(bad, "、"))
+	}
 	if m.ci.summary == "" {
-		return nil
+		return unmeasured
 	}
 	var b strings.Builder
 	// 前の内容が改行で終わっていなくても、見出しを独立させる。
@@ -198,17 +203,17 @@ func (m *margin) report(w io.Writer, entries []regotest.Entry) error {
 	}
 	f, err := os.OpenFile(filepath.Clean(m.ci.summary), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return xerrors.Wrapf(regotest.ErrRead, "job summary: %v", err)
+		return xerrors.Join(unmeasured, xerrors.Wrapf(regotest.ErrRead, "job summary: %v", err))
 	}
 	_, werr := f.WriteString(b.String() + "\n")
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr != nil {
-		return xerrors.Wrapf(regotest.ErrRead, "job summary: %v", werr)
+		return xerrors.Join(unmeasured, xerrors.Wrapf(regotest.ErrRead, "job summary: %v", werr))
 	}
 
-	return nil
+	return unmeasured
 }
 
 // shown は、警告に出す所要です。ミリ秒に丸めると閾値と同じ値に見えるケースは、丸めずに出す。

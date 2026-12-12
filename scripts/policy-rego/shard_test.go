@@ -307,14 +307,19 @@ func Test_margin_report(t *testing.T) {
 		assert.Equal(t, "\n### Rego のテストの所要（shard 1/2）\n\n上限 5m0s の 1/10（30s）を超えたケース: 0 件\n\n", string(raw))
 	})
 
-	t.Run("通ったケースに所要を読めないものがあれば、0件と数えずに ErrRead", func(t *testing.T) {
+	t.Run("通ったケースに所要を読めないものがあれば、読めた超過と件数を出したうえで ErrRead", func(t *testing.T) {
 		t.Parallel()
 		summary := filepath.Join(t.TempDir(), "summary.md")
 		m := &margin{label: "shard 1/2", limit: 300 * time.Second, ci: ciEnv{summary: summary}}
-		err := m.report(&bytes.Buffer{}, parse(t, `[{"package":"data.plan.p_test","name":"test_a"}]`))
+		var w bytes.Buffer
+		err := m.report(&w, parse(t, `[{"package":"data.plan.p_test","name":"test_a"},`+took("test_b", 45_000_000_000)+`]`))
 		require.ErrorIs(t, err, regotest.ErrRead)
 		assert.Contains(t, err.Error(), "plan.p_test.test_a")
-		assert.NoFileExists(t, summary)
+		assert.Contains(t, w.String(), "⚠️ plan.p_test.test_b が 45s で", "読めたケースの超過は出す")
+		raw, rerr := os.ReadFile(filepath.Clean(summary))
+		require.NoError(t, rerr)
+		assert.Contains(t, string(raw), "を超えたケース: 1 件（ほかに所要を読めないケース 1 件）\n")
+		assert.Contains(t, string(raw), "| `plan.p_test.test_b` | 45s |")
 	})
 
 	t.Run("job summary に書けなければ ErrRead", func(t *testing.T) {
