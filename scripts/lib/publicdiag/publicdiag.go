@@ -44,9 +44,9 @@ var grammars = map[string]*regexp.Regexp{
 	"file":    regexp.MustCompile(`^(?:\.\./)*(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.tf$`),
 	"line":    regexp.MustCompile(`^[1-9][0-9]{0,5}$`),
 	"address": addressPattern,
-	// plan の資源の変更の action（Terraform の JSON の plan の actions を `-` でつないだもの）と、before と after で違う最上位の属性の名前。
+	// plan の資源の変更の action（Terraform の JSON の plan の actions を `-` でつないだものと、移動・取り込みだけの変更の move・import）と、before と after で違う最上位の属性の名前。
 	// attributes の長さは maxAttributes で限る。
-	"change":     regexp.MustCompile(`^(?:create|read|update|delete|delete-create|create-delete|forget)$`),
+	"change":     regexp.MustCompile(`^(?:create|read|update|delete|delete-create|create-delete|forget|move|import)$`),
 	"attributes": regexp.MustCompile(`^[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*$`),
 	// Policy の規則の ID と名前空間。
 	"rule":      regexp.MustCompile(`^\[PLAN-[A-Z0-9]+-[0-9]{2}\]$`),

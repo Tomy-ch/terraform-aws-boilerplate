@@ -132,7 +132,7 @@ func TestFormat(t *testing.T) {
 	t.Run("change は plan の actions をつないだ語だけを出す", func(t *testing.T) {
 		t.Parallel()
 
-		for _, change := range []string{"create", "read", "update", "delete", "delete-create", "create-delete", "forget"} {
+		for _, change := range []string{"create", "read", "update", "delete", "delete-create", "create-delete", "forget", "move", "import"} {
 			line, masked := Format(Field{"kind", "change"}, Field{"change", change})
 			assert.Equal(t, "診断: kind=change; change="+change, line)
 			assert.Equal(t, 0, masked)

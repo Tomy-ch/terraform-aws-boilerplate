@@ -172,7 +172,10 @@ func (j *job) drift() error {
 	case 2:
 		j.r.Fail("apply の直後の plan に差分がある（読み戻しが宣言と違う）", replica.ExitFields(code)...)
 
-		return j.driftChanges(planFile)
+		// 差分の資源を読めなくても、判定は差分ありの NG のまま（結果を「判定できない」へ変えない）。
+		if err := j.driftChanges(planFile); err != nil {
+			j.r.Note("保存した plan から差分の資源を読めない")
+		}
 	default:
 		return replica.TerraformFailed(j.r, out, code, "plan")
 	}
@@ -189,11 +192,19 @@ type planChange struct {
 	Before       json.RawMessage `json:"before"`
 	After        json.RawMessage `json:"after"`
 	AfterUnknown json.RawMessage `json:"after_unknown"`
+	Importing    json.RawMessage `json:"importing"`
 }
 
 type planResourceChange struct {
-	Address string      `json:"address"`
-	Change  *planChange `json:"change"`
+	Address         string      `json:"address"`
+	PreviousAddress string      `json:"previous_address"`
+	Change          *planChange `json:"change"`
+}
+
+// planActions は、Terraform の JSON の plan が書く actions の組と、診断の change の欄の語。
+var planActions = map[string]string{
+	"no-op": "", "create": "create", "read": "read", "update": "update", "delete": "delete", "forget": "forget",
+	"delete,create": "delete-create", "create,delete": "create-delete",
 }
 
 // driftChanges は、保存した plan を `terraform show -json` で読み、Terraform の外での変更（kind=drift）と、計画した
@@ -221,47 +232,65 @@ func (j *job) driftChanges(planFile string) error {
 	}
 
 	shown := 0
-	emit := func(kind, address string, c *planChange) error {
-		if c == nil || len(c.Actions) == 0 {
-			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更に actions が無い")
+	// moved は previous_address を持つ変更、resource は output でない変更（output の値の key は属性の名前でない）。
+	emit := func(kind, address string, moved, resource bool, c *planChange) error {
+		if c == nil {
+			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更に change が無い")
 		}
 
-		action := strings.Join(c.Actions, "-")
-		if action == "no-op" {
-			return nil
+		action, ok := planActions[strings.Join(c.Actions, ",")]
+		if !ok {
+			return xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の変更の actions を読めない")
 		}
 
-		attrs, err := changedAttributes(c)
-		if err != nil {
-			return err
+		// actions が no-op でも、移動と取り込みは差分である。
+		if action == "" {
+			switch {
+			case moved:
+				action = "move"
+			case isPresent(c.Importing):
+				action = "import"
+			default:
+				return nil
+			}
 		}
 
-		j.r.Line("", []publicdiag.Field{
+		fields := []publicdiag.Field{
 			{Name: "kind", Value: kind},
 			{Name: "address", Value: publicdiag.MaskAddress(address, func(string) bool { return false })},
 			{Name: "change", Value: action},
-			{Name: "attributes", Value: strings.Join(attrs, ",")},
-		})
+		}
+
+		if resource {
+			attrs, err := changedAttributes(c)
+			if err != nil {
+				return err
+			}
+
+			fields = append(fields, publicdiag.Field{Name: "attributes", Value: strings.Join(attrs, ",")})
+		}
+
+		j.r.Line("", fields)
 		shown++
 
 		return nil
 	}
 
 	for _, rc := range plan.ResourceDrift {
-		if err := emit("drift", rc.Address, rc.Change); err != nil {
+		if err := emit("drift", rc.Address, false, true, rc.Change); err != nil {
 			return err
 		}
 	}
 
 	for _, rc := range plan.ResourceChanges {
-		if err := emit("change", rc.Address, rc.Change); err != nil {
+		if err := emit("change", rc.Address, rc.PreviousAddress != "", true, rc.Change); err != nil {
 			return err
 		}
 	}
 
 	names := slices.Sorted(maps.Keys(plan.OutputChanges))
 	for _, name := range names {
-		if err := emit("change", "output."+name, plan.OutputChanges[name]); err != nil {
+		if err := emit("change", "output."+name, false, false, plan.OutputChanges[name]); err != nil {
 			return err
 		}
 	}
@@ -273,26 +302,27 @@ func (j *job) driftChanges(planFile string) error {
 	return nil
 }
 
-// changedAttributes は、before と after の両方が object のとき、値が違うか after で決まらない最上位の属性の名前を、
-// 名前の順に返します。どちらかが object でない（作成・削除・output）ときは返さない。
+// changedAttributes は、before と after の両方が object のとき、値が違うか、片方にだけ在るか、after で決まらない最上位の
+// 属性の名前を、名前の順に返します。どちらかが object でない（作成・削除）ときは返さない。数は丸めずに比べる。
 func changedAttributes(c *planChange) ([]string, error) {
-	var before, after, unknown map[string]any
-
 	if !isObject(c.Before) || !isObject(c.After) {
 		return nil, nil
 	}
 
-	if err := json.Unmarshal(c.Before, &before); err != nil {
-		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の before")
+	before, err := decodeObject(c.Before, "before")
+	if err != nil {
+		return nil, err
 	}
 
-	if err := json.Unmarshal(c.After, &after); err != nil {
-		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の after")
+	after, err := decodeObject(c.After, "after")
+	if err != nil {
+		return nil, err
 	}
 
+	unknown := map[string]any{}
 	if isObject(c.AfterUnknown) {
-		if err := json.Unmarshal(c.AfterUnknown, &unknown); err != nil {
-			return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の after_unknown")
+		if unknown, err = decodeObject(c.AfterUnknown, "after_unknown"); err != nil {
+			return nil, err
 		}
 	}
 
@@ -306,7 +336,10 @@ func changedAttributes(c *planChange) ([]string, error) {
 	var names []string
 
 	for k := range keys {
-		if !reflect.DeepEqual(before[k], after[k]) || hasTrue(unknown[k]) {
+		b, inBefore := before[k]
+		a, inAfter := after[k]
+
+		if inBefore != inAfter || !reflect.DeepEqual(b, a) || hasTrue(unknown[k]) {
 			names = append(names, k)
 		}
 	}
@@ -314,6 +347,27 @@ func changedAttributes(c *planChange) ([]string, error) {
 	slices.Sort(names)
 
 	return names, nil
+}
+
+// decodeObject は、plan の変更の欄 field の object を、数を json.Number のまま読みます。
+func decodeObject(raw json.RawMessage, field string) (map[string]any, error) {
+	var m map[string]any
+
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+
+	if err := d.Decode(&m); err != nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json の plan の "+field)
+	}
+
+	return m, nil
+}
+
+// isPresent は、plan の欄が在り null でないかを返します。
+func isPresent(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+
+	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
 }
 
 func isObject(raw json.RawMessage) bool {
