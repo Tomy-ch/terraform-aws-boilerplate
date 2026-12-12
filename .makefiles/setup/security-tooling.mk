@@ -40,6 +40,10 @@ setup-security-tooling-export-check:
 setup-security-tooling-macie-check:
 	$(call SETUP_SECTOOL_RUN,sectool-macie-check)
 
+.PHONY: setup-security-tooling-access-analyzer-check ## 3.10: 使うリージョンのそれぞれで、組織の外部アクセスの analyzer が宣言の名前の1つだけで ACTIVE であることを、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-access-analyzer-check:
+	$(call SETUP_SECTOOL_RUN,sectool-access-analyzer-check)
+
 .PHONY: setup-security-tooling-macie-members ## 3.7: 使うリージョンで Macie のメンバーでない、共有の ID の一覧の security のほかのアカウントを、メンバーに足す（PROFILE=<security の break-glass の role の profile>、ORG_PROFILE=<管理アカウントの profile>）
 setup-security-tooling-macie-members:
 	$(call SETUP_SECTOOL_RUN,sectool-macie-members, -org-profile "$$SETUP_ORG_PROFILE")

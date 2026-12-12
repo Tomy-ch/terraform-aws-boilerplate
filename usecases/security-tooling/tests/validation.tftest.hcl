@@ -48,6 +48,18 @@ run "rejects_uppercase_project" {
   expect_failures = [var.project]
 }
 
+# analyzer の名前（<project>-organization-external）は英字で始まるので、project の先頭を英小文字に限る。拒むのは var.project で、
+# 内部 module の名前の validation まで進まない。
+run "rejects_digit_first_project" {
+  command = plan
+
+  variables {
+    project = "1abc"
+  }
+
+  expect_failures = [var.project]
+}
+
 run "rejects_project_with_hyphen" {
   command = plan
 

@@ -3,10 +3,11 @@ variable "project" {
   type        = string
   nullable    = false
 
-  # IAM の role の名前は64文字まで。<project>-security-sec-cloudtrail-logs の固定部は 29 文字。
+  # IAM の role の名前は64文字まで。<project>-security-sec-cloudtrail-logs の固定部は 29 文字。IAM Access Analyzer の analyzer の
+  # 名前（<project>-organization-external）は英字で始まる（account-baseline の project と同じ先頭の規則）。
   validation {
-    condition     = can(regex("^[a-z0-9]{1,35}$", var.project))
-    error_message = "project は英小文字と数字だけの 1-35 文字にしてください。"
+    condition     = can(regex("^[a-z][a-z0-9]{0,34}$", var.project))
+    error_message = "project は英小文字で始まる、英小文字と数字だけの 1-35 文字にしてください。"
   }
 }
 
