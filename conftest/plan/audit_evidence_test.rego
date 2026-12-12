@@ -1203,14 +1203,19 @@ test_violation_guardduty_replication_rule if {
 	}
 }
 
-# 委任管理者が1つに決まらなければ、GuardDuty の複製のルールの prefix を確かめられない。
+# 委任管理者が1つに決まらなければ、GuardDuty の複製のルールの prefix を確かめずに落とす。
 test_violation_guardduty_replication_without_single_account if {
 	other := "arn:aws:guardduty:us-east-1:555555555555:detector/cccc"
-	rcs := replace(
+	two := replace(
 		replace(valid_gd, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector, other]), guardduty_write([detector, other])]))),
 		key_policy([key_admin, key_trail, key_config, key_guardduty([detector, other]), describe_key(["222222222222"])]),
 	)
-	said07(rcs, sprintf("%s が、AWSLogs/<委任管理者>/GuardDuty/ の SSE-KMS の object を保管庫", [decl.guardduty_replication_configuration]))
+	none := replace(valid_full, guardduty_landing_policy(array.concat(guardduty_denies, [guardduty_location([detector])])))
+	every rcs in [two, none] {
+		said07(rcs, sprintf("%s の prefix を決める委任管理者のアカウントが", [decl.guardduty_replication_configuration]))
+	}
+	placeholder := json.patch(guardduty_replication_rule, [{"op": "replace", "path": "/filter/0/prefix", "value": "AWSLogs/<委任管理者>/GuardDuty/"}])
+	said07(replace(two, guardduty_replication([placeholder])), sprintf("%s の prefix を決める委任管理者のアカウントが", [decl.guardduty_replication_configuration]))
 }
 
 test_violation_vault_replication_deny_without_guardduty_prefix if {

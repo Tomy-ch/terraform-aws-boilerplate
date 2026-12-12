@@ -944,18 +944,26 @@ has_size_filter(rule) if {
 }
 
 # GuardDuty の受けの Bucket は、委任管理者の GuardDuty の prefix だけを運ぶ（audit-evidence/ADR-0106 決定3）。委任管理者は、書き込みを
-# 許す detector の ARN のアカウントで、1つに決まらなければ、どの prefix にも当たらない値にして落とす。
+# 許す detector の ARN のアカウントで、1つに決まらなければ複製のルールを確かめずに落とす。
+guardduty_writer_accounts := {split(d, ":")[4] | some d in guardduty_sources(guardduty_body, "s3:putobject")}
+
 guardduty_replication_prefix := sprintf("AWSLogs/%s/GuardDuty/", [account]) if {
-	accounts := {split(d, ":")[4] | some d in guardduty_sources(guardduty_body, "s3:putobject")}
-	count(accounts) == 1
-	some account in accounts
-} else := "AWSLogs/<委任管理者>/GuardDuty/"
+	count(guardduty_writer_accounts) == 1
+	some account in guardduty_writer_accounts
+}
+
+deny contains msg if {
+	after("guardduty_replication_configuration")
+	count(guardduty_writer_accounts) != 1
+	msg := sprintf("[PLAN-AUDIT-07] %s の prefix を決める委任管理者のアカウントが、GuardDuty の書き込みを許す detector から1つに決まりません（%v）", [address("guardduty_replication_configuration"), guardduty_writer_accounts])
+}
 
 deny contains msg if {
 	after("guardduty_replication_configuration")
 	bucket_arn
-	not one_rule(object.get(after("guardduty_replication_configuration"), "rule", []), guardduty_replication_prefix)
-	msg := sprintf("[PLAN-AUDIT-07] %s が、%v の SSE-KMS の object を保管庫 %s へ運び、delete marker を運ばず、metrics を有効にして RTC を使わない1つのルールではありません", [address("guardduty_replication_configuration"), guardduty_replication_prefix, bucket_arn])
+	prefix := guardduty_replication_prefix
+	not one_rule(object.get(after("guardduty_replication_configuration"), "rule", []), prefix)
+	msg := sprintf("[PLAN-AUDIT-07] %s が、%v の SSE-KMS の object を保管庫 %s へ運び、delete marker を運ばず、metrics を有効にして RTC を使わない1つのルールではありません", [address("guardduty_replication_configuration"), prefix, bucket_arn])
 }
 
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
