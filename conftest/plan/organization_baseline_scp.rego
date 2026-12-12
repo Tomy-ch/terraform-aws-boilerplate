@@ -481,8 +481,7 @@ stacksets_exec_protected if {
 	}
 }
 
-# メンバーの IAM Identity Center の role と SAML provider への書き込みの拒否（organization-baseline/ADR-0101 決定5）。PolicyStaging で
-# 試す間は protect-identity-center-roles に、広げた後は protect-governance-roles に在る。
+# メンバーの IAM Identity Center の role と SAML provider への書き込みの拒否（organization-baseline/ADR-0101 決定5）。
 identity_center_resources := {"arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*", "arn:aws:iam::*:saml-provider/AWSSSO_*"}
 
 identity_center_actions := {"iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"}
@@ -491,12 +490,11 @@ deny contains msg if {
 	content("protect-governance-roles")
 	some resource in identity_center_resources
 	not identity_center_protected(resource)
-	msg := sprintf("[PLAN-ORG-16] protect-identity-center-roles か protect-governance-roles に、%s への書き込みの動詞（%v）を条件なしに拒む文がありません", [resource, sort(identity_center_actions)])
+	msg := sprintf("[PLAN-ORG-16] protect-governance-roles に、%s への書き込みの動詞（%v）を条件なしに拒む文がありません", [resource, sort(identity_center_actions)])
 }
 
 identity_center_protected(resource) if {
-	some key in {"protect-identity-center-roles", "protect-governance-roles"}
-	some s in statements(key)
+	some s in statements("protect-governance-roles")
 	s.Effect == "Deny"
 	s.Resource == resource
 	not s.Condition

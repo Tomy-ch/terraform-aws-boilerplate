@@ -17,8 +17,10 @@ versions-check:
 mise-lock:
 	@$(call RUN_SCRIPT_HOST,versions,lock)
 
+## コンテナを経由しない。コンテナの経路は起動の前にイメージを組み直し、その mise install は Dockerfile の写しの
+## mise 本体で mise.toml を読むので、min_version を上げた後は下限で落ちて、写しを直すここまで届かない。
 pin-mise-resolve:
-	@$(call RUN_SCRIPT,pin-mise,resolve)
+	@$(call RUN_SCRIPT_HOST,pin-mise,resolve)
 
 pin-mise-check:
 	@$(call RUN_SCRIPT,pin-mise,check)

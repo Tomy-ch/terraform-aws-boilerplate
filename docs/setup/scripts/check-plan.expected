@@ -141,7 +141,6 @@ add module.organization_baseline.module.organization.aws_organizations_policy.th
 add module.organization_baseline.module.organization.aws_organizations_policy.this["guardduty-enablement"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["inspector-scans"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-governance-roles"]
-add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-identity-center-roles"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-log-vault"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/sandbox"]
@@ -197,7 +196,6 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/security"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/workloads"]
-add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-identity-center-roles/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-log-vault/security"]
 add module.organization_baseline.module.ec2_report.aws_s3_bucket.this
 add module.organization_baseline.module.ec2_report.aws_s3_bucket_public_access_block.this

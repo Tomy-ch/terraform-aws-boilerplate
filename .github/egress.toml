@@ -275,6 +275,9 @@ jobs = ["terraform-test-sandbox.yaml:test-sandbox-image-registry"]
 [root."usecases/account-baseline/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-account-baseline"]
 
+[root."usecases/security-tooling/tests/integration/replica"]
+jobs = ["terraform-test-sandbox.yaml:test-sandbox-security-tooling"]
+
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
@@ -1075,6 +1078,19 @@ extra = [
   "*.s3-control.ap-northeast-1.amazonaws.com",
   "config.ap-northeast-1.amazonaws.com",
   "config.us-east-1.amazonaws.com",
+]
+
+# security-tooling の複製は、EventBridge の rule と target・SQS の dead-letter queue・SNS の Topic・KMS の鍵と alias・CloudWatch の
+# alarm を provider の region に作る。fixture の state は local に置くので、S3 の宛先を許す aws-state は持たせない。
+[job."terraform-test-sandbox.yaml:test-sandbox-security-tooling"]
+classes = ["terraform"]
+extra = [
+  "sts.ap-northeast-1.amazonaws.com",
+  "events.ap-northeast-1.amazonaws.com",
+  "sqs.ap-northeast-1.amazonaws.com",
+  "sns.ap-northeast-1.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
 # 照合（replica-test leftovers）と削除の後の照合（postcheck）は aws CLI で S3・KMS・IAM を読む。掃除の driver
