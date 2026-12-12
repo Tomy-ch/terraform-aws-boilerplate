@@ -96,8 +96,8 @@ func (r simRow) desc() string {
 
 func (r simRow) args(n names) []string {
 	if len(r.docs) > 0 {
-		// --policy-input-list は、文書の文字列を要素とする JSON の配列を1つの引数で受ける。file:// で文書を渡すと、
-		// aws-cli は文字列を1文字ずつの要素に分けて送る。
+		// --policy-input-list は、文書の文字列を要素とする JSON の配列を1つの引数で受ける（文書1つを裸で渡さない）。
+		// 起動の入口（hostAWS）が、この値をファイルに置いて file:// で渡す。
 		list, _ := json.Marshal(r.docs)
 		args := []string{"iam", "simulate-custom-policy", "--policy-input-list", string(list), "--resource-arns", r.resource}
 

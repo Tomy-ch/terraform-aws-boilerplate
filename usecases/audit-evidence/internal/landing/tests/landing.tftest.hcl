@@ -132,6 +132,27 @@ run "replication_rule" {
   }
 }
 
+# 複製と失効のルールを作る順序（audit-evidence/ADR-0106 決定3）を、resource_order の宣言が持つこと。宣言から消すと、HCL の
+# depends_on を外しても検査が赤にならない。
+run "replication_order_declared" {
+  command = plan
+
+  assert {
+    condition = toset([
+      for r in jsondecode(file("${path.module}/../../../../conftest/hcl/resource_order/decl.json")).resource_order_decl.rules : "${r.resource}<-${r.after}"
+      if r.module == "usecases/audit-evidence/internal/landing"
+      ]) == toset([
+      "aws_s3_bucket_replication_configuration.this<-aws_s3_bucket_versioning.this",
+      "aws_s3_bucket_replication_configuration.this<-aws_s3_bucket_public_access_block.this",
+      "aws_s3_bucket_replication_configuration.this<-aws_s3_bucket_ownership_controls.this",
+      "aws_s3_bucket_replication_configuration.this<-aws_s3_bucket_server_side_encryption_configuration.this",
+      "aws_s3_bucket_replication_configuration.this<-aws_s3_bucket_policy.this",
+      "aws_s3_bucket_lifecycle_configuration.this<-aws_s3_bucket_replication_configuration.this",
+    ])
+    error_message = "conftest/hcl/resource_order/decl.json が、受けの Bucket の複製のルールの5つの前と、失効のルールの複製の後の順序を持ちません。"
+  }
+}
+
 run "replication_role" {
   command = apply
 
