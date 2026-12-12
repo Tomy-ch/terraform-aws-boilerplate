@@ -1120,7 +1120,7 @@ test_pass_baseline_stop_follows_project if {
 	baseline_clean(replace_rc(baseline_rcs(statements), change(baseline_address, "aws_organizations_policy", after)))
 }
 
-# 文 i から Action を1つずつ欠くと、その Action だけを名指す 06 と 07 になる。
+# 文 i から Action を1つずつ欠くと、その Action についての 09 の2つ（文の Action の一覧との不一致と、全体での拒否の欠け）だけになる。
 baseline_stop_missing_action(i) if {
 	s := valid_statements[i]
 	every a in s.Action {
@@ -1941,11 +1941,11 @@ detection_macie_action_missing(from, to) if {
 
 macie_half := floor(count(detection_statements[macie_index].Action) / 2)
 
-test_violation_detection_each_macie_action_missing if {
+test_violation_detection_macie_action_missing_first_half if {
 	detection_macie_action_missing(0, macie_half)
 }
 
-test_violation_detection_each_macie_action_missing_rest if {
+test_violation_detection_macie_action_missing_second_half if {
 	detection_macie_action_missing(macie_half, count(detection_statements[macie_index].Action))
 }
 
