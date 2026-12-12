@@ -1962,9 +1962,6 @@ locals {
     { Sid = "EventsListRules", Effect = "Allow", Action = "events:ListRules", Resource = "*", Condition = local.security_tooling_replica_region_condition },
     { Sid = "SqsListQueues", Effect = "Allow", Action = "sqs:ListQueues", Resource = "*", Condition = local.security_tooling_replica_region_condition },
     { Sid = "CreateFindingReplicaTopic", Effect = "Allow", Action = ["sns:CreateTopic", "sns:TagResource"], Resource = local.security_tooling_replica_topic_arn, Condition = local.security_tooling_replica_request_condition },
-    # Topic と alarm の変更と削除の限り方は private_access_integration_pages の SNS の文と同じ。
-    { Sid = "ManageFindingReplicaTopic", Effect = "Allow", Action = ["sns:DeleteTopic", "sns:SetTopicAttributes"], Resource = local.security_tooling_replica_topic_arn, Condition = local.replica_key_tag_condition["security-tooling"] },
-    { Sid = "ReadFindingReplicaTopic", Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = local.security_tooling_replica_topic_arn },
     { Sid = "ManageFindingReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = concat(local.security_tooling_replica_alias_arns, [local.replica_key_arn]) },
     # PutMetricAlarm は既存 alarm を上書きでき、その場合は Tags が無視される。
     {
@@ -1974,8 +1971,16 @@ locals {
       Resource  = local.security_tooling_replica_alarm_arns
       Condition = merge(local.security_tooling_replica_request_condition, { "ForAllValues:StringLike" = { "cloudwatch:AlarmActions" = local.security_tooling_replica_topic_arn } })
     },
-    { Sid = "ManageFindingReplicaAlarms", Effect = "Allow", Action = "cloudwatch:DeleteAlarms", Resource = local.security_tooling_replica_alarm_arns, Condition = local.replica_key_tag_condition["security-tooling"] },
-    { Sid = "ReadFindingReplicaAlarms", Effect = "Allow", Action = "cloudwatch:ListTagsForResource", Resource = local.security_tooling_replica_alarm_arns },
+    # Topic と alarm の変更と削除の限り方は private_access_integration_pages の SNS の文と同じ。頁の長さのため、Topic と alarm を
+    # 1つの文にまとめる。
+    {
+      Sid       = "ManageFindingReplicaTopicAndAlarms"
+      Effect    = "Allow"
+      Action    = ["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"]
+      Resource  = concat([local.security_tooling_replica_topic_arn], local.security_tooling_replica_alarm_arns)
+      Condition = local.replica_key_tag_condition["security-tooling"]
+    },
+    { Sid = "ReadFindingReplicaTopicAndAlarms", Effect = "Allow", Action = ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], Resource = concat([local.security_tooling_replica_topic_arn], local.security_tooling_replica_alarm_arns) },
   ]]
 
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が

@@ -475,12 +475,10 @@ st_page_1 := [
 	{"Sid": "EventsListRules", "Effect": "Allow", "Action": "events:ListRules", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "SqsListQueues", "Effect": "Allow", "Action": "sqs:ListQueues", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	{"Sid": "CreateFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:CreateTopic", "sns:TagResource"], "Resource": st_topic, "Condition": st_request_tags},
-	{"Sid": "ManageFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:DeleteTopic", "sns:SetTopicAttributes"], "Resource": st_topic, "Condition": st_resource_tags},
-	{"Sid": "ReadFindingReplicaTopic", "Effect": "Allow", "Action": ["sns:GetTopicAttributes", "sns:ListTagsForResource"], "Resource": st_topic},
 	{"Sid": "ManageFindingReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-ops-notification", "arn:aws:kms:ap-northeast-1:111111111111:alias/itst*-security-sec-guardduty-dlq", replica_key]},
 	st_create_alarms,
-	{"Sid": "ManageFindingReplicaAlarms", "Effect": "Allow", "Action": "cloudwatch:DeleteAlarms", "Resource": st_alarms, "Condition": st_resource_tags},
-	{"Sid": "ReadFindingReplicaAlarms", "Effect": "Allow", "Action": "cloudwatch:ListTagsForResource", "Resource": st_alarms},
+	{"Sid": "ManageFindingReplicaTopicAndAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"], "Resource": array.concat([st_topic], st_alarms), "Condition": st_resource_tags},
+	{"Sid": "ReadFindingReplicaTopicAndAlarms", "Effect": "Allow", "Action": ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], "Resource": array.concat([st_topic], st_alarms)},
 ]
 
 st_names := ["tabp-sandbox-ci-integration-security-tooling"]
@@ -2760,18 +2758,18 @@ test_violation_st_page_statement_missing if {
 # 変更と削除を資源の tag の対から外す、別の usecase の対にする、読み取りの文へ移す。
 test_violation_st_change_without_resource_tags if {
 	every c in [
-		["ManageFindingReplicaTopic", {"Condition": {}}],
-		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
-		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
-		["ManageFindingReplicaAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
-		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}}}],
-		["ManageFindingReplicaTopic", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
-		["ManageFindingReplicaTopic", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
-		["ManageFindingReplicaAlarms", {"Condition": {}}],
-		["ManageFindingReplicaAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
-		["ReadFindingReplicaTopic", {"Action": ["sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
-		["ReadFindingReplicaTopic", {"Action": ["sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"]}],
-		["ReadFindingReplicaAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource"]}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itst*"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Condition": {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itst*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "security-tooling"}}}],
+		["ManageFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:DeleteAlarms", "sns:DeleteTopic"]}],
+		["ManageFindingReplicaTopicAndAlarms", {"Resource": st_alarms}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:ListTagsForResource", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:SetTopicAttributes"]}],
+		["ReadFindingReplicaTopicAndAlarms", {"Action": ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"]}],
 	] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]
 		msgs := messages_for(st_input(replaced(st_page_1, c[0], set(st, c[1]))))
@@ -2822,10 +2820,10 @@ test_violation_st_page_reaches_resident if {
 		["PutFindingReplicaTarget", "arn:aws:events:ap-northeast-1:111111111111:rule/tabp-security-sec-guardduty"],
 		["ManageFindingReplicaQueue", "arn:aws:sqs:ap-northeast-1:111111111111:tabp-security-sec-guardduty-dlq"],
 		["ManageFindingReplicaQueue", "arn:aws:sqs:ap-northeast-1:111111111111:*"],
-		["ManageFindingReplicaTopic", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
-		["ManageFindingReplicaAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
-		["ReadFindingReplicaTopic", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
-		["ReadFindingReplicaAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
+		["ManageFindingReplicaTopicAndAlarms", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
+		["ManageFindingReplicaTopicAndAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
+		["ReadFindingReplicaTopicAndAlarms", "arn:aws:sns:ap-northeast-1:111111111111:tabp-security-ops-notification"],
+		["ReadFindingReplicaTopicAndAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-security-sec-guardduty-failed"],
 		["ManageFindingReplicaKeyAliases", "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-security-sec-guardduty-dlq"],
 	] {
 		st := [x | some x in st_page_1; x.Sid == c[0]][0]

@@ -293,22 +293,6 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
-          Sid      = "ManageFindingReplicaTopic"
-          Effect   = "Allow"
-          Action   = ["sns:DeleteTopic", "sns:SetTopicAttributes"]
-          Resource = "arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"
-          Condition = {
-            StringLike   = { "aws:ResourceTag/tabp:run" = "itst*" }
-            StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
-          }
-        },
-        {
-          Sid      = "ReadFindingReplicaTopic"
-          Effect   = "Allow"
-          Action   = ["sns:GetTopicAttributes", "sns:ListTagsForResource"]
-          Resource = "arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"
-        },
-        {
           Sid      = "ManageFindingReplicaKeyAliases"
           Effect   = "Allow"
           Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
@@ -327,20 +311,20 @@ run "replica_policies_in_sandbox" {
           }
         },
         {
-          Sid      = "ManageFindingReplicaAlarms"
+          Sid      = "ManageFindingReplicaTopicAndAlarms"
           Effect   = "Allow"
-          Action   = "cloudwatch:DeleteAlarms"
-          Resource = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"]
+          Action   = ["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"]
+          Resource = concat(["arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"])
           Condition = {
             StringLike   = { "aws:ResourceTag/tabp:run" = "itst*" }
             StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
           }
         },
         {
-          Sid      = "ReadFindingReplicaAlarms"
+          Sid      = "ReadFindingReplicaTopicAndAlarms"
           Effect   = "Allow"
-          Action   = "cloudwatch:ListTagsForResource"
-          Resource = [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"]
+          Action   = ["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"]
+          Resource = concat(["arn:aws:sns:ap-northeast-1:111111111111:itst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itst*-security-sec-guardduty-${n}"])
         },
       ]
     }
@@ -1427,11 +1411,6 @@ run "replica_policy_length" {
         StringEquals                = { "aws:RequestTag/tabp:usecase" = "security-tooling" }
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
       }],
-      ["ManageFindingReplicaTopic", "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification", {
-        StringLike   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
-        StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
-      }],
-      ["ReadFindingReplicaTopic", "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification", null],
       ["ManageFindingReplicaKeyAliases", [
         "arn:aws-us-gov:kms:us-isof-south-1:123456789012:alias/itstitst*-security-ops-notification",
         "arn:aws-us-gov:kms:us-isof-south-1:123456789012:alias/itstitst*-security-sec-guardduty-dlq",
@@ -1443,11 +1422,11 @@ run "replica_policy_length" {
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
         "ForAllValues:StringLike"   = { "cloudwatch:AlarmActions" = "arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification" }
       }],
-      ["ManageFindingReplicaAlarms", [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"], {
+      ["ManageFindingReplicaTopicAndAlarms", concat(["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"]), {
         StringLike   = { "aws:ResourceTag/tabp:run" = "itstitst*" }
         StringEquals = { "aws:ResourceTag/tabp:usecase" = "security-tooling" }
       }],
-      ["ReadFindingReplicaAlarms", [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"], null],
+      ["ReadFindingReplicaTopicAndAlarms", concat(["arn:aws-us-gov:sns:us-isof-south-1:123456789012:itstitst*-security-ops-notification"], [for n in ["failed", "dlq-sent", "dlq-failed", "success-rate"] : "arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:itstitst*-security-sec-guardduty-${n}"]), null],
     ]
     error_message = "境界の入力で、security-tooling の頁の Resource と条件が、入力の接頭辞・partition・リージョン・アカウントから組まれていません。"
   }

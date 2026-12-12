@@ -1078,12 +1078,10 @@ page_expected("security-tooling", 0, prefix) := {
 	statement(["sqs:CreateQueue", "sqs:TagQueue"], [queue], req),
 	statement(["sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:SetQueueAttributes"], [queue], {}),
 	statement(["sns:CreateTopic", "sns:TagResource"], [topic], req),
-	statement(["sns:DeleteTopic", "sns:SetTopicAttributes"], [topic], resource_tag_condition("security-tooling", prefix)),
-	statement(["sns:GetTopicAttributes", "sns:ListTagsForResource"], [topic], {}),
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s", [partition, region, account, n]) | some n in [notification, sprintf("%s-dlq", [name])]], [key_arn]), {}),
 	statement(["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, object.union(req, {"ForAllValues:StringLike": {"cloudwatch:AlarmActions": topic}})),
-	statement(["cloudwatch:DeleteAlarms"], alarms, resource_tag_condition("security-tooling", prefix)),
-	statement(["cloudwatch:ListTagsForResource"], alarms, {}),
+	statement(["cloudwatch:DeleteAlarms", "sns:DeleteTopic", "sns:SetTopicAttributes"], array.concat([topic], alarms), resource_tag_condition("security-tooling", prefix)),
+	statement(["cloudwatch:ListTagsForResource", "sns:GetTopicAttributes", "sns:ListTagsForResource"], array.concat([topic], alarms), {}),
 } | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["events:ListRules", "sqs:ListQueues"]} if {
 	req := request_tag_condition("security-tooling", prefix)
 	name := sprintf("%s*-security-sec-guardduty", [prefix])
