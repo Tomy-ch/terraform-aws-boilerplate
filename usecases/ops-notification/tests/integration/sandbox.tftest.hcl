@@ -11,7 +11,7 @@ provider "aws" {
   region = "ap-northeast-1"
 
   default_tags {
-    tags = { "tabp:run" = var.project }
+    tags = { "tabp:run" = var.project, "tabp:usecase" = "ops-notification" }
   }
 }
 
