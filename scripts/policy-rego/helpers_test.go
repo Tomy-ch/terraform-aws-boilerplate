@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,11 @@ const (
 
 func pass(name string) string {
 	return `{"package":"data.plan.p_test","name":"` + name + `","duration":1000000}`
+}
+
+// took は、所要 ns の通ったケースです。
+func took(name string, ns int64) string {
+	return fmt.Sprintf(`{"package":"data.plan.p_test","name":%q,"duration":%d}`, name, ns)
 }
 
 func report(entries ...string) string { return "[" + strings.Join(entries, ",") + "]" }
