@@ -947,7 +947,8 @@ truthy 側へ置く。
 | --- | --- | --- |
 | `go-test.yaml:go-test` | 20 | 実測 約5分 |
 | `terraform-gates.yaml:tf-validate-test` | 45 | 実測 約15分。15 分で打ち切られた run があり、その所要は実測に含まない |
-| `terraform-gates.yaml:tf-policy` | 45 | 実測 約14分 |
+| `terraform-gates.yaml:tf-policy-rego`、`terraform-gates.yaml:tf-policy-plan` | 45 | Rego のテストと plan を1つの job で走らせていたときの実測 約14分 |
+| `terraform-gates.yaml:tf-policy` | 15 | 完了した run がまだ無い（shard の報告を集めるだけの job） |
 | `terraform-gates.yaml:tf-lint` | 15 | 実測 約4分 |
 | `terraform-gates.yaml:tf-fmt-check`、`terraform-gates.yaml:infra-code-gate` | 10 | 実測 3分未満 |
 | `notify.yaml:notify`、`tool-outdated-report.yaml:report`、`partitions-drift-report.yaml:report` | 15 | 実測できる完了 run が無い |

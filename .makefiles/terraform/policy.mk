@@ -39,18 +39,51 @@ else
 tf-policy: tf-policy-plan
 endif
 
-.PHONY: tf-policy-rego
-tf-policy-rego:
+.PHONY: policy-rego-prep
+policy-rego-prep:
 	@$(call RUN_SCRIPT,tf-policy,rego-check -policy $(POLICY_PLAN_DIR))
 	@mkdir -p $(TF_POLICY_INPUT)
 	-@$(GO_TOOL) $(CONFTEST_BIN) --version > $(TF_POLICY_INPUT)/conftest-version.txt
 	-@$(GO_TOOL) $(OPA_BIN) version > $(TF_POLICY_INPUT)/opa-version.txt
 	@$(call RUN_SCRIPT,tf-policy,opa-parity -conftest $(TF_POLICY_INPUT)/conftest-version.txt -opa $(TF_POLICY_INPUT)/opa-version.txt)
+
+.PHONY: tf-policy-rego
+tf-policy-rego: policy-rego-prep
 	-@$(GO_TOOL) $(OPA_BIN) test $(POLICY_PLAN_DIR) $(POLICY_LAYER_DECL) -f json --timeout $(POLICY_TEST_TIMEOUT) > $(TF_POLICY_INPUT)/verify.json
 	@$(call RUN_SCRIPT,tf-policy,verify-result -policy $(POLICY_PLAN_DIR) -report $(TF_POLICY_INPUT)/verify.json)
 
+# CI は Rego のテストを shard に分けて別の runner で走らせ、tf-policy の job で報告を集めて突き合わせる。opa test は CPU で
+# 律速し、1つの runner の中で分けても速くならないため。手元の tf-policy は分けずに1本で走らせる。
+# CI の2つの入口は terraform を走らせない job から呼ぶので、名前を tf- の外に置く。前提を含めて起動するコマンドの形は
+# policy-rego-entry-check が限る（判定は tf-policy entry-check）。
+TF_POLICY_SHARD ?=
+TF_POLICY_REPORTS = $(TF_POLICY_INPUT)/reports
+
+.PHONY: policy-rego-shard ## Rego のテストの1つの shard を走らせ、報告を書く（TF_POLICY_SHARD=<番号>/<本数>。CI 用）
+policy-rego-shard: policy-rego-prep
+	@$(call RUN_SCRIPT,tf-policy,rego-shard -policy $(POLICY_PLAN_DIR) -shard $(TF_POLICY_SHARD) -out $(TF_POLICY_INPUT)/run.txt)
+	@mkdir -p $(TF_POLICY_REPORTS)
+	-@$(GO_TOOL) $(OPA_BIN) test $(POLICY_PLAN_DIR) $(POLICY_LAYER_DECL) -f json --timeout $(POLICY_TEST_TIMEOUT) \
+		--run "$$(cat $(TF_POLICY_INPUT)/run.txt)" > $(TF_POLICY_REPORTS)/verify-$(subst /,-of-,$(TF_POLICY_SHARD)).json
+
+POLICY_REGO_ENTRIES = $(TF_POLICY_INPUT)/entries
+
+.PHONY: policy-rego-entry-check ## CI の Rego の入口が、前提を含めて許した形のコマンドだけを起動するかを検査（CI 用）
+policy-rego-entry-check:
+	@mkdir -p $(POLICY_REGO_ENTRIES)
+	@$(MAKE) --no-print-directory -n policy-rego-shard RUNNER_MODE=host TF_POLICY_SHARD=1/1 > $(POLICY_REGO_ENTRIES)/policy-rego-shard.txt
+	@$(MAKE) --no-print-directory -n policy-rego-verify RUNNER_MODE=host > $(POLICY_REGO_ENTRIES)/policy-rego-verify.txt
+	@$(call RUN_SCRIPT,tf-policy,entry-check -dir $(POLICY_REGO_ENTRIES))
+
+.PHONY: policy-rego-verify ## shard ごとの Rego のテストの報告を集め、宣言と名前で突き合わせる（CI 用）
+policy-rego-verify:
+	@$(call RUN_SCRIPT,tf-policy,verify-result -policy $(POLICY_PLAN_DIR) -report-dir $(TF_POLICY_REPORTS))
+
 .PHONY: tf-policy-plan
-tf-policy-plan: tf-policy-rego tf-init
+tf-policy-plan: tf-policy-rego tf-policy-eval
+
+.PHONY: tf-policy-eval ## reference の plan に Policy を適用する（Rego のテストを除く。CI 用）
+tf-policy-eval: tf-init
 	@$(call BUILD_SCRIPT_HOST,provider-schema)
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))
