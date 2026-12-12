@@ -304,6 +304,22 @@ func Test_execute(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 
+	t.Run("drift で差分の資源を読めなくても、差分ありの1を返し、段の結果も1にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil,
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag), Code: 2},
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"show", "-json", work + "/drift.tfplan"}, Out: "{}"},
+		).withRecord(t, testRecord())
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 1, execute([]string{"drift", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN}, &out, h.d))
+		assert.Equal(t, "1\n", string(h.fs.Files[resultPath("drift")]))
+		assert.Contains(t, out.String(), "❌ apply の直後の plan に差分がある")
+		assert.Contains(t, out.String(), "⚠️ 保存した plan から差分の資源を読めない\n")
+	})
+
 	t.Run("出力を書けなければ2で、段の結果も2にする", func(t *testing.T) {
 		t.Parallel()
 
@@ -744,7 +760,7 @@ func Test_run(t *testing.T) {
 			args: []string{"drift", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 			tf: []replicatest.TFStep{{
 				Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
-				Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag),
+				Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag),
 			}},
 		},
 		"destroy は fixture の destroy から": {
@@ -1041,7 +1057,7 @@ func Test_run_roleARN(t *testing.T) {
 		"apply": {Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}, Err: replica.ErrTerraform},
 		"drift": {
 			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
-			Args: []string{"plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, "-var=project=" + thisRun},
+			Args: []string{"plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, driftPlanFlag, "-var=project=" + thisRun},
 		},
 		"destroy": {
 			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,

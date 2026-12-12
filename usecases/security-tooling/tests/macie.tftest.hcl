@@ -13,12 +13,11 @@ mock_provider "aws" {
 }
 
 variables {
-  project                    = "t4bp"
-  archive                    = { bucket_name = "t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
-  permissions_boundary_arn   = "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling"
-  log_retention_days         = 400
-  notify_topic_arn           = "arn:aws:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"
-  finding_export_bucket_name = "t4bp-log-archive-audit-gd-222222222222-ap-northeast-1-an"
+  project                  = "t4bp"
+  archive                  = { bucket_name = "t4bp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling"
+  log_retention_days       = 400
+  notify_topic_arn         = "arn:aws:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"
 }
 
 run "used_regions" {
