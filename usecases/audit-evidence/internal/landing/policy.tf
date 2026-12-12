@@ -48,8 +48,8 @@ locals {
     Condition   = { ArnEquals = { "aws:PrincipalArn" = g.folder_writer_role_arn } }
   }]
 
-  # 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の4文。Deny は Principal を
-  # GuardDuty に限る（audit-evidence/ADR-0102 決定1・2）。
+  # 文の形は GuardDuty User Guide「Exporting generated findings to Amazon S3」の Bucket Policy の例の、prefix の無い4文。Deny は
+  # Principal を GuardDuty に限る（audit-evidence/ADR-0102 決定1・2）。
   guardduty_statements = flatten([for g in local.guardduty == null ? [] : [local.guardduty] : [
     {
       Sid       = "DenyGuardDutyUnencryptedObjectUploads"
@@ -78,25 +78,12 @@ locals {
         "aws:SourceArn"     = local.detector_arns
       } }
     },
-    # GuardDuty は書き出し先の作成のときに、自分の service principal で HeadBucket を打つ（User Guide の例の外。audit-evidence/ADR-0102）。
-    # HeadBucket は s3:prefix を持たないので、prefix の条件では狭めない。
-    {
-      Sid       = "AWSGuardDutyListBucket"
-      Effect    = "Allow"
-      Principal = { Service = "guardduty.amazonaws.com" }
-      Action    = "s3:ListBucket"
-      Resource  = local.bucket_arn
-      Condition = { StringEquals = {
-        "aws:SourceAccount" = g.account_id
-        "aws:SourceArn"     = local.detector_arns
-      } }
-    },
     {
       Sid       = "AWSGuardDutyWrite"
       Effect    = "Allow"
       Principal = { Service = "guardduty.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${local.bucket_arn}/AWSLogs/${g.account_id}/GuardDuty/*"
+      Resource  = local.objects
       Condition = { StringEquals = {
         "aws:SourceAccount" = g.account_id
         "aws:SourceArn"     = local.detector_arns
