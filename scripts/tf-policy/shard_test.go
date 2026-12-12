@@ -60,55 +60,76 @@ func Test_declaredTests(t *testing.T) {
 	})
 }
 
+func Test_shardClasses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("多い最後の文字から順に、件数の少ない shard へ割り当て、識別子の文字をどれも1つの shard に入れる", func(t *testing.T) {
+		t.Parallel()
+		got := shardClasses(ids("p:test_a", "p:test_ba", "p:test_ca", "p:test_b", "p:test_c"), 2)
+		require.Len(t, got, 2)
+		assert.Contains(t, got[0], "a", "最も多い a は1本目")
+		assert.Contains(t, got[1], "b")
+		assert.Contains(t, got[1], "c", "a の3件に対して、b と c は2本目へ")
+		assert.Equal(t, len(identChars), len(got[0])+len(got[1]))
+		for _, c := range identChars {
+			assert.True(t, strings.ContainsRune(got[0], c) != strings.ContainsRune(got[1], c), "%c はちょうど1つの shard に入る", c)
+		}
+	})
+
+	t.Run("宣言に現れない文字は1本目に置く", func(t *testing.T) {
+		t.Parallel()
+		got := shardClasses(ids("p:test_a", "p:test_b"), 2)
+		assert.Equal(t, "b", got[1])
+		assert.Contains(t, got[0], "Z")
+	})
+}
+
 func Test_assignShards(t *testing.T) {
 	t.Parallel()
 
-	t.Run("並べた順に巡回し、package をまたいでも番号を持ち越す", func(t *testing.T) {
+	t.Run("名前の最後の1文字が属する shard へ割り当てる（package をまたいで同じ文字は同じ shard）", func(t *testing.T) {
 		t.Parallel()
-		got := assignShards(ids("p:test_a", "p:test_b", "p:test_c", "q:test_a", "q:test_b"), 2)
-		assert.Equal(t, [][]testID{ids("p:test_a", "p:test_c", "q:test_b"), ids("p:test_b", "q:test_a")}, got)
+		got := assignShards(ids("p:test_a", "p:test_b", "p:test_c", "q:test_xa", "q:test_xb"), 2)
+		assert.Equal(t, [][]testID{ids("p:test_a", "p:test_c", "q:test_xa"), ids("p:test_b", "q:test_xb")}, got)
 	})
 
-	t.Run("本数がテストより多ければ、余った shard は空", func(t *testing.T) {
+	t.Run("割り当てを合わせると宣言にちょうど一致する", func(t *testing.T) {
 		t.Parallel()
-		got := assignShards(ids("p:test_a"), 3)
-		assert.Equal(t, [][]testID{ids("p:test_a"), nil, nil}, got)
+		all := ids("p:test_a", "p:test_b", "p:test_c", "p:test_d", "q:test_a")
+		for n := 1; n <= 4; n++ {
+			var union []testID
+			for _, s := range assignShards(all, n) {
+				union = append(union, s...)
+			}
+			assert.ElementsMatch(t, all, union, "n=%d", n)
+		}
 	})
 }
 
 func Test_shardRegex(t *testing.T) {
 	t.Parallel()
 
-	all := ids(
-		"plan.a_test:test_x", "plan.a_test:test_xy", "plan.a_test:test_x_y", "plan.a_test:test_x__", "plan.a_test:test_",
-		"plan.ab_test:test_x", "plan.a_testx:test_x", "plan.b_test:test_x", "plan.b_test:test_violation_page_2",
-		"plan.b_test:test_violation_page_23",
-	)
-
-	t.Run("割り当てたテストだけに一致し、名前や package の接頭辞を共有するほかのテストには一致しない", func(t *testing.T) {
+	t.Run("最後の1文字が class に入るテストの完全な名前にだけ一致する", func(t *testing.T) {
 		t.Parallel()
-		for n := 1; n <= 4; n++ {
-			for k, mine := range assignShards(all, n) {
-				if len(mine) == 0 {
-					continue
-				}
-				re := regexp.MustCompile(shardRegex(mine))
-				in := map[testID]bool{}
-				for _, id := range mine {
-					in[id] = true
-				}
-				for _, id := range all {
-					assert.Equal(t, in[id], re.MatchString("data."+id.String()), "n=%d k=%d %s", n, k+1, id)
-				}
-			}
-		}
+		re := regexp.MustCompile(shardRegex("ab"))
+		assert.True(t, re.MatchString("data.plan.p_test.test_xa"))
+		assert.True(t, re.MatchString("data.plan.p_test.test_b"))
+		assert.False(t, re.MatchString("data.plan.p_test.test_c"))
+		assert.False(t, re.MatchString("plan.p_test.test_a"), "opa は data. から照合する")
 	})
 
-	t.Run("data. を除いた名前や、前後に何か付いた名前には一致しない", func(t *testing.T) {
+	t.Run("全 shard の選択式を合わせると、識別子で終わるどの名前にもちょうど1つが一致する", func(t *testing.T) {
 		t.Parallel()
-		re := regexp.MustCompile(shardRegex(ids("plan.a_test:test_x")))
-		for _, s := range []string{"plan.a_test.test_x", "data.plan.a_test.test_x_", "xdata.plan.a_test.test_x", "data.plan.a_testXtest_x"} {
-			assert.False(t, re.MatchString(s), s)
+		classes := shardClasses(ids("p:test_a", "p:test_b", "p:test_c"), 3)
+		for _, c := range identChars {
+			name := "data.plan.p_test.test_" + string(c)
+			hits := 0
+			for _, class := range classes {
+				if regexp.MustCompile(shardRegex(class)).MatchString(name) {
+					hits++
+				}
+			}
+			assert.Equal(t, 1, hits, name)
 		}
 	})
 }
@@ -146,7 +167,7 @@ func Test_runRegoShard(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "run.txt")
 		var w bytes.Buffer
 		require.NoError(t, runRegoShard([]string{"-policy", dir, "-shard", "2/2", "-out", out}, &w))
-		assert.Equal(t, `^data\.(?:plan\.p_test\.test_b)$`, readText(t, out))
+		assert.Equal(t, `^data\..*[b]$`, readText(t, out))
 		assert.Equal(t, "✅ shard 2/2: Rego のテスト 1 件（宣言 3 件）\n", w.String())
 	})
 
@@ -164,15 +185,10 @@ func Test_runRegoShard(t *testing.T) {
 		assert.NoFileExists(t, out)
 	})
 
-	t.Run("選択式が上限を超えたら errShard で、選択式を書かない", func(t *testing.T) {
+	t.Run("本数が宣言のテストより多ければ errNoInput で、選択式を書かない", func(t *testing.T) {
 		t.Parallel()
-		var b strings.Builder
-		for i := range maxShardRegex / 20 {
-			fmt.Fprintf(&b, "test_%020d if true\n", i)
-		}
 		out := filepath.Join(t.TempDir(), "run.txt")
-		err := runRegoShard([]string{"-policy", policy(t, b.String()), "-shard", "1/1", "-out", out}, &bytes.Buffer{})
-		require.ErrorIs(t, err, errShard)
+		require.ErrorIs(t, runRegoShard([]string{"-policy", policy(t, "test_a if true\n"), "-shard", "1/2", "-out", out}, &bytes.Buffer{}), errNoInput)
 		assert.NoFileExists(t, out)
 	})
 
@@ -257,6 +273,18 @@ func Test_readShardReports(t *testing.T) {
 		"割り当てより少ない報告は errFailed": {
 			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a")), "verify-2-of-2.json": shard2}, errFailed, "欠け 1 件、余分 0 件",
 		},
+		"宣言が見落としたテスト（字下げした test_ など）を OPA が走らせれば errFailed": {
+			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_c"), pass("plan.p_test", "test_indented")), "verify-2-of-2.json": shard2}, errFailed, "欠け 0 件、余分 1 件",
+		},
+		"todo_ の skip は割り当てと比べない": {
+			map[string]string{"verify-1-of-2.json": opaReport(pass("plan.p_test", "test_a"), pass("plan.p_test", "test_c"), `{"package":"data.plan.p_test","name":"todo_test_x","skip":true}`), "verify-2-of-2.json": opaReport(pass("plan.p_test", "test_x"))}, errFailed, "shard 2/2 の報告が割り当てと一致しません",
+		},
+		"本数が宣言のテストより多い報告は errRead": {
+			map[string]string{"verify-1-of-4.json": shard1, "verify-2-of-4.json": shard2, "verify-3-of-4.json": shard2, "verify-4-of-4.json": shard2}, errRead, "本数がそろっていません",
+		},
+		"読めない番号の報告は errRead": {
+			map[string]string{"verify-99999999999999999999-of-2.json": shard1}, errRead, "番号か本数を読めません",
+		},
 		"別の本数で割った報告は errFailed": {
 			map[string]string{"verify-1-of-1.json": shard1}, errFailed, "欠け 1 件、余分 0 件",
 		},
@@ -292,12 +320,12 @@ func Test_runVerifyResult_reportDir(t *testing.T) {
 
 	setup := func(t *testing.T, files map[string]string) []string {
 		t.Helper()
-		policy := tree(t, map[string]string{"p.rego": policyOK, "p_test.rego": policyTestOK})
+		policy := tree(t, map[string]string{"p.rego": policyOK, "p_test.rego": "package plan.p_test\n\ntest_pass_a if true\n\ntest_violation_b if true\n"})
 		return []string{"-policy", policy, "-report-dir", tree(t, files)}
 	}
-	// policyTestOK の宣言は test_pass_x と test_violation_x で、2本に割ると1本目が test_pass_x になる。
-	ok1 := opaReport(pass("plan.p_test", "test_pass_x"))
-	ok2 := opaReport(pass("plan.p_test", "test_violation_x"))
+	// 宣言は test_pass_a と test_violation_b で、2本に割ると1本目が test_pass_a、2本目が test_violation_b になる。
+	ok1 := opaReport(pass("plan.p_test", "test_pass_a"))
+	ok2 := opaReport(pass("plan.p_test", "test_violation_b"))
 
 	t.Run("shard の報告を合わせて、宣言の数のテストが通れば成功する", func(t *testing.T) {
 		t.Parallel()
@@ -309,14 +337,14 @@ func Test_runVerifyResult_reportDir(t *testing.T) {
 	t.Run("shard の報告で落ちたテストを名指して errFailed", func(t *testing.T) {
 		t.Parallel()
 		var w bytes.Buffer
-		failed := `[{"package":"data.plan.p_test","name":"test_violation_x","fail":true}]`
+		failed := `[{"package":"data.plan.p_test","name":"test_violation_b","fail":true}]`
 		require.ErrorIs(t, runVerifyResult(setup(t, map[string]string{"verify-1-of-2.json": ok1, "verify-2-of-2.json": failed}), &w), errFailed)
-		assert.Contains(t, w.String(), "  plan.p_test.test_violation_x\n")
+		assert.Contains(t, w.String(), "  plan.p_test.test_violation_b\n")
 	})
 
 	t.Run("skip のケースは通った数に入れず errFailed", func(t *testing.T) {
 		t.Parallel()
-		skipped := `[{"package":"data.plan.p_test","name":"test_violation_x","skip":true}]`
+		skipped := `[{"package":"data.plan.p_test","name":"test_violation_b","skip":true}]`
 		require.ErrorIs(t, runVerifyResult(setup(t, map[string]string{"verify-1-of-2.json": ok1, "verify-2-of-2.json": skipped}), &bytes.Buffer{}), errFailed)
 	})
 
@@ -349,44 +377,6 @@ func Test_compareTestID(t *testing.T) {
 		assert.Negative(t, compareTestID(testID{"a", "test_z"}, testID{"b", "test_a"}))
 		assert.Positive(t, compareTestID(testID{"a", "test_b"}, testID{"a", "test_a"}))
 		assert.Zero(t, compareTestID(testID{"a", "test_a"}, testID{"a", "test_a"}))
-	})
-}
-
-func Test_nameTrie(t *testing.T) {
-	t.Parallel()
-
-	t.Run("_ で区切った語の共通の接頭辞をまとめ、どの名前にも完全に一致する", func(t *testing.T) {
-		t.Parallel()
-		names := []string{"test_violation_a", "test_violation_b", "test_pass_a"}
-		expr := nameTrie(names)
-		assert.Equal(t, `test_(?:pass_a|violation_(?:a|b))`, expr)
-		re := regexp.MustCompile("^" + expr + "$")
-		for _, n := range names {
-			assert.True(t, re.MatchString(n), n)
-		}
-		assert.False(t, re.MatchString("test_violation_c"))
-	})
-
-	t.Run("ある名前がほかの名前の接頭辞でも、両方に一致する", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, `test_(?:|a)`, nameTrie([]string{"test_", "test_a"}))
-	})
-}
-
-func Test_trieNode_regex(t *testing.T) {
-	t.Parallel()
-
-	t.Run("枝が1つなら括弧で囲まず、終わりと枝が並べば空の選択肢を先に置く", func(t *testing.T) {
-		t.Parallel()
-		leaf := &trieNode{end: true, next: map[string]*trieNode{}}
-		assert.Equal(t, "a", (&trieNode{next: map[string]*trieNode{"a": leaf}}).regex())
-		assert.Equal(t, "(?:|a)", (&trieNode{end: true, next: map[string]*trieNode{"a": leaf}}).regex())
-	})
-
-	t.Run("語の中の正規表現の記号を逃がす", func(t *testing.T) {
-		t.Parallel()
-		leaf := &trieNode{end: true, next: map[string]*trieNode{}}
-		assert.Equal(t, `a\.b`, (&trieNode{next: map[string]*trieNode{"a.b": leaf}}).regex())
 	})
 }
 

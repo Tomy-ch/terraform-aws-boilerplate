@@ -548,7 +548,9 @@ jobs:
         run: echo "nproc=$(nproc) $(grep -m1 'model name' /proc/cpuinfo)"
 
       - name: Check that the Rego entries run only the allowed commands
-        run: make policy-rego-entry-check RUNNER_MODE=host
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: make policy-rego-entry-check TF_POLICY_SHARD="$SHARD" RUNNER_MODE=host
 
       - name: Run the shard of the Rego tests
         env:

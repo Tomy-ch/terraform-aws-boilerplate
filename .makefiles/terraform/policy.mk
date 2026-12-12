@@ -68,22 +68,21 @@ policy-rego-shard: policy-rego-prep
 
 POLICY_REGO_ENTRIES = $(TF_POLICY_INPUT)/entries
 
-.PHONY: policy-rego-entry-check ## CI の Rego の入口が、前提を含めて許した形のコマンドだけを起動するかを検査（CI 用）
+.PHONY: policy-rego-entry-check ## CI の Rego の入口が、前提を含めて許した形のコマンドだけを起動するかを検査（TF_POLICY_SHARD はその job の値。CI 用）
 policy-rego-entry-check:
 	@mkdir -p $(POLICY_REGO_ENTRIES)
-	@$(MAKE) --no-print-directory -n policy-rego-shard RUNNER_MODE=host TF_POLICY_SHARD=1/1 > $(POLICY_REGO_ENTRIES)/policy-rego-shard.txt
+	@$(MAKE) --no-print-directory -n policy-rego-shard RUNNER_MODE=host TF_POLICY_SHARD=$(or $(TF_POLICY_SHARD),1/1) > $(POLICY_REGO_ENTRIES)/policy-rego-shard.txt
 	@$(MAKE) --no-print-directory -n policy-rego-verify RUNNER_MODE=host > $(POLICY_REGO_ENTRIES)/policy-rego-verify.txt
-	@$(call RUN_SCRIPT,tf-policy,entry-check -dir $(POLICY_REGO_ENTRIES))
+	@$(call RUN_SCRIPT,tf-policy,entry-check -dir $(POLICY_REGO_ENTRIES) -makefile .makefiles/terraform/policy.mk -makefile .makefiles/runner.mk)
 
 .PHONY: policy-rego-verify ## shard ごとの Rego のテストの報告を集め、宣言と名前で突き合わせる（CI 用）
 policy-rego-verify:
 	@$(call RUN_SCRIPT,tf-policy,verify-result -policy $(POLICY_PLAN_DIR) -report-dir $(TF_POLICY_REPORTS))
 
-.PHONY: tf-policy-plan
-tf-policy-plan: tf-policy-rego tf-policy-eval
-
-.PHONY: tf-policy-eval ## reference の plan に Policy を適用する（Rego のテストを除く。CI 用）
-tf-policy-eval: tf-init
+# reference の plan への適用。手元の tf-policy-plan は Rego のテストと init の両方の後に走らせる（-j2 で Rego のテストと
+# 並べると、ホストとツールランナーが同じ tmp/bin の道具を建て合う）。CI は Rego のテストを別の job で走らせ、tf-policy-eval
+# を呼ぶ。
+define TF_POLICY_EVAL
 	@$(call BUILD_SCRIPT_HOST,provider-schema)
 	@PATH="$(CURDIR)/$(SCRIPT_BIN):$$PATH" $(call RUN_SCRIPT_HOST,tf-policy,plan -base "$(TF_BASE)" -data "$(TF_GATES_DATA)" -out "$(TF_POLICY_INPUT)/run" $(TF_POLICY_CANARY_FLAGS))
 	@$(call RUN_SCRIPT,tf-policy,extract -out "$(TF_POLICY_INPUT)/run" -decl $(POLICY_PLAN_DECL))
@@ -91,3 +90,12 @@ tf-policy-eval: tf-init
 	-@$(GO_TOOL) $(CONFTEST_BIN) test --combine --all-namespaces --no-color -o json --policy $(POLICY_PLAN_DIR) --data $(POLICY_PLAN_DECL) --data $(POLICY_LAYER_DECL) \
 		--data "$(TF_POLICY_INPUT)/provider-schema.json" "$(TF_POLICY_INPUT)/run/inputs" > "$(TF_POLICY_INPUT)/result.json"
 	@$(call RUN_SCRIPT,tf-local,policy-result -policy $(POLICY_PLAN_DIR) $(TF_POLICY_INPUT)/result.json)
+endef
+
+.PHONY: tf-policy-plan
+tf-policy-plan: tf-policy-rego tf-init
+	$(TF_POLICY_EVAL)
+
+.PHONY: tf-policy-eval ## reference の plan に Policy を適用する（Rego のテストを除く。CI 用）
+tf-policy-eval: tf-init
+	$(TF_POLICY_EVAL)

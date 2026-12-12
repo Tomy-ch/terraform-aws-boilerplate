@@ -15,13 +15,6 @@ import (
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// errShard は、shard の選択式を組めないことを表します。検査の落ちではないので、終了コードは 2 です。
-var errShard = xerrors.New("shard を組めません")
-
-// maxShardRegex は、選択式の長さの上限です。選択式は opa test の1つの引数で渡り、Linux は1つの引数を 128KiB までに
-// 限る（MAX_ARG_STRLEN）。上限を超えたら、黙って切り詰めずに落とし、shard の数を増やさせる。
-const maxShardRegex = 120 * 1024
-
 // testID は、Rego のテストの完全な名前です。pkg は `data.` を除いた package です。
 type testID struct {
 	pkg  string
@@ -69,80 +62,56 @@ func declaredTests(files []regoFile) ([]testID, error) {
 	return ids, nil
 }
 
-// assignShards は、並べたテストを n 本の shard へ、先頭から順に巡回して割り当てます。package の中のテストも
-// 隣どうしが別の shard へ行くので、重い package が1本に偏らない。重さの表は持たない。
+// identChars は、Rego の識別子に使える文字です。テストの名前の最後の1文字は、必ずこのどれかになる。
+const identChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+
+// shardClasses は、テストの名前の最後の1文字で shard を分けるときの、shard ごとの文字の集合を返します。宣言の中で
+// 多い文字から順に、件数の少ない shard へ割り当て、宣言に現れない文字は1本目に置く。どの文字もどれか1つの shard に
+// 入るので、宣言の数え方が見落としたテストも、OPA が認識すればどれかの shard で走り、集める側で割り当てに無いものとして
+// 落ちる。宣言の一覧で選ぶと、その一覧に無いテストはどの shard でも走らない。重さの表は持たない。
+func shardClasses(ids []testID, n int) []string {
+	count := map[byte]int{}
+	for _, id := range ids {
+		count[id.name[len(id.name)-1]]++
+	}
+	chars := []byte(identChars)
+	slices.SortStableFunc(chars, func(a, b byte) int { return count[b] - count[a] })
+	load := make([]int, n)
+	classes := make([][]byte, n)
+	for _, c := range chars {
+		k := 0
+		if count[c] > 0 {
+			k = slices.Index(load, slices.Min(load))
+		}
+		load[k] += count[c]
+		classes[k] = append(classes[k], c)
+	}
+	out := make([]string, n)
+	for k, c := range classes {
+		slices.Sort(c)
+		out[k] = string(c)
+	}
+
+	return out
+}
+
+// assignShards は、宣言のテストを、名前の最後の1文字が属する shard へ割り当てます。
 func assignShards(ids []testID, n int) [][]testID {
+	classes := shardClasses(ids, n)
 	shards := make([][]testID, n)
-	for i, id := range ids {
-		shards[i%n] = append(shards[i%n], id)
+	for _, id := range ids {
+		last := id.name[len(id.name)-1]
+		k := slices.IndexFunc(classes, func(c string) bool { return strings.IndexByte(c, last) >= 0 })
+		shards[k] = append(shards[k], id)
 	}
 
 	return shards
 }
 
-// shardRegex は、ids だけに一致し、ほかのどのテストにも一致しない、opa test --run の選択式を返します。opa は
-// `data.<package>.<name>` と照合する。名前は `_` で区切った語の木にまとめ、式を短くする。
-func shardRegex(ids []testID) string {
-	byPkg := map[string][]string{}
-	var pkgs []string
-	for _, id := range ids {
-		if _, ok := byPkg[id.pkg]; !ok {
-			pkgs = append(pkgs, id.pkg)
-		}
-		byPkg[id.pkg] = append(byPkg[id.pkg], id.name)
-	}
-	slices.Sort(pkgs)
-	alts := make([]string, 0, len(pkgs))
-	for _, p := range pkgs {
-		alts = append(alts, regexp.QuoteMeta(p)+`\.`+nameTrie(byPkg[p]))
-	}
-
-	return `^data\.(?:` + strings.Join(alts, "|") + `)$`
-}
-
-var nameToken = regexp.MustCompile(`[^_]+_?|_`)
-
-type trieNode struct {
-	end  bool
-	next map[string]*trieNode
-}
-
-func nameTrie(names []string) string {
-	root := &trieNode{next: map[string]*trieNode{}}
-	for _, n := range names {
-		node := root
-		for _, tok := range nameToken.FindAllString(n, -1) {
-			child, ok := node.next[tok]
-			if !ok {
-				child = &trieNode{next: map[string]*trieNode{}}
-				node.next[tok] = child
-			}
-			node = child
-		}
-		node.end = true
-	}
-
-	return root.regex()
-}
-
-func (n *trieNode) regex() string {
-	keys := make([]string, 0, len(n.next))
-	for k := range n.next {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var alts []string
-	if n.end {
-		alts = append(alts, "")
-	}
-	for _, k := range keys {
-		alts = append(alts, regexp.QuoteMeta(k)+n.next[k].regex())
-	}
-	if len(alts) == 1 {
-		return alts[0]
-	}
-
-	return "(?:" + strings.Join(alts, "|") + ")"
+// shardRegex は、名前の最後の1文字が class に入るテストに一致する、opa test --run の選択式を返します。opa は
+// `data.<package>.<name>` と照合する。class は識別子の文字だけなので、括弧の中で逃がす文字は無い。
+func shardRegex(class string) string {
+	return `^data\..*[` + class + `]$`
 }
 
 // parseShard は、`<index>/<total>` を読みます。
@@ -181,14 +150,14 @@ func runRegoShard(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if n > len(ids) {
+		return xerrors.Wrapf(errNoInput, "shard の本数 %d が、宣言の Rego のテスト %d 件より多い（%s）", n, len(ids), *policy)
+	}
 	mine := assignShards(ids, n)[k-1]
 	if len(mine) == 0 {
 		return xerrors.Wrapf(errNoInput, "shard %d/%d に割り当てる Rego のテストがありません（宣言 %d 件、%s）", k, n, len(ids), *policy)
 	}
-	expr := shardRegex(mine)
-	if len(expr) > maxShardRegex {
-		return xerrors.Wrapf(errShard, "shard %d/%d の選択式が %d バイトで、上限の %d バイトを超えます。shard の本数を増やしてください", k, n, len(expr), maxShardRegex)
-	}
+	expr := shardRegex(shardClasses(ids, n)[k-1])
 	if err := os.WriteFile(filepath.Clean(*out), []byte(expr), 0o600); err != nil {
 		return xerrors.Wrapf(errRead, "%s: %v", *out, err)
 	}
@@ -200,7 +169,7 @@ func runRegoShard(args []string, w io.Writer) error {
 var shardReport = regexp.MustCompile(`^verify-([0-9]+)-of-([0-9]+)\.json$`)
 
 // readShardReports は、dir の下の shard ごとの報告を読み、合わせた要素を返します。報告は verify-<番号>-of-<本数>.json の
-// 名前で、本数がそろい、番号が 1 から本数まで1つずつあることを求めます。各報告は0件であってはならず、報告したテストの
+// 名前で、本数がそろい（宣言のテストの数を超えない）、番号が 1 から本数まで1つずつあることを求めます。各報告は0件であってはならず、報告したテストの
 // 集合が、宣言 ids をその本数で割り当てたときのその shard の集合と一致しなければなりません。同じテストが2回報告され
 // ても落とします。件数だけの突き合わせでは、欠けた1件と余分な1件が打ち消し合って通るため、名前で突き合わせる。
 func readShardReports(dir string, ids []testID, w io.Writer) ([]verifyEntry, error) {
@@ -215,12 +184,15 @@ func readShardReports(dir string, ids []testID, w io.Writer) ([]verifyEntry, err
 		if e.IsDir() || m == nil {
 			return nil, xerrors.Wrapf(errRead, "%s: shard の報告でないものがあります: %s", dir, e.Name())
 		}
-		k, _ := strconv.Atoi(m[1])
-		n, _ := strconv.Atoi(m[2])
+		k, errK := strconv.Atoi(m[1])
+		n, errN := strconv.Atoi(m[2])
+		if errK != nil || errN != nil {
+			return nil, xerrors.Wrapf(errRead, "%s: shard の番号か本数を読めません: %s", dir, e.Name())
+		}
 		if total == 0 {
 			total = n
 		}
-		if n != total || k < 1 || k > n {
+		if n != total || k < 1 || k > n || n > len(ids) {
 			return nil, xerrors.Wrapf(errRead, "%s: shard の本数がそろっていません: %s", dir, e.Name())
 		}
 		if _, dup := paths[k]; dup {
@@ -263,7 +235,10 @@ func readShardReports(dir string, ids []testID, w io.Writer) ([]verifyEntry, err
 				return nil, xerrors.Wrapf(errFailed, "テスト %s が shard %d と %d の両方で報告されました", id, prev, k)
 			}
 			seen[id] = k
-			got = append(got, id)
+			// skip（todo_ の名前）は宣言に数えないので、割り当てと比べない。通った数にも入らない（judgeEntries）。
+			if !e.Skip {
+				got = append(got, id)
+			}
 		}
 		slices.SortFunc(got, compareTestID)
 		if missing, extra := diffTestIDs(want[k-1], got); len(missing)+len(extra) > 0 {
