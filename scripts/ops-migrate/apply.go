@@ -5,11 +5,14 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"time"
 
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"terraform-aws-boilerplate/scripts/lib/cientry"
 	"terraform-aws-boilerplate/scripts/lib/ghactions"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -79,19 +82,24 @@ func (f applyFlags) validate() error {
 		return xerrors.Wrap(errUsage, "-run-id の形が誤っています")
 	case f.ApproveRunID != "" && !runIDPattern.MatchString(f.ApproveRunID):
 		return xerrors.Wrap(errUsage, "-approve-run-id の形が誤っています")
+	case f.ApproveRunID != "" && cientry.OpsMergeApproved(f.Env):
+		// 黙って捨てると、渡した側は再確認を照らしたと読み違える。
+		return xerrors.Wrap(errUsage, "-approve-run-id は、デプロイブランチの merge を承認とする env では受けません")
 	}
 
 	return nil
 }
 
-// applyContext は、apply が照らし終えた manifest と、それを実行する session の口です。
+// applyContext は、apply が照らし終えた manifest と、それを実行する session の口です。deployRef は、デプロイブランチの
+// merge を承認とする env の、宣言のデプロイブランチの完全な ref です（ほかの env では空）。
 type applyContext struct {
-	api ghactions.API
-	ctl loadedControl
-	s   session
-	svc services
-	lg  ledger
-	m   manifest
+	api       ghactions.API
+	ctl       loadedControl
+	s         session
+	svc       services
+	lg        ledger
+	m         manifest
+	deployRef string
 }
 
 // openApply は、role を引き受け、token の claim を照らし、版 ID で読んだ manifest を digest・実行の値・行と制御ファイル
@@ -104,6 +112,11 @@ func openApply(ctx context.Context, f applyFlags, workdir string, d deps) (apply
 	}
 	if a.ctl, err = loadControl(workdir, f.Control, d.now()); err != nil {
 		return applyContext{}, err
+	}
+	if cientry.OpsMergeApproved(f.Env) {
+		if a.deployRef, err = deployRef(workdir, f.Env); err != nil {
+			return applyContext{}, err
+		}
 	}
 	mechanism, err := d.selfDigest()
 	if err != nil {
@@ -140,11 +153,11 @@ func openApply(ctx context.Context, f applyFlags, workdir string, d deps) (apply
 // claimAttempt は、承認を組み、試行の記録を照らしてから、次の試行の番号を `If-None-Match: *` の開始の記録で取り、
 // 試行の承認の記録を置きます。番号と、それまでの記録を返す。
 func claimAttempt(ctx context.Context, f applyFlags, d deps, a applyContext) (int, []attemptLog, error) {
-	rec, err := buildApproval(a.api, a.m, f.Digest, f.VersionID, f.Env, f.Repository, f.RunID, f.ApproveRunID)
+	rec, err := buildApproval(a.api, a.m, f.Digest, f.VersionID, f.Env, f.Repository, f.RunID, f.ApproveRunID, a.s.Claims, a.deployRef)
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := checkApproval(rec, a.m, f.Digest, f.VersionID, f.Env); err != nil {
+	if err := checkApproval(rec, a.m, f.Digest, f.VersionID, f.Env, a.deployRef); err != nil {
 		return 0, nil, err
 	}
 	approvalBody, err := canonicalJSON(rec)
@@ -155,7 +168,7 @@ func claimAttempt(ctx context.Context, f applyFlags, d deps, a applyContext) (in
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := validateHistory(hist, a.m, f.Digest, f.VersionID, f.Env); err != nil {
+	if err := validateHistory(hist, a.m, f.Digest, f.VersionID, f.Env, a.deployRef); err != nil {
 		return 0, nil, err
 	}
 	k, err := nextAttempt(hist, d.now())
@@ -186,10 +199,12 @@ func claimAttempt(ctx context.Context, f applyFlags, d deps, a applyContext) (in
 }
 
 // checkClaims は、STS が受け付けた OIDC token の claim が、この起動の run と repository の、run の初回の試行のもので、
-// environment の claim が在れば `<env>-ops-apply` であることを確かめます。違えば errNotApproved です。run の再実行は、
-// 承認の記録と試行の記録を前の試行と分けられないので受けない（ADR-0606 決定12）。
+// environment の claim が `<env>-ops-apply` であることを確かめます。environment の claim の欠けは、承認者を持つ env でだけ
+// 受ける（デプロイブランチの merge を承認とする env では、environment の claim が承認の根拠の1つになる）。違えば
+// errNotApproved です。run の再実行は、承認の記録と試行の記録を前の試行と分けられないので受けない（ADR-0606 決定12）。
 func checkClaims(c oidcClaims, f applyFlags) error {
-	if c.RunID != f.RunID || c.Repository != f.Repository || (c.Environment != "" && c.Environment != f.Env+"-ops-apply") {
+	envOK := c.Environment == f.Env+"-ops-apply" || (c.Environment == "" && !cientry.OpsMergeApproved(f.Env))
+	if c.RunID != f.RunID || c.Repository != f.Repository || !envOK {
 		return xerrors.Wrap(errNotApproved, "引き受けた session の OIDC の claim が、起動の run・repository・environment と違います")
 	}
 	if c.RunAttempt != "1" {
@@ -197,6 +212,21 @@ func checkClaims(c oidcClaims, f applyFlags) error {
 	}
 
 	return nil
+}
+
+// deployRef は、workdir の分岐のパターンの宣言（branchdecl.File）から、env のデプロイブランチの完全な ref を引きます。
+// 宣言を読めなければ errRead、env のデプロイブランチが無ければ errNotApproved です。
+func deployRef(workdir, env string) (string, error) {
+	b, err := branchdecl.Read(filepath.Join(workdir, branchdecl.File))
+	if err != nil {
+		return "", xerrors.Wrapf(errRead, "%s: %v", branchdecl.File, err)
+	}
+	d, ok := b.DeployForEnv(env)
+	if !ok {
+		return "", xerrors.Wrapf(errNotApproved, "%s に env %s のデプロイブランチがありません", branchdecl.File, env)
+	}
+
+	return "refs/heads/" + d.Branch, nil
 }
 
 // GitHub API の接続先を `https://api.github.com` に固定し、トークンを同じ origin の外へ送らない。
@@ -269,6 +299,9 @@ func checkLines(m manifest, rules []compiledRule, env string, now time.Time) err
 
 // checkLine は、manifest の1行を、planner が組む形と、制御ファイルの phase: apply の照合に照らします。
 func checkLine(l manifestLine, rules []compiledRule, env string, now time.Time) error {
+	if l.Action == actionApprove && cientry.OpsMergeApproved(env) {
+		return xerrors.Wrap(errMergeApprove, "manifest に approve の行があります")
+	}
 	op, err := parseLine(l.Argv)
 	if err != nil {
 		return xerrors.Wrap(errMismatch, "manifest の argv が型付きの書き込みの操作の形ではありません")

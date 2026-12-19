@@ -1064,15 +1064,12 @@ classes = ["mise", "aws-state"]
 [job."terraform-unlock-dev.yaml:unlock-dev-workload"]
 classes = ["mise", "aws-state"]
 
-# ops-migrate の job（README.md の「ops-migrate の job」）。資格情報は ops-migrate が引き受け、approve の job は資格情報を持たない。
+# ops-migrate の job（README.md の「ops-migrate の job」）。資格情報は ops-migrate が引き受ける。
 [job."ops-migrate-dev.yaml:ops-infra-code-gate"]
 classes = ["mise"]
 
 [job."ops-migrate-dev.yaml:plan"]
 classes = ["go", "aws-ops"]
-
-[job."ops-migrate-dev.yaml:approve"]
-classes = []
 
 [job."ops-migrate-dev.yaml:apply"]
 classes = ["go", "aws-ops"]

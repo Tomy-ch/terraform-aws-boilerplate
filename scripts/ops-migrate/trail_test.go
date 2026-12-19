@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,11 +16,13 @@ import (
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
 )
 
 const (
-	planKey  = "AK-proj-dev-ci-ops-plan"
-	applyKey = "AK-proj-dev-ci-ops-apply"
+	planKey  = "AK-proj-stg-ci-ops-plan"
+	applyKey = "AK-proj-stg-ci-ops-apply"
 )
 
 const ledgerKey = "arn:aws:kms:" + testRegion + ":111111111111:key/abcd"
@@ -54,17 +58,25 @@ func applied(t *testing.T) *world {
 func appliedIn(t *testing.T, regions string) *world {
 	t.Helper()
 
-	w := newWorld(t)
+	return appliedEnv(t, "stg", regions)
+}
+
+// appliedEnv は、env の場で plan と apply を走らせた後の場です（applied と同じ event を置く）。
+func appliedEnv(t *testing.T, env, regions string) *world {
+	t.Helper()
+
+	w := newWorldIn(t, env)
 	w.regions = regions
 	d, v := w.plan(t)
 	require.NoError(t, runApply(context.Background(), w.applyFlags(d, v), w.dir, &bytes.Buffer{}, w.deps()))
+	planKey, applyKey := "AK-proj-"+env+"-ci-ops-plan", "AK-proj-"+env+"-ci-ops-apply"
 	w.trail.pages[planKey] = [][]cttypes.Event{{
 		ctEvent("p1", planKey, testNow, "kms.amazonaws.com", "DescribeKey", "rp1", map[string]any{"keyId": "k1"}),
 		ctEvent("p2", planKey, testNow, "sns.amazonaws.com", "GetTopicAttributes", "rp2", map[string]any{"topicArn": testTopic}),
 	}}
 	w.trail.pages[applyKey] = [][]cttypes.Event{
 		{
-			s3KMSEvent("own", applyKey, "GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/dev/e-1/attempt-1/start.json"),
+			s3KMSEvent("own", applyKey, "GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/"+env+"/e-1/attempt-1/start.json"),
 			ctEvent("a1", applyKey, testNow, "kms.amazonaws.com", "DescribeKey", "req-describe", map[string]any{"keyId": "k1"}),
 			ctEvent("a2", applyKey, testNow, "kms.amazonaws.com", "ScheduleKeyDeletion", "req-kms", map[string]any{"keyId": "k1", "pendingWindowInDays": 7}),
 		},
@@ -79,7 +91,7 @@ func appliedIn(t *testing.T, regions string) *world {
 }
 
 func verifyFlagsOf(w *world) verifyFlags {
-	return verifyFlags{commonFlags: w.common(verifyRole), ManifestKey: testManifestKey, Lag: 15 * time.Minute, LedgerKeyARN: ledgerKey}
+	return verifyFlags{commonFlags: w.common(w.role("verify")), ManifestKey: w.manifestKey(), Lag: 15 * time.Minute, LedgerKeyARN: ledgerKey}
 }
 
 func Test_runVerify(t *testing.T) {
@@ -105,6 +117,51 @@ func Test_runVerify(t *testing.T) {
 			"照合: 一致=2; 要求IDの欠け=0; 照合待ち=0; 候補が複数=0; 承認行の無い要求=0\n", out.String())
 		assert.Equal(t, []string{planKey + "@", applyKey + "@", applyKey + "@1"}, w.trail.calls)
 		assert.Equal(t, 2, slept, "session と頁をまたいで、2回目からの呼び出しの前に待つ")
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env の、デプロイブランチの形の承認の記録の試行を照らす", func(t *testing.T) {
+		t.Parallel()
+
+		w := appliedEnv(t, "dev", "")
+		out, err := run(w, verifyFlagsOf(w))
+		require.NoError(t, err)
+		assert.Contains(t, out, "照合: 一致=2; 要求IDの欠け=0; 照合待ち=0; 候補が複数=0; 承認行の無い要求=0\n")
+	})
+
+	t.Run("dev の試行の承認の記録の ref が宣言と別のデプロイブランチなら、照らし合わせずに errNotApproved", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		w.putDeployBranchAttemptOn(t, digest, version, "refs/heads/staging")
+		w.advance(2 * time.Hour)
+		_, err := run(w, verifyFlagsOf(w))
+		require.ErrorIs(t, err, errNotApproved)
+		assert.Empty(t, w.trail.calls)
+	})
+
+	t.Run("dev で分岐のパターンの宣言を読めなければ、role を引き受けずに errRead", func(t *testing.T) {
+		t.Parallel()
+
+		w := appliedEnv(t, "dev", "")
+		require.NoError(t, os.Remove(filepath.Join(w.dir, branchdecl.File)))
+		calls := len(w.sts.calls)
+		_, err := run(w, verifyFlagsOf(w))
+		require.ErrorIs(t, err, errRead)
+		assert.Len(t, w.sts.calls, calls)
+		assert.Empty(t, w.trail.calls)
+	})
+
+	t.Run("dev の試行の承認の記録が environment の形なら、照らし合わせずに errNotApproved", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		w.putEnvironmentAttempt(t, digest, version)
+		w.advance(2 * time.Hour)
+		_, err := run(w, verifyFlagsOf(w))
+		require.ErrorIs(t, err, errNotApproved)
+		assert.Empty(t, w.trail.calls)
 	})
 
 	t.Run("manifest のリージョンの集合のすべてで引き、別のリージョンの要求も照らす", func(t *testing.T) {
@@ -178,7 +235,7 @@ func Test_runVerify(t *testing.T) {
 
 		w := applied(t)
 		w.ledger.objects = slices.DeleteFunc(w.ledger.objects, func(o fakeObject) bool {
-			return strings.HasPrefix(o.key, "dev/e-1/attempt-1/") && o.key != "dev/e-1/attempt-1/start.json"
+			return strings.HasPrefix(o.key, "stg/e-1/attempt-1/") && o.key != "stg/e-1/attempt-1/start.json"
 		})
 		_, err := run(w, verifyFlagsOf(w))
 		require.ErrorIs(t, err, errNotApproved)
@@ -252,7 +309,7 @@ func Test_runVerify(t *testing.T) {
 		t.Parallel()
 
 		w := applied(t)
-		w.ledger.objects = slices.DeleteFunc(w.ledger.objects, func(o fakeObject) bool { return o.key == "dev/e-1/attempt-1/approval.json" })
+		w.ledger.objects = slices.DeleteFunc(w.ledger.objects, func(o fakeObject) bool { return o.key == "stg/e-1/attempt-1/approval.json" })
 		_, err := run(w, verifyFlagsOf(w))
 		require.ErrorIs(t, err, errNotApproved)
 		assert.Empty(t, w.trail.calls)
@@ -709,11 +766,11 @@ func (repeatTrail) LookupEvents(context.Context, *cloudtrail.LookupEventsInput, 
 func Test_trailEventOf(t *testing.T) {
 	t.Parallel()
 
-	scope := ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", KeyARN: ledgerKey}
+	scope := ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", KeyARN: ledgerKey}
 	of := func(e cttypes.Event) (trailEvent, bool, error) {
 		return trailEventOf(e, testRegion, scope, ledgerBudget{})
 	}
-	object := "arn:aws:s3:::" + testBucket + "/dev/e-1/x.json"
+	object := "arn:aws:s3:::" + testBucket + "/stg/e-1/x.json"
 
 	t.Run("requestParameters から argv を組み、ID・時刻・要求 ID・access key を持つ", func(t *testing.T) {
 		t.Parallel()
@@ -772,9 +829,9 @@ func Test_trailEventOf(t *testing.T) {
 		"ほかの鍵":                 s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", "arn:aws:kms:"+testRegion+":111111111111:key/other", object),
 		"ほかの Bucket":           s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::other/x"),
 		"名前が前方で一致するだけの Bucket": s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"-2/x"),
-		"ほかの partition":        s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws-cn:s3:::"+testBucket+"/dev/e-1/x"),
-		"ほかの実行の記録":             s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/dev/e-10/x"),
-		"ほかの env の記録":          s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/stg/e-1/x"),
+		"ほかの partition":        s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws-cn:s3:::"+testBucket+"/stg/e-1/x"),
+		"ほかの実行の記録":             s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/stg/e-10/x"),
+		"ほかの env の記録":          s3KMSEvent("e", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/prd/e-1/x"),
 		"ほかの操作":                s3KMSEvent("e", "AK", "ScheduleKeyDeletion", "s3.amazonaws.com", ledgerKey, object),
 	} {
 		t.Run(name+"の KMS の event は除かない", func(t *testing.T) {
@@ -870,7 +927,7 @@ func Test_lowerCamel(t *testing.T) {
 func Test_verifyFlags_validate(t *testing.T) {
 	t.Parallel()
 
-	ok := verifyFlags{commonFlags: commonFlags{Env: "dev", ExecutionID: testExecution}, ManifestKey: testManifestKey, Lag: time.Minute, LedgerKeyARN: ledgerKey}
+	ok := verifyFlags{commonFlags: commonFlags{Env: "stg", ExecutionID: testExecution}, ManifestKey: testManifestKey, Lag: time.Minute, LedgerKeyARN: ledgerKey}
 	t.Run("形の合う値は通る", func(t *testing.T) {
 		t.Parallel()
 
@@ -881,9 +938,9 @@ func Test_verifyFlags_validate(t *testing.T) {
 		"負の猶予":                      func(f *verifyFlags) { f.Lag = -time.Nanosecond },
 		"鍵の ARN でない":                func(f *verifyFlags) { f.LedgerKeyARN = "alias/x" },
 		"manifest の key が無い":        func(f *verifyFlags) { f.ManifestKey = "" },
-		"manifest の key が別の実行 ID":   func(f *verifyFlags) { f.ManifestKey = "dev/AROAX:e-2/manifest.json" },
-		"manifest の key が別の env":    func(f *verifyFlags) { f.ManifestKey = "stg/AROAX:" + testExecution + "/manifest.json" },
-		"manifest の key が実行 ID の直下": func(f *verifyFlags) { f.ManifestKey = "dev/" + testExecution + "/manifest.json" },
+		"manifest の key が別の実行 ID":   func(f *verifyFlags) { f.ManifestKey = "stg/AROAX:e-2/manifest.json" },
+		"manifest の key が別の env":    func(f *verifyFlags) { f.ManifestKey = "prd/AROAX:" + testExecution + "/manifest.json" },
+		"manifest の key が実行 ID の直下": func(f *verifyFlags) { f.ManifestKey = "stg/" + testExecution + "/manifest.json" },
 	} {
 		t.Run(name+"なら errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -906,7 +963,7 @@ func Test_openAudit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, a.hist, 1)
 		assert.Equal(t, []string{testRegion}, a.regions)
-		assert.Equal(t, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", Manifest: "arn:aws:s3:::" + testBucket + "/" + testManifestKey, KeyARN: ledgerKey}, a.scope)
+		assert.Equal(t, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", Manifest: "arn:aws:s3:::" + testBucket + "/" + testManifestKey, KeyARN: ledgerKey}, a.scope)
 	})
 
 	t.Run("制御ファイルが manifest と違えば errMismatch", func(t *testing.T) {
@@ -916,6 +973,33 @@ func Test_openAudit(t *testing.T) {
 		w.write(t, "control.json", testControl+"\n")
 		_, err := openAudit(context.Background(), verifyFlagsOf(w), w.dir, w.deps())
 		require.ErrorIs(t, err, errMismatch)
+	})
+
+	t.Run("dev の、根拠の種類の無い旧い形の記録（approve の行の再確認つき）を、当時の制御ファイルで照らして通す", func(t *testing.T) {
+		t.Parallel()
+
+		// 根拠の種類を足す前の dev の受け入れの形：approve の行を持つ manifest と、当時の制御ファイル（env を限らない approve）。
+		w := newWorldIn(t, "dev")
+		_, version := w.plan(t)
+		w.write(t, "control.json", testControl)
+		m := w.manifest(t)
+		m.Lines[1].Action, m.Lines[1].Rule = actionApprove, "del-topic"
+		m.ControlDigest = digestOf([]byte(testControl))
+		body, err := encodeManifest(m)
+		require.NoError(t, err)
+		w.ledger.objects[0].body = body
+		digest := digestOf(body)
+		ld, err := lineDigest(m.Lines[1])
+		require.NoError(t, err)
+		legacy := `{"manifest_digest":"` + digest + `","version_id":"` + version + `","environment":"dev-ops-apply","run_id":"` + applyRun +
+			`","approver":"owner","reconfirmations":[{"line":2,"line_digest":"` + ld + `","run_id":"` + approveRun + `","approver":"owner"}]}`
+		w.putAttemptBody(t, []byte(legacy), digest, applyRun)
+
+		a, err := openAudit(context.Background(), verifyFlagsOf(w), w.dir, w.deps())
+		require.NoError(t, err)
+		require.Len(t, a.hist, 1)
+		assert.Empty(t, a.hist[0].Approval.Basis)
+		assert.Equal(t, digestOf([]byte(legacy)), a.hist[0].ApprovalDigest)
 	})
 }
 
@@ -940,7 +1024,7 @@ func Test_readAuditManifest(t *testing.T) {
 		w := newWorld(t)
 		w.plan(t)
 		f := verifyFlagsOf(w)
-		f.ManifestKey = "dev/AROAOTHER:" + testExecution + "/manifest.json"
+		f.ManifestKey = "stg/AROAOTHER:" + testExecution + "/manifest.json"
 		_, _, _, err := readAuditManifest(context.Background(), ledger{api: w.ledger, bucket: testBucket}, f)
 		require.ErrorIs(t, err, errRecordMissing)
 	})
@@ -995,11 +1079,11 @@ func Test_collectEvents(t *testing.T) {
 		t.Parallel()
 
 		w := newWorld(t)
-		object := "arn:aws:s3:::" + testBucket + "/dev/e-1/x"
+		object := "arn:aws:s3:::" + testBucket + "/stg/e-1/x"
 		w.trail.pages["AK"] = [][]cttypes.Event{{s3KMSEvent("own", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object)}}
 		other := &fakeTrail{pages: map[string][][]cttypes.Event{"AK": {{s3KMSEvent("extra", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object)}}}}
 		w.trails = map[string]*fakeTrail{"us-east-1": other}
-		a := audit{regions: []string{testRegion, "us-east-1"}, scope: ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", KeyARN: ledgerKey}}
+		a := audit{regions: []string{testRegion, "us-east-1"}, scope: ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", KeyARN: ledgerKey}}
 		got, err := collectEvents(context.Background(), w.deps(), a, []trailSession{{AccessKeyID: "AK", Start: testNow, End: testNow}})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -1015,11 +1099,11 @@ func Test_lookupSession(t *testing.T) {
 
 		w := newWorld(t)
 		w.trail.pages["AK"] = [][]cttypes.Event{{
-			s3KMSEvent("own", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/dev/e-1/x"),
+			s3KMSEvent("own", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::"+testBucket+"/stg/e-1/x"),
 			ctEvent("x", "AK", testNow, "sns.amazonaws.com", "DeleteTopic", "r", map[string]any{"topicArn": "t"}),
 		}}
 		got, err := lookupSession(context.Background(), w.deps(), w.trail, &pacer{}, trailSession{AccessKeyID: "AK", Start: testNow, End: testNow},
-			testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
+			testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "x", got[0].EventID)
@@ -1029,13 +1113,13 @@ func Test_lookupSession(t *testing.T) {
 		t.Parallel()
 
 		w := newWorld(t)
-		object := "arn:aws:s3:::" + testBucket + "/dev/e-1/x"
+		object := "arn:aws:s3:::" + testBucket + "/stg/e-1/x"
 		w.trail.pages["AK"] = [][]cttypes.Event{{
 			s3KMSEvent("own", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object),
 			s3KMSEvent("extra", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object),
 		}}
 		got, err := lookupSession(context.Background(), w.deps(), w.trail, &pacer{}, trailSession{AccessKeyID: "AK", Start: testNow, End: testNow},
-			testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
+			testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "extra", got[0].EventID)
@@ -1047,7 +1131,7 @@ func Test_lookupSession(t *testing.T) {
 			t.Parallel()
 
 			w := newWorld(t)
-			object := "arn:aws:s3:::" + testBucket + "/dev/e-1/x"
+			object := "arn:aws:s3:::" + testBucket + "/stg/e-1/x"
 			in := s3KMSEvent("in", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object)
 			out := s3KMSEvent("out", "AK", "Decrypt", "s3.amazonaws.com", ledgerKey, object)
 			out.EventTime = aws.Time(testNow.Add(time.Second))
@@ -1057,7 +1141,7 @@ func Test_lookupSession(t *testing.T) {
 			}
 			w.trail.pages["AK"] = [][]cttypes.Event{page}
 			got, err := lookupSession(context.Background(), w.deps(), w.trail, &pacer{}, trailSession{AccessKeyID: "AK", Start: testNow, End: testNow.Add(500 * time.Millisecond)},
-				testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/dev/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
+				testRegion, ledgerScope{Prefix: "arn:aws:s3:::" + testBucket + "/stg/e-1/", KeyARN: ledgerKey}, ledgerBudget{})
 			require.NoError(t, err)
 			require.Len(t, got, 1)
 			assert.Equal(t, "out", got[0].EventID)
@@ -1196,7 +1280,7 @@ func Test_lineSent(t *testing.T) {
 func Test_ledgerOwn(t *testing.T) {
 	t.Parallel()
 
-	scope := ledgerScope{Prefix: "arn:aws:s3:::b/dev/e-1/", Manifest: "arn:aws:s3:::b/dev/AROAX:e-1/manifest.json", KeyARN: ledgerKey}
+	scope := ledgerScope{Prefix: "arn:aws:s3:::b/stg/e-1/", Manifest: "arn:aws:s3:::b/stg/AROAX:e-1/manifest.json", KeyARN: ledgerKey}
 	rec := func(name, invokedBy, keyID, object string) cloudTrailRecord {
 		var r cloudTrailRecord
 		r.EventSource, r.EventName, r.UserIdentity.InvokedBy = "kms.amazonaws.com", name, invokedBy
@@ -1208,14 +1292,14 @@ func Test_ledgerOwn(t *testing.T) {
 		r    cloudTrailRecord
 		want bool
 	}{
-		"S3 が呼んだ証跡の鍵の Decrypt":             {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/e-1/x"), true},
-		"S3 を経ない":                          {rec("Decrypt", "", ledgerKey, "arn:aws:s3:::b/dev/e-1/x"), false},
-		"ほかの鍵":                             {rec("Decrypt", "s3.amazonaws.com", "other", "arn:aws:s3:::b/dev/e-1/x"), false},
-		"ほかの実行の object":                    {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/e-2/x"), false},
-		"ほかの操作":                            {rec("Encrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/e-1/x"), false},
-		"この実行の manifest の GenerateDataKey": {rec("GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/AROAX:e-1/manifest.json"), true},
-		"ほかの role の ID の manifest":         {rec("GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/AROAY:e-1/manifest.json"), false},
-		"manifest の key の下の object":        {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/dev/AROAX:e-1/manifest.json/x"), false},
+		"S3 が呼んだ証跡の鍵の Decrypt":             {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/e-1/x"), true},
+		"S3 を経ない":                          {rec("Decrypt", "", ledgerKey, "arn:aws:s3:::b/stg/e-1/x"), false},
+		"ほかの鍵":                             {rec("Decrypt", "s3.amazonaws.com", "other", "arn:aws:s3:::b/stg/e-1/x"), false},
+		"ほかの実行の object":                    {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/e-2/x"), false},
+		"ほかの操作":                            {rec("Encrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/e-1/x"), false},
+		"この実行の manifest の GenerateDataKey": {rec("GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/AROAX:e-1/manifest.json"), true},
+		"ほかの role の ID の manifest":         {rec("GenerateDataKey", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/AROAY:e-1/manifest.json"), false},
+		"manifest の key の下の object":        {rec("Decrypt", "s3.amazonaws.com", ledgerKey, "arn:aws:s3:::b/stg/AROAX:e-1/manifest.json/x"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

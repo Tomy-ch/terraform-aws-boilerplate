@@ -185,7 +185,7 @@ CI の権限については循環の性質が異なる。backend さえあれば
       apply の role と lock の解除の role の environment は、その env のデプロイブランチ（ADR-0601 決定4）
       だけを許す。deployment branch policy が Pull Request の ref をどう扱うかは、実装の前に一次資料で
       確かめ、当該 use-case の ADR に記録する。ops-migrate の3つの role の environment（`<env>-ops-plan`・
-      `<env>-ops-apply`・`<env>-ops-verify`）と、資格情報を持たない再確認の environment（`<env>-ops-approve`）は、
+      `<env>-ops-apply`・`<env>-ops-verify`）と、資格情報を持たない再確認の environment（`<env>-ops-approve`。承認者を持つ env だけ。ADR-0606 決定12）は、
       その env のデプロイブランチだけを許す。
     - fork からの Pull Request では、plan の job を role の assume の前に失敗させる。
       skip にしない（ADR-0603 決定17 により skip は成功として数えられる）。この限定は deployment branch

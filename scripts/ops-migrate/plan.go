@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"terraform-aws-boilerplate/scripts/lib/cientry"
 	"terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -176,6 +177,9 @@ func planLine(ctx context.Context, svc services, rules []compiledRule, raw []str
 	d := decide(rules, argv, phaseApply, env, clock())
 	if d.Action != actionAllow && d.Action != actionApprove {
 		return manifestLine{}, xerrors.Wrapf(errDenied, "apply の段で許されません（%s）", d.Cause)
+	}
+	if d.Action == actionApprove && cientry.OpsMergeApproved(env) {
+		return manifestLine{}, xerrors.Wrapf(errMergeApprove, "approve のルール %q に当たります", d.Rule)
 	}
 	g, ok := guards[[2]string{op.Service, op.Operation}]
 	if !ok {

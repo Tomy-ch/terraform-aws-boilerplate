@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -62,7 +63,7 @@ func Test_recordKey(t *testing.T) {
 		want string
 		v    any
 	}{
-		"承認の記録": {
+		"旧い形の承認の記録": {
 			`{"manifest_digest":"d","version_id":"v","environment":"dev-ops","run_id":"1","approver":"a","reconfirmations":[{"line":2,"line_digest":"ld","run_id":"2","approver":"a"}]}`,
 			approvalRecord{
 				ManifestDigest: "d", VersionID: "v", Environment: "dev-ops", RunID: "1", Approver: "a",
@@ -261,4 +262,209 @@ func Test_readKeyOf(t *testing.T) {
 		_, err = readKeyOf("Dev", "e-1", 1, 1, 1, ".json")
 		require.ErrorIs(t, err, errRecordKey)
 	})
+}
+
+// 次の3つは、根拠の種類ごとの承認の記録の、置かれる字面です。
+const (
+	testEnvironmentApprovalJSON  = `{"manifest_digest":"d","version_id":"v","environment":"stg-ops-apply","basis":"environment","run_id":"1","approver":"a","reconfirmations":[{"line":2,"line_digest":"ld","run_id":"2","approver":"a"}]}`
+	testDeployBranchApprovalJSON = `{"manifest_digest":"d","version_id":"v","environment":"dev-ops-apply","basis":"deploy-branch","run_id":"1","ref":"refs/heads/develop","sha":"` + testRunSHA + `","actor":"owner"}`
+	testLegacyApprovalJSON       = `{"manifest_digest":"d","version_id":"v","environment":"dev-ops-apply","run_id":"1","approver":"a","reconfirmations":[{"line":2,"line_digest":"ld","run_id":"2","approver":"a"}]}`
+)
+
+var (
+	testEnvironmentApproval = approvalRecord{
+		ManifestDigest: "d", VersionID: "v", Environment: "stg-ops-apply", Basis: basisEnvironment, RunID: "1", Approver: "a",
+		Reconfirmations: []reconfirmation{{Line: 2, LineDigest: "ld", RunID: "2", Approver: "a"}},
+	}
+	testDeployBranchApproval = approvalRecord{
+		ManifestDigest: "d", VersionID: "v", Environment: "dev-ops-apply", Basis: basisDeployBranch, RunID: "1",
+		Ref: "refs/heads/develop", SHA: testRunSHA, Actor: "owner",
+	}
+	testLegacyApproval = approvalRecord{
+		ManifestDigest: "d", VersionID: "v", Environment: "dev-ops-apply", RunID: "1", Approver: "a",
+		Reconfirmations: []reconfirmation{{Line: 2, LineDigest: "ld", RunID: "2", Approver: "a"}},
+	}
+)
+
+func Test_approvalRecord_MarshalJSON(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		v    approvalRecord
+		want string
+	}{
+		"environment の形": {testEnvironmentApproval, testEnvironmentApprovalJSON},
+		"デプロイブランチの形":     {testDeployBranchApproval, testDeployBranchApprovalJSON},
+		"根拠の種類の無い旧い形":    {testLegacyApproval, testLegacyApprovalJSON},
+		"再確認の無い environment の形は空の配列を書く": {
+			approvalRecord{ManifestDigest: "d", VersionID: "v", Environment: "stg-ops-apply", Basis: basisEnvironment, RunID: "1", Approver: "a"},
+			`{"manifest_digest":"d","version_id":"v","environment":"stg-ops-apply","basis":"environment","run_id":"1","approver":"a","reconfirmations":[]}`,
+		},
+		"デプロイブランチの形は、ほかの形の値を書かない": {
+			func() approvalRecord {
+				r := testDeployBranchApproval
+				r.Approver, r.Reconfirmations = "a", []reconfirmation{{Line: 2}}
+
+				return r
+			}(),
+			testDeployBranchApprovalJSON,
+		},
+	} {
+		t.Run(name+"の鍵の名前と順を固定する", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := canonicalJSON(c.v)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, string(got))
+		})
+	}
+
+	t.Run("知らない根拠の種類は errEncode", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := canonicalJSON(approvalRecord{Basis: "other"})
+		require.ErrorIs(t, err, errEncode)
+	})
+}
+
+func Test_approvalRecord_UnmarshalJSON(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want approvalRecord
+	}{
+		"environment の形":          {testEnvironmentApprovalJSON, testEnvironmentApproval},
+		"デプロイブランチの形":              {testDeployBranchApprovalJSON, testDeployBranchApproval},
+		"basis の項目の無い記録は旧い形として読む": {testLegacyApprovalJSON, testLegacyApproval},
+	} {
+		t.Run(name+"を読む", func(t *testing.T) {
+			t.Parallel()
+
+			var got approvalRecord
+			require.NoError(t, strictJSON([]byte(c.body), &got))
+			assert.Equal(t, c.want, got)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"basis が空文字":                strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":""`, 1),
+		"basis が null":              strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":null`, 1),
+		"basis を知らない":               strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":"merge"`, 1),
+		"basis の大文字小文字が違う":          strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":"Environment"`, 1),
+		"basis が数":                  strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":1`, 1),
+		"environment の形に ref を混ぜる":  strings.Replace(testEnvironmentApprovalJSON, `"run_id":"1"`, `"run_id":"1","ref":"refs/heads/develop"`, 1),
+		"デプロイブランチの形に承認者を混ぜる":        strings.Replace(testDeployBranchApprovalJSON, `"run_id":"1"`, `"run_id":"1","approver":"a"`, 1),
+		"デプロイブランチの形に再確認を混ぜる":        strings.Replace(testDeployBranchApprovalJSON, `"run_id":"1"`, `"run_id":"1","reconfirmations":[]`, 1),
+		"旧い形にデプロイブランチの sha を混ぜる":    strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","sha":"`+testRunSHA+`"`, 1),
+		"知らない項目":                    strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","x":1`, 1),
+		"basis の鍵が重複する（後勝ちで別の形になる）": strings.Replace(testDeployBranchApprovalJSON, `"basis":"deploy-branch"`, `"basis":"deploy-branch","basis":"environment"`, 1),
+		"basis と Basis の両方を持つ":      strings.Replace(testEnvironmentApprovalJSON, `"basis":"environment"`, `"basis":"environment","Basis":"deploy-branch"`, 1),
+		"旧い形に Basis を混ぜる":           strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","Basis":"deploy-branch"`, 1),
+		"旧い形に BASIS を混ぜる":           strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","BASIS":"environment"`, 1),
+		"大文字の鍵で値を上書きする":             strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","Run_ID":"9"`, 1),
+		"旧い形の鍵が重複する":                strings.Replace(testLegacyApprovalJSON, `"run_id":"1"`, `"run_id":"1","run_id":"9"`, 1),
+		"再確認の要素の鍵が重複する":             strings.Replace(testLegacyApprovalJSON, `"line":2,`, `"line":2,"line":3,`, 1),
+		"再確認の要素の鍵の大文字小文字が違う":        strings.Replace(testLegacyApprovalJSON, `"line":2,`, `"Line":2,`, 1),
+		"object の後に余分な内容":           testLegacyApprovalJSON + `{}`,
+		"object でない":                `[]`,
+	} {
+		t.Run(name+"は errRecord", func(t *testing.T) {
+			t.Parallel()
+
+			var got approvalRecord
+			require.ErrorIs(t, got.UnmarshalJSON([]byte(body)), errRecord)
+			require.ErrorIs(t, strictJSON([]byte(body), &got), errRecord)
+		})
+	}
+
+	t.Run("新しい environment 記録の再確認0件は空配列を受け、欠落と null を拒む", func(t *testing.T) {
+		t.Parallel()
+
+		zero := `{"manifest_digest":"d","version_id":"v","environment":"stg-ops-apply","basis":"environment","run_id":"1","approver":"a","reconfirmations":[]}`
+		var got approvalRecord
+		require.NoError(t, strictJSON([]byte(zero), &got))
+		assert.Equal(t, []reconfirmation{}, got.Reconfirmations)
+		for name, body := range map[string]string{
+			"欠落":   strings.Replace(zero, `,"reconfirmations":[]`, ``, 1),
+			"null": strings.Replace(zero, `"reconfirmations":[]`, `"reconfirmations":null`, 1),
+		} {
+			var r approvalRecord
+			require.ErrorIs(t, strictJSON([]byte(body), &r), errRecord, name)
+		}
+	})
+}
+
+func Test_exactKeys(t *testing.T) {
+	t.Parallel()
+
+	t.Run("最上位の鍵と値を、鍵の字面のまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := exactKeys([]byte(`{"a":1,"B":{"a":2}}`))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]json.RawMessage{"a": json.RawMessage(`1`), "B": json.RawMessage(`{"a":2}`)}, got)
+	})
+
+	for name, body := range map[string]string{
+		"重複した鍵":      `{"a":1,"a":2}`,
+		"object でない": `[1]`,
+		"閉じない":       `{"a":1`,
+		"余分な内容":      `{"a":1} 2`,
+		"空":          ``,
+		"最初の項目の後の鍵が壊れている": `{"a":1,2:3}`,
+		"最初の項目の後の値が壊れている": `{"a":1,"b":nul}`,
+	} {
+		t.Run(name+"は errRecord", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := exactKeys([]byte(body))
+			require.ErrorIs(t, err, errRecord)
+			assert.Nil(t, got, "途中まで読んだ鍵を返さない")
+		})
+	}
+}
+
+func Test_keysOfShape(t *testing.T) {
+	t.Parallel()
+
+	t.Run("形の json の鍵の名前だけなら通る", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, keysOfShape(map[string]json.RawMessage{"line": nil, "approver": nil}, &reconfirmation{}))
+	})
+
+	for name, key := range map[string]string{"大文字小文字の違う鍵": "Line", "形に無い鍵": "basis"} {
+		t.Run(name+"は errRecord", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, keysOfShape(map[string]json.RawMessage{key: nil}, &reconfirmation{}), errRecord)
+		})
+	}
+}
+
+func Test_checkReconfirmationKeys(t *testing.T) {
+	t.Parallel()
+
+	t.Run("null・空の配列・鍵の字面の合う要素は通る", func(t *testing.T) {
+		t.Parallel()
+
+		for _, raw := range []string{`null`, `[]`, `[{"line":2,"line_digest":"ld","run_id":"2","approver":"a"}]`} {
+			require.NoError(t, checkReconfirmationKeys(json.RawMessage(raw)), raw)
+		}
+	})
+
+	for name, raw := range map[string]string{
+		"配列でない":          `{}`,
+		"要素の鍵が重複する":      `[{"line":2,"line":3}]`,
+		"2つ目の要素だけ鍵が重複する": `[{"line":2,"approver":"a"},{"line":3,"line":4}]`,
+		"要素の鍵の大文字小文字が違う": `[{"Approver":"a"}]`,
+		"要素が object でない": `[1]`,
+	} {
+		t.Run(name+"は errRecord", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, checkReconfirmationKeys(json.RawMessage(raw)), errRecord)
+		})
+	}
 }

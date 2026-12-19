@@ -63,6 +63,25 @@ func Test_readEnvironments(t *testing.T) {
 		assert.Equal(t, []string{reviewerRepositoryOwner}, *envs[1].Reviewers)
 	})
 
+	t.Run("dev の apply は reviewers の省略を許し、明示した null を拒む", func(t *testing.T) {
+		t.Parallel()
+		omitted := writeFile(t, t.TempDir(), "e.json", `[{"name": "dev-ops-apply", "deploy_from": "deploy-branch", "can_admins_bypass": false}]`)
+		envs, err := readEnvironments(omitted)
+		require.NoError(t, err)
+		require.Len(t, envs, 1)
+		assert.Nil(t, envs[0].Reviewers)
+		explicit := writeFile(t, t.TempDir(), "e.json", `[{"name": "dev-ops-apply", "deploy_from": "deploy-branch", "can_admins_bypass": false, "reviewers": null}]`)
+		_, err = readEnvironments(explicit)
+		require.ErrorIs(t, err, errDeclaration)
+	})
+
+	t.Run("承認者を持てないほかの environment の明示した null も拒む", func(t *testing.T) {
+		t.Parallel()
+		p := writeFile(t, t.TempDir(), "e.json", `[{"name": "x", "deploy_from": "any", "can_admins_bypass": false, "reviewers": null}]`)
+		_, err := readEnvironments(p)
+		require.ErrorIs(t, err, errDeclaration)
+	})
+
 	t.Run("承認者を持てない environment の空の一覧も拒む", func(t *testing.T) {
 		t.Parallel()
 		p := writeFile(t, t.TempDir(), "e.json", `[{"name": "x", "deploy_from": "any", "can_admins_bypass": false, "reviewers": []}]`)
@@ -202,6 +221,14 @@ func Test_validateEnvironments(t *testing.T) {
 		{"承認の environment に対の apply が無ければ拒む", []environment{gated("a-ops-approve", deployFromDeployBranch)}, errDeclaration},
 		{"ほかの environment が承認者を持つ宣言は拒む", []environment{gated("a-ops-plan", deployFromDeployBranch)}, errDeclaration},
 		{"deployment-identity の名前でない environment が承認者を持つ宣言は拒む", []environment{gated("copilot", deployFromAny)}, errDeclaration},
+		{"merge を承認とする env は、承認者の無い apply と承認の environment の無い組で通る", []environment{
+			env("dev-ops-plan", deployFromDeployBranch, off),
+			env("dev-ops-apply", deployFromDeployBranch, off),
+			env("dev-ops-verify", deployFromDeployBranch, off),
+		}, nil},
+		{"merge を承認とする env の apply が承認者を持つ宣言は拒む", []environment{gated("dev-ops-apply", deployFromDeployBranch)}, errDeclaration},
+		{"merge を承認とする env の承認の environment は拒む", []environment{env("dev-ops-apply", deployFromDeployBranch, off), gated("dev-ops-approve", deployFromDeployBranch)}, errDeclaration},
+		{"承認者を持つ env は、dev の形（承認者の無い apply だけ）を拒む", []environment{env("stg-ops-apply", deployFromDeployBranch, off)}, errDeclaration},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,12 +493,37 @@ func Test_requiresReviewers(t *testing.T) {
 	t.Parallel()
 
 	want := map[string]bool{
-		"admin-ops-apply": true, "admin-ops-approve": true, "dev-ops-apply": true, "dev-ops-approve": true,
+		"admin-ops-apply": true, "admin-ops-approve": true, "dev-ops-apply": false, "dev-ops-approve": true, "stg-ops-apply": true,
 		"admin-ops-plan": false, "admin-ops-verify": false, "admin-apply": false, "admin-apply-identity": false,
 		"ops-approve": false, "ops-apply": false, "copilot": false,
 	}
 	for name, w := range want {
 		assert.Equal(t, w, requiresReviewers(name), name)
+	}
+}
+
+func Test_mergeApprovedEnv(t *testing.T) {
+	t.Parallel()
+
+	for desc, tc := range map[string]struct {
+		name   string
+		want   string
+		wantOK bool
+	}{
+		"dev の apply は dev":        {"dev-ops-apply", "dev", true},
+		"dev の承認は dev":             {"dev-ops-approve", "dev", true},
+		"dev の plan は対象外":          {"dev-ops-plan", "", false},
+		"dev の ops でない apply は対象外": {"dev-apply", "", false},
+		"stg の apply は対象外":         {"stg-ops-apply", "", false},
+		"stg の承認は対象外":              {"stg-ops-approve", "", false},
+		"env の無い名前は対象外":            {"ops-apply", "", false},
+	} {
+		t.Run(desc, func(t *testing.T) {
+			t.Parallel()
+			got, ok := mergeApprovedEnv(tc.name)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -520,6 +572,11 @@ func Test_validateReviewers(t *testing.T) {
 		{"記号とほかの値の組は拒む", "a-ops-apply", list(reviewerRepositoryOwner, "team"), true},
 		{"ほかの environment の記号は拒む", "a-apply", list(reviewerRepositoryOwner), true},
 		{"ほかの environment の空の一覧は拒む", "copilot", list(), true},
+		{"merge を承認とする env の apply は省略で通る", "dev-ops-apply", nil, false},
+		{"merge を承認とする env の apply の記号は拒む", "dev-ops-apply", list(reviewerRepositoryOwner), true},
+		{"merge を承認とする env の apply の空の一覧は拒む", "dev-ops-apply", list(), true},
+		{"merge を承認とする env の承認の environment は承認者があっても拒む", "dev-ops-approve", list(reviewerRepositoryOwner), true},
+		{"merge を承認とする env の承認の environment は承認者が無くても拒む", "dev-ops-approve", nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -558,10 +615,52 @@ func Test_checkApprovePairs(t *testing.T) {
 		require.ErrorIs(t, err, errDeclaration)
 		assert.ErrorContains(t, err, "a-ops-approve")
 	})
+	t.Run("merge を承認とする env の apply には、承認の environment を求めない", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, checkApprovePairs(names("dev-ops-apply", "stg-ops-apply", "stg-ops-approve")))
+	})
+	t.Run("dev の apply と並ぶ、承認者を持つ stg の apply に承認の environment が無ければ、stg-ops-approve だけを名指して拒む", func(t *testing.T) {
+		t.Parallel()
+		owner := []string{reviewerRepositoryOwner}
+		envs := []environment{{Name: "dev-ops-apply"}, {Name: "stg-ops-apply", Reviewers: &owner}}
+		err := checkApprovePairs(envs)
+		require.ErrorIs(t, err, errDeclaration)
+		assert.ErrorContains(t, err, "stg-ops-approve")
+		assert.NotContains(t, err.Error(), "dev-ops-approve")
+	})
 	t.Run("承認の environment だけなら拒み、欠けた名前を出す", func(t *testing.T) {
 		t.Parallel()
 		err := checkApprovePairs(names("a-ops-approve"))
 		require.ErrorIs(t, err, errDeclaration)
 		assert.ErrorContains(t, err, "a-ops-apply")
+	})
+}
+
+func Test_rejectNullReviewers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reviewers の省略と一覧は通る", func(t *testing.T) {
+		t.Parallel()
+		p := writeFile(t, t.TempDir(), "e.json", `[{"name": "a"}, {"name": "b", "reviewers": ["repository-owner"]}, {"name": "c", "reviewers": []}]`)
+		require.NoError(t, rejectNullReviewers(p))
+	})
+
+	t.Run("どれかの environment の reviewers が null なら、何件目かを出して errDeclaration", func(t *testing.T) {
+		t.Parallel()
+		p := writeFile(t, t.TempDir(), "e.json", `[{"name": "a"}, {"name": "b", "reviewers": null}]`)
+		err := rejectNullReviewers(p)
+		require.ErrorIs(t, err, errDeclaration)
+		assert.ErrorContains(t, err, "2 件目")
+	})
+
+	t.Run("配列でなければ errDeclaration", func(t *testing.T) {
+		t.Parallel()
+		p := writeFile(t, t.TempDir(), "e.json", `{}`)
+		require.ErrorIs(t, rejectNullReviewers(p), errDeclaration)
+	})
+
+	t.Run("読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, rejectNullReviewers(filepath.Join(t.TempDir(), "none.json")), os.ErrNotExist)
 	})
 }

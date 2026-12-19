@@ -444,6 +444,13 @@ func (r registry) opsRoles() []string {
 	return r.rolesFor(func(k Kind) bool { return slices.Contains(opsKinds, k.Name) })
 }
 
+// OpsMergeApproved は、env が ops-migrate でデプロイブランチの merge を承認とする env かを返します（ADR-0606 決定12）。
+// その env の apply は environment の承認を読まず、承認の environment（`<env>-ops-approve`）を持たない。集合はここだけが
+// 持ち、environment の承認者の有無から導かない。
+func OpsMergeApproved(env string) bool {
+	return env == "dev"
+}
+
 // DeniedRoles は、plan job が同じ OIDC token で assume の拒否を確かめる role を返します。env に作らない role は、
 // 拒否を確認しても信頼条件を検証できないため含めません。
 func DeniedRoles(env string) []string {

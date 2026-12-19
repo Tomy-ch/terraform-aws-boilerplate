@@ -1173,35 +1173,53 @@ func Test_check(t *testing.T) {
 	t.Run("規則を満たす ops の workflow は、資格情報を取る ops の job を対象に数え、違反0件", func(t *testing.T) {
 		t.Parallel()
 
-		n, f := check("ops-migrate-dev.yaml", opsWorkflow, opsEnvs)
+		n, f := check("ops-migrate-stg.yaml", opsWorkflow, opsEnvs)
 		assert.Equal(t, 3, n)
 		assert.Empty(t, f, messages(f))
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env の workflow は、approve の job を持たずに違反0件", func(t *testing.T) {
+		t.Parallel()
+
+		n, f := check("ops-migrate-dev.yaml", mergeApprovedOpsWorkflow(t), mergeApprovedOpsEnvs)
+		assert.Equal(t, 3, n)
+		assert.Empty(t, f, messages(f))
+	})
+
+	t.Run("承認者を持つ env の workflow から approve の job を外せば違反にする", func(t *testing.T) {
+		t.Parallel()
+
+		_, f := check("ops-migrate-stg.yaml", withoutApproveJob(t, opsWorkflow), opsEnvs)
+		assert.Equal(t, []lintreport.Finding{{
+			File: "ops-migrate-stg.yaml", Line: 1,
+			Message: "ops の workflow は plan・approve・apply・verify の job をちょうど1つずつ持ってください（approve の job が 0 件）",
+		}}, f)
 	})
 
 	t.Run("ops の job は ops の規則で見て、資格情報の入口を求めない", func(t *testing.T) {
 		t.Parallel()
 
-		_, f := check("ops-migrate-dev.yaml", replaced(t, opsWorkflow, "make ci-opsverify-dev", "make ci-opsverify-stg"), opsEnvs)
-		assert.Contains(t, messages(f), "job verify: environment dev-ops-verify が、入口の role の stg-ops-verify と一致しません")
+		_, f := check("ops-migrate-stg.yaml", replaced(t, opsWorkflow, "make ci-opsverify-stg", "make ci-opsverify-prd"), opsEnvs)
+		assert.Contains(t, messages(f), "job verify: environment stg-ops-verify が、入口の role の prd-ops-verify と一致しません")
 		assert.NotContains(t, messages(f), "ci-aws-credentials を1回だけ呼んでください")
 	})
 
 	t.Run("id-token を持つ再確認の job は、対象に数えず違反にする", func(t *testing.T) {
 		t.Parallel()
 
-		src := replaced(t, opsWorkflow, "    environment: dev-ops-approve\n    permissions:\n      contents: read\n",
-			"    environment: dev-ops-approve\n    permissions:\n      contents: read\n      id-token: write\n")
-		n, f := check("ops-migrate-dev.yaml", src, opsEnvs)
+		src := replaced(t, opsWorkflow, "    environment: stg-ops-approve\n    permissions:\n      contents: read\n",
+			"    environment: stg-ops-approve\n    permissions:\n      contents: read\n      id-token: write\n")
+		n, f := check("ops-migrate-stg.yaml", src, opsEnvs)
 		assert.Equal(t, 3, n)
 		require.Len(t, f, 1, messages(f))
-		assert.Contains(t, f[0].Message, "job approve: environment dev-ops-approve の job に id-token を置かないでください")
+		assert.Contains(t, f[0].Message, "job approve: environment stg-ops-approve の job に id-token を置かないでください")
 	})
 
 	t.Run("資格情報を取らない job の environment も、宣言に無ければ違反にする", func(t *testing.T) {
 		t.Parallel()
 
 		src := replaced(t, opsWorkflow, "  gate:\n    runs-on: ubuntu-24.04\n", "  gate:\n    runs-on: ubuntu-24.04\n    environment: missing\n")
-		_, f := check("ops-migrate-dev.yaml", src, opsEnvs)
+		_, f := check("ops-migrate-stg.yaml", src, opsEnvs)
 		require.Len(t, f, 1, messages(f))
 		assert.Contains(t, f[0].Message, "job gate: environment missing が environments.json にありません")
 	})

@@ -267,6 +267,26 @@ func TestOpsRoles(t *testing.T) {
 	})
 }
 
+func TestOpsMergeApproved(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("dev だけが、デプロイブランチの merge を承認とする", func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, OpsMergeApproved("dev"))
+		})
+
+		t.Run("承認者を持つ env と、名前の近い env は当たらない", func(t *testing.T) {
+			t.Parallel()
+			for _, env := range []string{"admin", "security", "log-archive", "stg", "prd", "", "Dev", "dev ", "dev-ops-apply", "develop"} {
+				assert.False(t, OpsMergeApproved(env), env)
+			}
+		})
+	})
+}
+
 func Test_registry_opsRoles(t *testing.T) {
 	t.Parallel()
 

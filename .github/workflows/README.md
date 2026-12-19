@@ -23,7 +23,7 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 | lock の解除 | 人が手動で起動する | apply の job の timeout を超えて残った state の lock を外す |
 | lock を残す | 人が手動で起動する | lock の解除を障害の前に試すために、apply と同じ role で state の lock を取り、外さずに残す |
 | drift の検出 | 毎日と手動 | env ごとのアカウントの identity root と workload root を、デプロイブランチの先頭の木で plan し、drift を issue と通知に残す。適用しない |
-| ops-migrate | 人が手動で起動する | Terraform の宣言の外の AWS の書き込みを、plan・approve・apply・verify の mode ごとに1回ずつ行い、記録する |
+| ops-migrate | 人が手動で起動する | Terraform の宣言の外の AWS の書き込みを、plan・apply・verify（承認者を持つ env では approve も）の mode ごとに1回ずつ行い、記録する |
 | リリース昇格のゲート | デプロイブランチ宛の Pull Request | 修正版の無い脆弱性も含めて落とす |
 
 ブランチの名前は [`branches.json`](../settings/branches.json) から `make repo-settings-apply` が生成し、
@@ -721,20 +721,22 @@ workflow は、dev の実際の要求での確かめ（ADR-0606 の「影響」�
 | --- | --- | --- | --- | --- |
 | （すべて） | `ops-infra-code-gate` | 無し | `contents: read` | `make infra-code-gate`。資格情報を取る job はこの成功を待つ |
 | `plan` | `plan` | `<env>-ops-plan` | `contents: read`・`id-token: write` | `make ci-opsplan-<env>`。移行のファイルを照らし、前提を読み取りで観測し、manifest を記録の Bucket に置く |
-| `approve` | `approve` | `<env>-ops-approve`（承認者あり） | `contents: read` | 資格情報を持たない。承認を受け、入力の形を確かめて成功する。manifest が `approve` の行を持つときだけ使う |
-| `apply` | `apply` | `<env>-ops-apply`（承認者あり） | `contents: read`・`id-token: write`・`actions: read` | `make ci-opsapply-<env>`。承認した manifest の行を送り、意図と結果を記録する |
+| `approve` | `approve` | `<env>-ops-approve`（承認者あり） | `contents: read` | 資格情報を持たない。承認を受け、入力の形を確かめて成功する。manifest が `approve` の行を持つときだけ使う。デプロイブランチの merge を承認とする env の workflow は持たない |
+| `apply` | `apply` | `<env>-ops-apply`（承認者を持つ env では承認者あり） | `contents: read`・`id-token: write`・`actions: read` | `make ci-opsapply-<env>`。承認した manifest の行を送り、意図と結果を記録する |
 | `verify` | `verify` | `<env>-ops-verify` | `contents: read`・`id-token: write` | `make ci-opsverify-<env>`。記録を CloudTrail の管理 event と照らす |
 
 mode ごとに別の run にするのは、apply が**自分の run** の題と承認を、approve の行の再確認を**別の run** の題と承認として
-照らすからである（ADR-0606 決定12）。前の run の出力（plan の `manifest_key`・`manifest_digest`・`manifest_version_id`・
-`execution_id`・`approve_line_digests`、approve の run の ID）は、所有者が次の起動の入力に渡す。artifact と job の出力は使わない。
+照らすからである（ADR-0606 決定12）。デプロイブランチの merge を承認とする env（いまは dev）は、デプロイブランチへの merge を承認とし、approve の mode と
+environment の承認を持たない。その env の apply は、自分の run の題と、OIDC の token の `environment`・`ref`・`sha`・
+`actor` を照らして記録する。前の run の出力（plan の `manifest_key`・`manifest_digest`・`manifest_version_id`・
+`execution_id`、承認者を持つ env では `approve_line_digests` と approve の run の ID）は、所有者が次の起動の入力に渡す。artifact と job の出力は使わない。
 
 形は次のとおりである。
 
 - **run の題（`run-name`）は1行の式で組む。** apply は `ops-apply <env> <実行 ID> <digest> <版 ID>`、approve は
   `ops-approve <env> <実行 ID> <digest> <版 ID> <行の digest>...`、そのほかは `ops-<mode> <env>` である。ops-migrate の
-  apply は、自分の run が実行中で、題がこの manifest の apply の形にちょうど当たり、`<env>-ops-apply` の承認を受けた
-  ことと、approve の行があれば、再確認の run が別の run で、success で終わり、題が行の digest の集合にちょうど当たり、
+  apply は、自分の run が実行中で、題がこの manifest の apply の形にちょうど当たることと、承認者を持つ env では、
+  `<env>-ops-apply` の承認を受けたことと、approve の行があれば、再確認の run が別の run で、success で終わり、題が行の digest の集合にちょうど当たり、
   `<env>-ops-approve` の承認を受けたことを確かめる。題と承認の読み取りに、apply の job だけが `actions: read` の
   `GITHUB_TOKEN` を持つ
 - **入力は step の `env:` で渡し、`run:` に展開しない。** 入口の step の `env:` に置けるのは入口が読む名前
@@ -748,7 +750,7 @@ mode ごとに別の run にするのは、apply が**自分の run** の題と�
 - **起動できるブランチは environment が限る。** ops の environment の `deploy_from` は、その env のデプロイブランチ（`deploy-branch`）で、
   `can_admins_bypass` は false である。role の信頼条件は environment の名前で job を限る（ADR-0602 決定14）ので、
   merge されていない workflow の job は role を引き受けられず、再確認の承認も受けられない
-- **承認者は所有者1人である。** `<env>-ops-apply` と `<env>-ops-approve` の承認者は、`environments.json` の記号
+- **承認者は所有者1人である。** 承認者を持つ env の `<env>-ops-apply` と `<env>-ops-approve` の承認者は、`environments.json` の記号
   `repository-owner` を `make apply-environments` が所有者の ID に解いて置き、`make repo-settings-drift` が照らす
   （ADR-0603 決定46）。`prevent_self_review` は false で、所有者は自分の起動を承認する
 
@@ -767,7 +769,8 @@ mode ごとに別の run にするのは、apply が**自分の run** の題と�
   ops の job は `ci-aws-credentials` と `ci-assume-denied` を使わず、入口をちょうど1回走らせ、environment が入口の
   `<env>-<role>` と一致し、起動は `workflow_dispatch` だけで、`actions: read` は apply の job だけが持ち、`run:` は
   入口だけである。`<env>-ops-approve` の job は id-token と CI の入口を持たず、1つの workflow は1つの env の入口と
-  再確認だけを持つ。資格情報を取らない job の environment も、宣言に在ることを見る
+  再確認だけを持つ。approve の job は、承認者を持つ env の workflow ではちょうど1つ、デプロイブランチの merge を承認とする env の workflow では0件である。
+  資格情報を取らない job の environment も、宣言に在ることを見る
 - 許す宛先は、plan と apply が `aws-ops` クラス、verify が `aws-ops-trail` クラス、approve が base だけである
   （「ランナーの封じ込め」節）
 
@@ -776,7 +779,7 @@ mode ごとに別の run にするのは、apply が**自分の run** の題と�
 - **終了コードで、結果不明と照合待ちを分けること。** make を通すと、ops-migrate の終了コード 3（結果不明）と
   4（照合待ち）はどちらも失敗の 2 になる。どちらかはログの最後の行で読む
 - **`actions: read` の `GITHUB_TOKEN` で、run の承認の一覧を読めること。** 文書は「read access を持つ者が使える」と
-  述べるが、`GITHUB_TOKEN` の権限との対応を述べていない。最初の dev の apply で確かめる
+  述べるが、`GITHUB_TOKEN` の権限との対応を述べていない。承認者を持つ env の最初の apply で確かめる
 
 ## 結果コメント
 

@@ -30,7 +30,7 @@ func verifyIn(t *testing.T, lines []sentLine, events ...trailEvent) verifyInput 
 		Lines:     lines,
 		Events:    events,
 		PlanRules: compiled(t, okRule("read", "sns", "get-topic-attributes", "--topic-arn", "*")),
-		Env:       "dev",
+		Env:       "stg",
 		Now:       testNow.Add(24 * time.Hour),
 		Lag:       verifyLag,
 	}
@@ -645,13 +645,13 @@ func Test_unapprovedEvents(t *testing.T) {
 			{ev: ev("plan-write", "AKPLAN", at, "r4", delArgv), session: planSession},
 		}
 		rules := compiled(t, okRule("read", "sns", "get-topic-attributes", "--topic-arn", "*"))
-		assert.Equal(t, []string{"apply", "plan-write"}, unapprovedEvents(events, rules, "dev", ""))
+		assert.Equal(t, []string{"apply", "plan-write"}, unapprovedEvents(events, rules, "stg", ""))
 	})
 
 	t.Run("event が無ければ空", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Empty(t, unapprovedEvents(nil, nil, "dev", ""))
+		assert.Empty(t, unapprovedEvents(nil, nil, "stg", ""))
 	})
 }
 

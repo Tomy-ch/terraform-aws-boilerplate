@@ -5,7 +5,8 @@
 //	ops-migrate apply  <共通> -manifest-key <key> -digest <hex> -version-id <id> -repository <owner/repo> -run-id <id> [-approve-run-id <id>]
 //	ops-migrate verify <共通> -manifest-key <key> -ledger-key-arn <arn> [-lag <duration>]
 //
-// 共通は -env・-execution-id・-control・-ledger-bucket・-region・-role-arn（引き受ける role）です。
+// 共通は -env・-execution-id・-control・-ledger-bucket・-region・-role-arn（引き受ける role）です。-approve-run-id は、
+// 承認者を持つ env の apply だけが受け、デプロイブランチの merge を承認とする env では使い方の誤りです。
 //
 // check は、制御ファイルを読み、ADR-0606 決定9-11 の静的な検査を掛けます。本検査の前に、同じ起動の中で、落ちるべき
 // 制御ファイル（canary）に同じ検査を当て、落ちなければ本検査を行わずに失敗します（ADR-0702 決定25）。
@@ -75,6 +76,7 @@ var (
 	errManifestExpired = xerrors.New("manifest が失効しています")
 	errGitHub          = xerrors.New("GitHub の REST を読めません")
 	errNotApproved     = xerrors.New("承認がありません")
+	errMergeApprove    = xerrors.New("デプロイブランチの merge を承認とする env では approve を扱いません")
 	errAttemptActive   = xerrors.New("前の試行が終わっていません")
 	errAttemptTaken    = xerrors.New("試行の番号をほかの起動が取りました")
 	errManifestEnded   = xerrors.New("この manifest は前の試行の AWS のエラーで終わっています")
@@ -160,7 +162,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, workdir s
 // publicSentinels は、publicError が名指す sentinel を、具体的なものから順に並べたものです。
 var publicSentinels = []error{
 	errResultUnknown, errManifestEnded, errReplan, errAttemptActive, errAttemptTaken, errPrecondition, errManifestExpired,
-	errNotApproved, errMismatch, errDenied, errBuiltin, errUnknownOp, errOpArgs, errMigration, errManifest,
+	errMergeApprove, errNotApproved, errMismatch, errDenied, errBuiltin, errUnknownOp, errOpArgs, errMigration, errManifest,
 	errAssume, errOIDC, errAWS, errTrail, errGitHub, errRecordExists, errRecordMissing, errRecordKey, errRecord,
 	errVerifyFindings, errVerifyPending, errOutput, errRedirect, errViolation, errNoRules, errShape, errRegionSet, errRead, errEncode, errUsage,
 }

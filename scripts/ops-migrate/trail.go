@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 
+	"terraform-aws-boilerplate/scripts/lib/cientry"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -121,6 +122,12 @@ func openAudit(ctx context.Context, f verifyFlags, workdir string, d deps) (audi
 	if a.ctl, err = auditControl(workdir, f.Control); err != nil {
 		return audit{}, err
 	}
+	var ref string
+	if cientry.OpsMergeApproved(f.Env) {
+		if ref, err = deployRef(workdir, f.Env); err != nil {
+			return audit{}, err
+		}
+	}
 	if a.s, err = assumeRole(ctx, d, f.Region, f.RoleARN, f.ExecutionID); err != nil {
 		return audit{}, err
 	}
@@ -141,7 +148,7 @@ func openAudit(ctx context.Context, f verifyFlags, workdir string, d deps) (audi
 	if a.hist, err = readHistory(ctx, lg, f.Env, f.ExecutionID); err != nil {
 		return audit{}, err
 	}
-	if err := validateHistory(a.hist, m, digestOf(body), version, f.Env); err != nil {
+	if err := validateHistory(a.hist, m, digestOf(body), version, f.Env, ref); err != nil {
 		return audit{}, err
 	}
 	if slices.ContainsFunc(a.hist, func(h attemptLog) bool { return h.Approval == nil }) {

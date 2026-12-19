@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -43,32 +46,32 @@ func Test_runApply(t *testing.T) {
 		assert.Equal(t, []string{"ScheduleKeyDeletion k1 7"}, w.kms.sends)
 		assert.Equal(t, []string{"DeleteTopic " + testTopic}, w.sns.sends)
 		assert.Equal(t, []string{
-			testManifestKey, "dev/e-1/attempt-1/start.json", "dev/e-1/attempt-1/approval.json",
-			"dev/e-1/attempt-1/line-1/read-1.json", "dev/e-1/attempt-1/line-1/read-1.result.json",
-			"dev/e-1/attempt-1/line-1/intent.json", "dev/e-1/attempt-1/line-1/result.json",
-			"dev/e-1/attempt-1/line-2/read-1.json", "dev/e-1/attempt-1/line-2/read-1.result.json",
-			"dev/e-1/attempt-1/line-2/intent.json", "dev/e-1/attempt-1/line-2/result.json",
-			"dev/e-1/attempt-1/end.json",
+			testManifestKey, "stg/e-1/attempt-1/start.json", "stg/e-1/attempt-1/approval.json",
+			"stg/e-1/attempt-1/line-1/read-1.json", "stg/e-1/attempt-1/line-1/read-1.result.json",
+			"stg/e-1/attempt-1/line-1/intent.json", "stg/e-1/attempt-1/line-1/result.json",
+			"stg/e-1/attempt-1/line-2/read-1.json", "stg/e-1/attempt-1/line-2/read-1.result.json",
+			"stg/e-1/attempt-1/line-2/intent.json", "stg/e-1/attempt-1/line-2/result.json",
+			"stg/e-1/attempt-1/end.json",
 		}, w.ledger.keys())
 
-		approvalBody := w.ledger.body(t, "dev/e-1/attempt-1/approval.json")
+		approvalBody := w.ledger.body(t, "stg/e-1/attempt-1/approval.json")
 		var rec approvalRecord
 		require.NoError(t, json.Unmarshal(approvalBody, &rec))
 		ld, err := lineDigest(w.manifest(t).Lines[1])
 		require.NoError(t, err)
 		assert.Equal(t, approvalRecord{
-			ManifestDigest: digest, VersionID: version, Environment: "dev-ops-apply", RunID: applyRun, Approver: "owner",
+			ManifestDigest: digest, VersionID: version, Environment: "stg-ops-apply", Basis: basisEnvironment, RunID: applyRun, Approver: "owner",
 			Reconfirmations: []reconfirmation{{Line: 2, LineDigest: ld, RunID: approveRun, Approver: "owner"}},
 		}, rec)
 		var start attemptStartRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/start.json"), &start))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/start.json"), &start))
 		assert.Equal(t, attemptStartRecord{
 			Attempt: 1, ManifestDigest: digest, RunID: applyRun, ApprovalDigest: digestOf(approvalBody),
-			SessionARN:  "arn:aws:sts::" + testAccount + ":assumed-role/proj-dev-ci-ops-apply/e-1",
-			AccessKeyID: "AK-proj-dev-ci-ops-apply", Started: "2026-12-15T00:00:00Z", CredentialExpiry: "2026-12-15T01:00:00Z",
+			SessionARN:  "arn:aws:sts::" + testAccount + ":assumed-role/proj-stg-ci-ops-apply/e-1",
+			AccessKeyID: "AK-proj-stg-ci-ops-apply", Started: "2026-12-15T00:00:00Z", CredentialExpiry: "2026-12-15T01:00:00Z",
 		}, start)
 		var res resultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/result.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/result.json"), &res))
 		assert.Equal(t, resultRecord{Attempt: 1, Line: 1, Requests: 1, RequestIDs: []string{"req-kms"}, Written: "2026-12-15T00:00:00Z"}, res)
 	})
 
@@ -82,7 +85,7 @@ func Test_runApply(t *testing.T) {
 			"起動の digest が違う": {func(_ *testing.T, _ *world, f *applyFlags) { f.Digest = strings.Repeat("0", 64) }, errMismatch},
 			"版 ID が無い":       {func(_ *testing.T, _ *world, f *applyFlags) { f.VersionID = "v9" }, errRecord},
 			"引き受けた role が期待する role と違う": {func(_ *testing.T, _ *world, f *applyFlags) {
-				f.RoleARN = "arn:aws:iam::" + testAccount + ":role/proj-dev-ci-other"
+				f.RoleARN = "arn:aws:iam::" + testAccount + ":role/proj-stg-ci-other"
 			}, errMismatch},
 			"機構の binary が違う": {nil, errMismatch},
 			"制御ファイルが変わった":    {func(t *testing.T, w *world, _ *applyFlags) { w.write(t, "control.json", testControl+"\n") }, errMismatch},
@@ -90,17 +93,47 @@ func Test_runApply(t *testing.T) {
 				w.write(t, "control.json", strings.Replace(testControl, `"action":"approve"`, `"action":"allow"`, 1))
 			}, errMismatch},
 			"region が違う": {func(_ *testing.T, _ *world, f *applyFlags) { f.Region = "us-east-1" }, errMismatch},
-			"env が違う（token の environment と合わない）": {func(_ *testing.T, _ *world, f *applyFlags) {
-				f.Env, f.ManifestKey = "stg", "stg/AROAPROJDEVCIOPSPLAN:"+testExecution+"/manifest.json"
+			"env が違う（token の environment と合わない）": {func(_ *testing.T, w *world, f *applyFlags) {
+				f.Env = "admin"
+				f.ManifestKey = strings.Replace(f.ManifestKey, w.name+"/", "admin/", 1)
 			}, errNotApproved},
-			"manifest の key が別の role の ID の下": {func(_ *testing.T, _ *world, f *applyFlags) {
-				f.ManifestKey = "dev/AROAOTHER:" + testExecution + "/manifest.json"
+			"token の environment が別の env の apply": {func(_ *testing.T, w *world, _ *applyFlags) {
+				w.claims["environment"] = "dev-ops-apply"
+			}, errNotApproved},
+			"token の environment が同じ env の plan": {func(_ *testing.T, w *world, _ *applyFlags) {
+				w.claims["environment"] = w.name + "-ops-plan"
+			}, errNotApproved},
+			"manifest の env が起動の env と違う": {func(t *testing.T, w *world, f *applyFlags) {
+				m := w.manifest(t)
+				m.Env = "dev"
+				f.Digest, f.VersionID = w.putManifest(t, m)
+			}, errMismatch},
+			"デプロイブランチの token の claim だけで、apply の承認が無い": {func(_ *testing.T, w *world, _ *applyFlags) {
+				w.claims["ref"], w.claims["sha"], w.claims["actor"] = testDeployRef, testRunSHA, testActor
+				w.github["/repos/o/r/actions/runs/"+applyRun+"/approvals"] = `[]`
+			}, errNotApproved},
+			"前の試行の承認の記録がデプロイブランチの形": {func(t *testing.T, w *world, f *applyFlags) {
+				// approve の行の無い manifest にし、記録の形のほかに拒む理由を残さない。
+				m := w.manifest(t)
+				m.Lines = m.Lines[:1]
+				f.Digest, f.VersionID = w.putManifest(t, m)
+				f.ApproveRunID = ""
+				w.setRun(applyRun, "ops-apply "+w.name+" "+testExecution+" "+f.Digest+" "+f.VersionID, "in_progress", "")
+				w.putDeployBranchAttempt(t, f.Digest, f.VersionID)
+			}, errNotApproved},
+			"manifest の key が別の role の ID の下": {func(_ *testing.T, w *world, f *applyFlags) {
+				f.ManifestKey = w.name + "/AROAOTHER:" + testExecution + "/manifest.json"
 			}, errRecord},
 			"失効した": {func(_ *testing.T, w *world, _ *applyFlags) { w.advance(manifestTTL) }, errManifestExpired},
 			"apply の承認が無い": {func(_ *testing.T, w *world, _ *applyFlags) {
 				w.github["/repos/o/r/actions/runs/"+applyRun+"/approvals"] = `[]`
 			}, errNotApproved},
 			"approve の行の再確認の run が無い": {func(_ *testing.T, _ *world, f *applyFlags) { f.ApproveRunID = "" }, errNotApproved},
+			"再確認の run が正常終了しても承認が0件なら試行も書き込みも増えない": {func(t *testing.T, w *world, _ *applyFlags) {
+				_, approve := w.titles(t)
+				w.setRun(approveRun, approve, "completed", "success")
+				w.github["/repos/o/r/actions/runs/"+approveRun+"/approvals"] = `[]`
+			}, errNotApproved},
 			"再確認の run の題の行の digest だけが違う": {func(t *testing.T, w *world, _ *applyFlags) {
 				_, approve := w.titles(t)
 				words := strings.Fields(approve)
@@ -108,23 +141,138 @@ func Test_runApply(t *testing.T) {
 				w.setRun(approveRun, strings.Join(words, " "), "completed", "success")
 			}, errNotApproved},
 		} {
+			for _, env := range []string{"stg", "prd"} {
+				t.Run(env+"で"+name, func(t *testing.T) {
+					t.Parallel()
+
+					w := newWorldIn(t, env)
+					digest, version := w.plan(t)
+					f := w.applyFlags(digest, version)
+					d := w.deps()
+					if c.mutate == nil {
+						d.selfDigest = func() (string, error) { return "other", nil }
+					} else {
+						c.mutate(t, w, &f)
+					}
+					before := w.ledger.keys()
+					err := runApply(context.Background(), f, w.dir, &bytes.Buffer{}, d)
+					require.ErrorIs(t, err, c.want)
+					assert.Equal(t, before, w.ledger.keys(), "承認も試行も記録しない")
+					assert.Empty(t, w.kms.sends)
+					assert.Empty(t, w.sns.sends)
+				})
+			}
+		}
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env では、environment の承認を読まずに、token の claim を承認として記録して実行する", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		f := w.applyFlags(digest, version)
+		require.Empty(t, f.ApproveRunID)
+		_, err := apply(t, w, f)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ScheduleKeyDeletion k1 7"}, w.kms.sends)
+		assert.Equal(t, []string{"DeleteTopic " + testTopic}, w.sns.sends)
+		assert.Equal(t, []string{"/repos/o/r/actions/runs/" + applyRun}, w.githubPaths(), "environment の承認（/approvals）を読まない")
+
+		approvalBody := w.ledger.body(t, "dev/e-1/attempt-1/approval.json")
+		assert.JSONEq(t, `{"manifest_digest":"`+digest+`","version_id":"`+version+`","environment":"dev-ops-apply","basis":"deploy-branch",`+
+			`"run_id":"`+applyRun+`","ref":"`+testDeployRef+`","sha":"`+testRunSHA+`","actor":"`+testActor+`"}`, string(approvalBody))
+		var start attemptStartRecord
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/start.json"), &start))
+		assert.Equal(t, digestOf(approvalBody), start.ApprovalDigest)
+		assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-1/end.json")
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env で、前の試行の承認の記録が宣言のデプロイブランチの ref なら、試行 2 として再開する", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		w.putDeployBranchAttempt(t, digest, version)
+		const sha2, actor2 = "fedcba9876543210fedcba9876543210fedcba98", "other-owner"
+		w.claims["sha"], w.claims["actor"] = sha2, actor2
+		_, err := apply(t, w, w.applyFlags(digest, version))
+		require.NoError(t, err)
+		assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-2/end.json")
+		assert.Equal(t, []string{"DeleteTopic " + testTopic}, w.sns.sends)
+
+		approvalBody := w.ledger.body(t, "dev/e-1/attempt-2/approval.json")
+		var rec approvalRecord
+		require.NoError(t, strictJSON(approvalBody, &rec))
+		assert.Equal(t, approvalRecord{
+			ManifestDigest: digest, VersionID: version, Environment: "dev-ops-apply", Basis: basisDeployBranch, RunID: applyRun,
+			Ref: testDeployRef, SHA: sha2, Actor: actor2,
+		}, rec, "再開の試行は、前の試行の承認でなく、この run の claim を記録する")
+		var start attemptStartRecord
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-2/start.json"), &start))
+		assert.Equal(t, [2]string{applyRun, digestOf(approvalBody)}, [2]string{start.RunID, start.ApprovalDigest})
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env で、照合のどれかが違えば、承認も試行も記録せず、何も送らない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			mutate func(*testing.T, *world, *applyFlags)
+			want   error
+		}{
+			"token の environment の claim が無い": {func(_ *testing.T, w *world, _ *applyFlags) { delete(w.claims, "environment") }, errNotApproved},
+			"token の environment が別の env の apply": {func(_ *testing.T, w *world, _ *applyFlags) {
+				w.claims["environment"] = "stg-ops-apply"
+			}, errNotApproved},
+			"token の environment が plan": {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["environment"] = "dev-ops-plan" }, errNotApproved},
+			"token の ref が別のデプロイブランチ":    {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["ref"] = "refs/heads/staging" }, errNotApproved},
+			"token の ref が線のブランチ":        {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["ref"] = "refs/heads/release/v0.2.0" }, errNotApproved},
+			"token の ref が tag":          {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["ref"] = "refs/tags/develop" }, errNotApproved},
+			"token の ref の claim が無い":    {func(_ *testing.T, w *world, _ *applyFlags) { delete(w.claims, "ref") }, errNotApproved},
+			"token の sha が短い":            {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["sha"] = testRunSHA[:39] }, errNotApproved},
+			"token の sha が大文字":           {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["sha"] = strings.ToUpper(testRunSHA) }, errNotApproved},
+			"token の sha の claim が無い":    {func(_ *testing.T, w *world, _ *applyFlags) { delete(w.claims, "sha") }, errNotApproved},
+			"token の actor が空":           {func(_ *testing.T, w *world, _ *applyFlags) { w.claims["actor"] = "" }, errNotApproved},
+			"apply の run の題が別の manifest": {func(_ *testing.T, w *world, _ *applyFlags) {
+				w.setRun(applyRun, "ops-apply dev "+testExecution+" "+strings.Repeat("0", 64)+" v1", "in_progress", "")
+			}, errNotApproved},
+			"apply の run が別の env の workflow": {func(t *testing.T, w *world, _ *applyFlags) {
+				w.setRunField(t, applyRun, "path", opsWorkflowPath("stg"))
+			}, errNotApproved},
+			"apply の run が再実行の attempt": {func(t *testing.T, w *world, _ *applyFlags) {
+				w.setRunField(t, applyRun, "run_attempt", 2)
+			}, errNotApproved},
+			"分岐のパターンの宣言が無い": {func(t *testing.T, w *world, _ *applyFlags) {
+				require.NoError(t, os.Remove(filepath.Join(w.dir, branchdecl.File)))
+			}, errRead},
+			"再確認の run を渡す": {func(_ *testing.T, _ *world, f *applyFlags) { f.ApproveRunID = approveRun }, errUsage},
+			"manifest に approve の行がある": {func(t *testing.T, w *world, f *applyFlags) {
+				w.write(t, "control.json", testControl)
+				m := w.manifest(t)
+				m.Lines[1].Action, m.Lines[1].Rule = actionApprove, "del-topic"
+				m.ControlDigest = digestOf([]byte(testControl))
+				f.Digest, f.VersionID = w.putManifest(t, m)
+			}, errMergeApprove},
+			"前の試行の承認の記録が environment の形": {func(t *testing.T, w *world, f *applyFlags) {
+				w.putEnvironmentAttempt(t, f.Digest, f.VersionID)
+			}, errNotApproved},
+			"前の試行の承認の記録が別のデプロイブランチの ref": {func(t *testing.T, w *world, f *applyFlags) {
+				w.putDeployBranchAttemptOn(t, f.Digest, f.VersionID, "refs/heads/staging")
+			}, errNotApproved},
+		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 
-				w := newWorld(t)
+				w := newWorldIn(t, "dev")
 				digest, version := w.plan(t)
 				f := w.applyFlags(digest, version)
-				d := w.deps()
-				if c.mutate == nil {
-					d.selfDigest = func() (string, error) { return "other", nil }
-				} else {
-					c.mutate(t, w, &f)
-				}
-				err := runApply(context.Background(), f, w.dir, &bytes.Buffer{}, d)
+				c.mutate(t, w, &f)
+				before := w.ledger.keys()
+				err := runApply(context.Background(), f, w.dir, &bytes.Buffer{}, w.deps())
 				require.ErrorIs(t, err, c.want)
-				assert.Equal(t, []string{testManifestKey}, w.ledger.keys())
+				assert.Equal(t, before, w.ledger.keys(), "承認も試行も記録しない")
 				assert.Empty(t, w.kms.sends)
 				assert.Empty(t, w.sns.sends)
+				assert.NotContains(t, w.githubPaths(), "/repos/o/r/actions/runs/"+applyRun+"/approvals")
 			})
 		}
 	})
@@ -134,10 +282,10 @@ func Test_runApply(t *testing.T) {
 
 		w := newWorld(t)
 		digest, version := w.plan(t)
-		other, _ := canonicalJSON(approvalRecord{ManifestDigest: strings.Repeat("1", 64), VersionID: version, Environment: "dev-ops-apply", RunID: "9", Approver: "x"})
+		other, _ := canonicalJSON(approvalRecord{ManifestDigest: strings.Repeat("1", 64), VersionID: version, Environment: "stg-ops-apply", RunID: "9", Approver: "x"})
 		// 試行の承認の key を、別の中身でほかの起動が先に置いた形にする（偽物の Put は錠を持ったまま呼ぶ）。
 		w.ledger.failPut = func(key string) error {
-			if key == "dev/e-1/attempt-1/approval.json" {
+			if key == "stg/e-1/attempt-1/approval.json" {
 				w.ledger.objects = append(w.ledger.objects, fakeObject{key: key, version: "v99", body: other})
 
 				return apiErr{code: "PreconditionFailed", status: 412}
@@ -216,7 +364,7 @@ func Test_runApply(t *testing.T) {
 		w := newWorld(t)
 		digest, version := w.plan(t)
 		w.ledger.failPut = func(key string) error {
-			if key == "dev/e-1/attempt-1/start.json" {
+			if key == "stg/e-1/attempt-1/start.json" {
 				return apiErr{code: "PreconditionFailed", status: 412}
 			}
 
@@ -225,7 +373,7 @@ func Test_runApply(t *testing.T) {
 		_, err := apply(t, w, w.applyFlags(digest, version))
 		require.ErrorIs(t, err, errAttemptTaken)
 		assert.Empty(t, w.kms.sends)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-1/end.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-1/end.json")
 	})
 
 	t.Run("前の試行が終了も失効もしていなければ、次の試行は何も送らずに終える", func(t *testing.T) {
@@ -272,7 +420,7 @@ func Test_runApply(t *testing.T) {
 		assert.Equal(t, []string{"ScheduleKeyDeletion k1 7"}, w.kms.sends, "副作用を重ねない")
 		assert.Equal(t, []string{"DeleteTopic " + testTopic}, w.sns.sends)
 		var res resolutionRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-2/line-1/resolution.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-2/line-1/resolution.json"), &res))
 		assert.Equal(t, resolutionRecord{Attempt: 2, Line: 1, IntentAttempt: 1, Observed: "key-id=k1;key-state=PendingDeletion;deletion-date=2026-12-22T00:00:00Z", Written: "2026-12-15T00:00:00Z"}, res)
 
 		w.advance(2 * time.Hour)
@@ -283,11 +431,11 @@ func Test_runApply(t *testing.T) {
 	})
 
 	for name, claims := range map[string]map[string]any{
-		"run_id が -run-id と違う":        {"run_id": "999", "run_attempt": "1", "repository": testRepo, "environment": "dev-ops-apply"},
-		"repository が違う":              {"run_id": applyRun, "run_attempt": "1", "repository": "o/x", "environment": "dev-ops-apply"},
-		"environment が ops-apply でない": {"run_id": applyRun, "run_attempt": "1", "repository": testRepo, "environment": "dev-ops-plan"},
+		"run_id が -run-id と違う":        {"run_id": "999", "run_attempt": "1", "repository": testRepo, "environment": "stg-ops-apply"},
+		"repository が違う":              {"run_id": applyRun, "run_attempt": "1", "repository": "o/x", "environment": "stg-ops-apply"},
+		"environment が ops-apply でない": {"run_id": applyRun, "run_attempt": "1", "repository": testRepo, "environment": "stg-ops-plan"},
 		"run_id が無い":                  {"run_attempt": "1", "repository": testRepo},
-		"run_attempt が 2（run の再実行）":   {"run_id": applyRun, "run_attempt": "2", "repository": testRepo, "environment": "dev-ops-apply"},
+		"run_attempt が 2（run の再実行）":   {"run_id": applyRun, "run_attempt": "2", "repository": testRepo, "environment": "stg-ops-apply"},
 	} {
 		t.Run("STS が受け付けた token の "+name+"なら、記録を読まずに errNotApproved", func(t *testing.T) {
 			t.Parallel()
@@ -320,13 +468,13 @@ func Test_runApply(t *testing.T) {
 		w.sns.sendErr = errNoResponse
 		_, err := apply(t, w, w.applyFlags(digest, version))
 		require.ErrorIs(t, err, errResultUnknown)
-		w.ledger.objects = slices.DeleteFunc(w.ledger.objects, func(o fakeObject) bool { return o.key == "dev/e-1/attempt-1/end.json" })
-		_, err = ledger{api: w.ledger, bucket: testBucket}.put(context.Background(), "dev/e-1/attempt-1/end.json", []byte(`{"attempt":1}`))
+		w.ledger.objects = slices.DeleteFunc(w.ledger.objects, func(o fakeObject) bool { return o.key == "stg/e-1/attempt-1/end.json" })
+		_, err = ledger{api: w.ledger, bucket: testBucket}.put(context.Background(), "stg/e-1/attempt-1/end.json", []byte(`{"attempt":1}`))
 		require.NoError(t, err)
 		w.sns.sendErr = nil
 		_, err = apply(t, w, w.applyFlags(digest, version))
 		require.ErrorIs(t, err, errRecord)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-2/start.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-2/start.json")
 		assert.Len(t, w.sns.sends, 1)
 	})
 
@@ -338,7 +486,7 @@ func Test_runApply(t *testing.T) {
 		w.kms.sendErr = apiErr{code: "KMSInternalException", status: 500}
 		_, err := apply(t, w, w.applyFlags(digest, version))
 		require.ErrorIs(t, err, errResultUnknown)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/result.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/result.json")
 	})
 
 	t.Run("AWS がエラーを返した行は結果を記録して止まり、その manifest の再開は何も送らない", func(t *testing.T) {
@@ -352,7 +500,7 @@ func Test_runApply(t *testing.T) {
 		assert.NotContains(t, err.Error(), "secret message", "AWS のエラーの文を出さない")
 		assert.Contains(t, err.Error(), "code=KMSInvalidStateException")
 		var res resultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/result.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/result.json"), &res))
 		assert.Equal(t, "KMSInvalidStateException", res.ErrorCode)
 		assert.Equal(t, []string{"req-bad"}, res.RequestIDs)
 
@@ -433,7 +581,7 @@ func Test_githubAPI(t *testing.T) {
 		})}
 		api, err := githubAPI(d, testRepo)
 		require.NoError(t, err)
-		_, err = runApprover(api, "7", "dev-ops-apply")
+		_, err = runApprover(api, "7", "stg-ops-apply")
 		require.ErrorIs(t, err, errGitHub)
 		assert.Equal(t, []string{"api.github.com Bearer gh-x"}, hosts)
 	})
@@ -452,11 +600,11 @@ func Test_githubAPI(t *testing.T) {
 				return resp, nil
 			}
 
-			return jsonResponse(http.StatusOK, `[{"state":"approved","environments":[{"name":"dev-ops-apply"}],"user":{"login":"owner"}}]`), nil
+			return jsonResponse(http.StatusOK, `[{"state":"approved","environments":[{"name":"stg-ops-apply"}],"user":{"login":"owner"}}]`), nil
 		})}
 		api, err := githubAPI(d, testRepo)
 		require.NoError(t, err)
-		got, err := runApprover(api, "7", "dev-ops-apply")
+		got, err := runApprover(api, "7", "stg-ops-apply")
 		require.NoError(t, err)
 		assert.Equal(t, "owner", got)
 	})
@@ -528,7 +676,7 @@ func Test_checkLines(t *testing.T) {
 	t.Run("planner と制御ファイルのとおりの行は通る", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, checkLines(clone(), ctl.rules, "dev", testNow))
+		require.NoError(t, checkLines(clone(), ctl.rules, "stg", testNow))
 	})
 
 	for name, c := range map[string]struct {
@@ -555,7 +703,7 @@ func Test_checkLines(t *testing.T) {
 
 			m := clone()
 			c.mutate(&m)
-			require.ErrorIs(t, checkLines(m, ctl.rules, "dev", testNow), c.want)
+			require.ErrorIs(t, checkLines(m, ctl.rules, "stg", testNow), c.want)
 		})
 	}
 
@@ -566,7 +714,7 @@ func Test_checkLines(t *testing.T) {
 		w2.write(t, "control.json", strings.Replace(testControl, `{"id":"reread-key","match":["kms","describe-key","--key-id","*"],"action":"allow","phase":"apply","reason":"鍵を読み直す"},`, "", 1))
 		ctl2, err := loadControl(w2.dir, "control.json", testNow)
 		require.NoError(t, err)
-		require.ErrorIs(t, checkLines(clone(), ctl2.rules, "dev", testNow), errDenied)
+		require.ErrorIs(t, checkLines(clone(), ctl2.rules, "stg", testNow), errDenied)
 	})
 }
 
@@ -579,7 +727,7 @@ func setWindow(m *manifest, days float64) {
 func Test_storeApproval(t *testing.T) {
 	t.Parallel()
 
-	const key = "dev/e-1/attempt-1/approval.json"
+	const key = "stg/e-1/attempt-1/approval.json"
 
 	t.Run("新しい記録を置く", func(t *testing.T) {
 		t.Parallel()
@@ -616,18 +764,33 @@ func Test_storeApproval(t *testing.T) {
 func Test_checkClaims(t *testing.T) {
 	t.Parallel()
 
-	f := applyFlags{commonFlags: commonFlags{Env: "dev"}, RunID: applyRun, Repository: testRepo}
+	f := applyFlags{commonFlags: commonFlags{Env: "stg"}, RunID: applyRun, Repository: testRepo}
 	t.Run("run・repository・environment が合い、run の初回の試行なら通る", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "dev-ops-apply"}, f))
+		require.NoError(t, checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "stg-ops-apply"}, f))
 		require.NoError(t, checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo}, f))
 	})
+
+	dev := applyFlags{commonFlags: commonFlags{Env: "dev"}, RunID: applyRun, Repository: testRepo}
+	t.Run("デプロイブランチの merge を承認とする env では、environment の claim が <env>-ops-apply なら通る", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "dev-ops-apply"}, dev))
+	})
+
+	for name, env := range map[string]string{"無い": "", "別の env の apply": "stg-ops-apply", "plan": "dev-ops-plan"} {
+		t.Run("デプロイブランチの merge を承認とする env で、environment の claim が"+name+"なら errNotApproved", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: env}, dev), errNotApproved)
+		})
+	}
 
 	t.Run("run の再実行（試行 2 以降）は、新しい dispatch を促して errNotApproved", func(t *testing.T) {
 		t.Parallel()
 
-		err := checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "2", Repository: testRepo, Environment: "dev-ops-apply"}, f)
+		err := checkClaims(oidcClaims{RunID: applyRun, RunAttempt: "2", Repository: testRepo, Environment: "stg-ops-apply"}, f)
 		require.ErrorIs(t, err, errNotApproved)
 		assert.Contains(t, err.Error(), "新しい dispatch")
 	})
@@ -635,7 +798,7 @@ func Test_checkClaims(t *testing.T) {
 	for name, c := range map[string]oidcClaims{
 		"run が違う":            {RunID: "1", RunAttempt: "1", Repository: testRepo},
 		"repository が違う":     {RunID: applyRun, RunAttempt: "1", Repository: "o/x"},
-		"environment が違う":    {RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "dev-ops-approve"},
+		"environment が違う":    {RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "stg-ops-approve"},
 		"run の試行の claim が無い": {RunID: applyRun, Repository: testRepo},
 		"run の試行が 01":        {RunID: applyRun, RunAttempt: "01", Repository: testRepo},
 	} {
@@ -822,7 +985,7 @@ func Test_applyLines(t *testing.T) {
 		require.ErrorIs(t, err, errManifestExpired)
 		assert.Empty(t, w.kms.sends)
 		var res resultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/result.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/result.json"), &res))
 		assert.Equal(t, "expired", res.NotSent)
 		assert.Zero(t, res.Requests)
 	})
@@ -867,7 +1030,7 @@ func Test_applyLines(t *testing.T) {
 		require.ErrorIs(t, err, errDenied)
 		assert.Empty(t, w.sns.sends)
 		var res resultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-2/result.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-2/result.json"), &res))
 		assert.Equal(t, "denied", res.NotSent)
 	})
 
@@ -932,7 +1095,7 @@ func Test_resolveLine(t *testing.T) {
 		w.kms.deletions = map[string]time.Time{"k1": testNow.Add(7*24*time.Hour + 30*time.Minute)}
 		require.NoError(t, resolveLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], 2, sent, fresh))
 		assert.Empty(t, w.kms.sends)
-		assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-2/line-1/resolution.json")
+		assert.Contains(t, w.ledger.keys(), "stg/e-1/attempt-2/line-1/resolution.json")
 	})
 
 	for name, at := range map[string]time.Time{
@@ -970,7 +1133,7 @@ func Test_resolveLine(t *testing.T) {
 			err := resolveLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], 2, sent, fresh)
 			require.ErrorIs(t, err, errReplan)
 			assert.Empty(t, w.kms.sends)
-			assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-2/line-1/resolution.json")
+			assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-2/line-1/resolution.json")
 		})
 	}
 
@@ -983,7 +1146,7 @@ func Test_resolveLine(t *testing.T) {
 		w.kms.deletions = map[string]time.Time{"k9": testNow.Add(7*24*time.Hour + 30*time.Minute)}
 		err := resolveLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], 2, sent, fresh)
 		require.ErrorIs(t, err, errReplan)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-2/line-1/resolution.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-2/line-1/resolution.json")
 	})
 
 	t.Run("事後の読み取りが照らし直しで許されなければ、読まない", func(t *testing.T) {
@@ -1023,8 +1186,8 @@ func Test_sendLine(t *testing.T) {
 			w.kms.sendErr = sendErr
 			err := sendLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], 1, ok)
 			require.ErrorIs(t, err, errResultUnknown)
-			assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/intent.json")
-			assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/result.json")
+			assert.Contains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/intent.json")
+			assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/result.json")
 		})
 	}
 
@@ -1032,7 +1195,7 @@ func Test_sendLine(t *testing.T) {
 		t.Parallel()
 
 		w, m, lg, _ := applySetup(t)
-		_, err := lg.put(context.Background(), "dev/e-1/attempt-1/line-1/intent.json", []byte(`{}`))
+		_, err := lg.put(context.Background(), "stg/e-1/attempt-1/line-1/intent.json", []byte(`{}`))
 		require.NoError(t, err)
 		require.ErrorIs(t, sendLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], 1, ok), errRecordExists)
 		assert.Empty(t, w.kms.sends)
@@ -1046,7 +1209,7 @@ func Test_sendLine(t *testing.T) {
 		require.ErrorIs(t, err, errDenied)
 		assert.Empty(t, w.kms.sends)
 		var res resultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/result.json"), &res))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/result.json"), &res))
 		assert.Equal(t, resultRecord{Attempt: 1, Line: 1, RequestIDs: []string{}, NotSent: "denied", Written: "2026-12-15T00:00:00Z"}, res)
 	})
 
@@ -1089,7 +1252,7 @@ func Test_observeRecorded(t *testing.T) {
 		assert.Equal(t, "key-id=k1;key-state=Enabled", got.String())
 		assert.Equal(t, reads+1, w.kms.reads)
 		var r readRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.json"), &r))
 		assert.Equal(t, readRecord{Attempt: 1, Line: 1, Index: 1, Argv: m.Lines[0].Preconditions[0].Argv, Written: "2026-12-15T00:00:00Z"}, r)
 	})
 
@@ -1103,7 +1266,7 @@ func Test_observeRecorded(t *testing.T) {
 		require.ErrorIs(t, err, errManifestExpired)
 		assert.Equal(t, reads, w.kms.reads)
 		var r readResultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.result.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.result.json"), &r))
 		assert.Equal(t, readResultRecord{Attempt: 1, Line: 1, Index: 1, NotSent: "expired", Written: "2026-12-15T00:00:00Z"}, r)
 	})
 
@@ -1114,7 +1277,7 @@ func Test_observeRecorded(t *testing.T) {
 		_, err := observeRecorded(context.Background(), w.deps(), services{kms: w.kms}, lg, m, 1, 1, m.Lines[0].Preconditions[0], noFresh)
 		require.NoError(t, err)
 		var r readResultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.result.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.result.json"), &r))
 		assert.Equal(t, "req-describe", r.RequestID)
 	})
 
@@ -1125,7 +1288,7 @@ func Test_observeRecorded(t *testing.T) {
 		_, err := observeRecorded(context.Background(), w.deps(), services{kms: errKMS{apiErr{code: "AccessDeniedException", status: 400, reqID: "rD"}}}, lg, m, 1, 1, m.Lines[0].Preconditions[0], noFresh)
 		require.ErrorIs(t, err, errAWS)
 		var r readResultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.result.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.result.json"), &r))
 		assert.Equal(t, readResultRecord{Attempt: 1, Line: 1, Index: 1, RequestID: "rD", ErrorCode: "AccessDeniedException", Written: "2026-12-15T00:00:00Z"}, r)
 	})
 
@@ -1137,7 +1300,7 @@ func Test_observeRecorded(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, got.Present)
 		var r readResultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.result.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.result.json"), &r))
 		assert.Equal(t, readResultRecord{Attempt: 1, Line: 1, Index: 1, RequestID: "rN", Written: "2026-12-15T00:00:00Z"}, r)
 	})
 
@@ -1148,7 +1311,7 @@ func Test_observeRecorded(t *testing.T) {
 		_, err := observeRecorded(context.Background(), w.deps(), services{kms: errKMS{apiErr{status: 503, reqID: "r5"}}}, lg, m, 1, 1, m.Lines[0].Preconditions[0], noFresh)
 		require.ErrorIs(t, err, errAWS)
 		var r readResultRecord
-		require.NoError(t, json.Unmarshal(w.ledger.body(t, "dev/e-1/attempt-1/line-1/read-1.result.json"), &r))
+		require.NoError(t, json.Unmarshal(w.ledger.body(t, "stg/e-1/attempt-1/line-1/read-1.result.json"), &r))
 		assert.Equal(t, "r5", r.RequestID)
 		assert.Equal(t, unknownCode, r.ErrorCode)
 	})
@@ -1159,7 +1322,7 @@ func Test_observeRecorded(t *testing.T) {
 		w, m, lg, _ := applySetup(t)
 		_, err := observeRecorded(context.Background(), w.deps(), services{kms: errKMS{errNoResponse}}, lg, m, 1, 1, m.Lines[0].Preconditions[0], noFresh)
 		require.ErrorIs(t, err, errAWS)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/read-1.result.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/read-1.result.json")
 	})
 
 	t.Run("エラー応答の結果を記録できなければ errRecord", func(t *testing.T) {
@@ -1183,7 +1346,7 @@ func Test_observeRecorded(t *testing.T) {
 		w, m, lg, _ := applySetup(t)
 		_, err := observeRecorded(context.Background(), w.deps(), services{kms: noIDReqKMS{w.kms}}, lg, m, 1, 1, m.Lines[0].Preconditions[0], noFresh)
 		require.ErrorIs(t, err, errAWS)
-		assert.NotContains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/read-1.result.json")
+		assert.NotContains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/read-1.result.json")
 	})
 
 	t.Run("記録できなければ読まない", func(t *testing.T) {
@@ -1201,7 +1364,7 @@ func Test_observeRecorded(t *testing.T) {
 func Test_recordReadFailure(t *testing.T) {
 	t.Parallel()
 
-	const key = "dev/e-1/attempt-1/line-1/read-1.result.json"
+	const key = "stg/e-1/attempt-1/line-1/read-1.result.json"
 	base := readResultRecord{Attempt: 1, Line: 1, Index: 1}
 	cause := xerrors.Wrap(errAWS, "x")
 
@@ -1293,9 +1456,9 @@ func Test_applyFlags_validate(t *testing.T) {
 		"run の ID が数字でない":                  func(f *applyFlags) { f.RunID = "r" },
 		"再確認の run の ID が数字でない":             func(f *applyFlags) { f.ApproveRunID = "r" },
 		"manifest の key が無い":               func(f *applyFlags) { f.ManifestKey = "" },
-		"manifest の key が別の実行 ID":          func(f *applyFlags) { f.ManifestKey = "dev/AROAX:e-2/manifest.json" },
-		"manifest の key が別の env":           func(f *applyFlags) { f.ManifestKey = "stg/AROAX:" + testExecution + "/manifest.json" },
-		"manifest の key の role の ID の形が違う": func(f *applyFlags) { f.ManifestKey = "dev/AIDAX:" + testExecution + "/manifest.json" },
+		"manifest の key が別の実行 ID":          func(f *applyFlags) { f.ManifestKey = "stg/AROAX:e-2/manifest.json" },
+		"manifest の key が別の env":           func(f *applyFlags) { f.ManifestKey = "prd/AROAX:" + testExecution + "/manifest.json" },
+		"manifest の key の role の ID の形が違う": func(f *applyFlags) { f.ManifestKey = "stg/AIDAX:" + testExecution + "/manifest.json" },
 	} {
 		t.Run(name+"なら errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -1305,6 +1468,74 @@ func Test_applyFlags_validate(t *testing.T) {
 			require.ErrorIs(t, f.validate(), errUsage)
 		})
 	}
+
+	dev := newWorldIn(t, "dev").applyFlags(strings.Repeat("0", 64), "v1")
+	t.Run("デプロイブランチの merge を承認とする env は、再確認の run の ID が無ければ通り、在れば errUsage", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, dev.validate())
+		f := dev
+		f.ApproveRunID = approveRun
+		require.ErrorIs(t, f.validate(), errUsage)
+	})
+}
+
+func Test_deployRef(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(branchdecl.File)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, branchdecl.File), []byte(body), 0o600))
+
+		return dir
+	}
+
+	for env, want := range map[string]string{"dev": "refs/heads/develop", "stg": "refs/heads/staging", "prd": "refs/heads/production"} {
+		t.Run("宣言から "+env+" のデプロイブランチの完全な ref を返す", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := deployRef(write(t, testBranches), env)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+
+	t.Run("宣言の dev のブランチの名前を変えれば、新しい ref だけを承認と照らす", func(t *testing.T) {
+		t.Parallel()
+
+		ref, err := deployRef(write(t, strings.ReplaceAll(testBranches, `"develop"`, `"dev-main"`)), "dev")
+		require.NoError(t, err)
+		assert.Equal(t, "refs/heads/dev-main", ref)
+		m := manifest{Lines: []manifestLine{{N: 1, Action: actionAllow}}}
+		renamed := devClaims()
+		renamed.Ref = ref
+		rec, err := deployBranchRecord(m, "d", "v1", "dev-ops-apply", applyRun, "", renamed, ref)
+		require.NoError(t, err)
+		require.NoError(t, checkDeployBranchValues(rec, m, ref))
+		_, err = deployBranchRecord(m, "d", "v1", "dev-ops-apply", applyRun, "", devClaims(), ref)
+		require.ErrorIs(t, err, errNotApproved, "旧い名前の ref の claim")
+		old := rec
+		old.Ref = testDeployRef
+		require.ErrorIs(t, checkDeployBranchValues(old, m, ref), errNotApproved, "旧い名前の ref の履歴")
+	})
+
+	t.Run("宣言にデプロイブランチの無い env は errNotApproved", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := deployRef(write(t, testBranches), "sandbox")
+		require.ErrorIs(t, err, errNotApproved)
+	})
+
+	t.Run("宣言が無いか読めなければ errRead", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := deployRef(t.TempDir(), "dev")
+		require.ErrorIs(t, err, errRead)
+		_, err = deployRef(write(t, `{"deploy":`), "dev")
+		require.ErrorIs(t, err, errRead)
+	})
 }
 
 func Test_openApply(t *testing.T) {
@@ -1318,7 +1549,7 @@ func Test_openApply(t *testing.T) {
 		a, err := openApply(context.Background(), w.applyFlags(digest, version), w.dir, w.deps())
 		require.NoError(t, err)
 		assert.Len(t, a.m.Lines, 2)
-		assert.Equal(t, "arn:aws:sts::"+testAccount+":assumed-role/proj-dev-ci-ops-apply/e-1", a.s.ARN)
+		assert.Equal(t, "arn:aws:sts::"+testAccount+":assumed-role/proj-stg-ci-ops-apply/e-1", a.s.ARN)
 	})
 
 	t.Run("token の claim が合わなければ、manifest を読まずに errNotApproved", func(t *testing.T) {
@@ -1359,6 +1590,28 @@ func Test_openApply(t *testing.T) {
 		_, err = openApply(context.Background(), w.applyFlags(digestOf(body), version), w.dir, w.deps())
 		require.ErrorIs(t, err, errManifest)
 	})
+
+	t.Run("デプロイブランチの merge を承認とする env では、宣言のデプロイブランチの ref を持ち、ほかの env では持たない", func(t *testing.T) {
+		t.Parallel()
+
+		for env, want := range map[string]string{"dev": testDeployRef, "stg": ""} {
+			w := newWorldIn(t, env)
+			digest, version := w.plan(t)
+			a, err := openApply(context.Background(), w.applyFlags(digest, version), w.dir, w.deps())
+			require.NoError(t, err)
+			assert.Equal(t, want, a.deployRef, env)
+		}
+	})
+
+	t.Run("ほかの env では、分岐のパターンの宣言を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorld(t)
+		digest, version := w.plan(t)
+		require.NoError(t, os.Remove(filepath.Join(w.dir, branchdecl.File)))
+		_, err := openApply(context.Background(), w.applyFlags(digest, version), w.dir, w.deps())
+		require.NoError(t, err)
+	})
 }
 
 func Test_claimAttempt(t *testing.T) {
@@ -1383,7 +1636,7 @@ func Test_claimAttempt(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, k)
 		assert.Empty(t, hist)
-		assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-1/approval.json")
+		assert.Contains(t, w.ledger.keys(), "stg/e-1/attempt-1/approval.json")
 	})
 
 	t.Run("開始の記録の key が既に在れば errAttemptTaken", func(t *testing.T) {
@@ -1410,6 +1663,37 @@ func Test_claimAttempt(t *testing.T) {
 		require.ErrorIs(t, err, errNotApproved)
 		assert.Equal(t, []string{testManifestKey}, w.ledger.keys())
 	})
+
+	t.Run("デプロイブランチの merge を承認とする env では、session の claim と宣言の ref で承認を組み、試行 1 を取る", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		f := w.applyFlags(digest, version)
+		a, err := openApply(context.Background(), f, w.dir, w.deps())
+		require.NoError(t, err)
+		k, _, err := claimAttempt(context.Background(), f, w.deps(), a)
+		require.NoError(t, err)
+		assert.Equal(t, 1, k)
+		var rec approvalRecord
+		require.NoError(t, strictJSON(w.ledger.body(t, "dev/e-1/attempt-1/approval.json"), &rec))
+		assert.Equal(t, basisDeployBranch, rec.Basis)
+		assert.Equal(t, [3]string{testDeployRef, testRunSHA, testActor}, [3]string{rec.Ref, rec.SHA, rec.Actor})
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env で、session の claim の ref が宣言と違えば、試行を取らずに errNotApproved", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWorldIn(t, "dev")
+		digest, version := w.plan(t)
+		f := w.applyFlags(digest, version)
+		a, err := openApply(context.Background(), f, w.dir, w.deps())
+		require.NoError(t, err)
+		a.deployRef = "refs/heads/staging"
+		_, _, err = claimAttempt(context.Background(), f, w.deps(), a)
+		require.ErrorIs(t, err, errNotApproved)
+		assert.Equal(t, []string{w.manifestKey()}, w.ledger.keys())
+	})
 }
 
 func Test_checkLine(t *testing.T) {
@@ -1419,7 +1703,7 @@ func Test_checkLine(t *testing.T) {
 	t.Run("planner と制御ファイルのとおりの行は通る", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, checkLine(m.Lines[1], rules, "dev", testNow))
+		require.NoError(t, checkLine(m.Lines[1], rules, "stg", testNow))
 	})
 
 	t.Run("action だけが違えば errDenied", func(t *testing.T) {
@@ -1427,7 +1711,7 @@ func Test_checkLine(t *testing.T) {
 
 		l := m.Lines[1]
 		l.Action = actionAllow
-		require.ErrorIs(t, checkLine(l, rules, "dev", testNow), errDenied)
+		require.ErrorIs(t, checkLine(l, rules, "stg", testNow), errDenied)
 	})
 
 	t.Run("argv が操作と違えば errMismatch", func(t *testing.T) {
@@ -1435,7 +1719,14 @@ func Test_checkLine(t *testing.T) {
 
 		l := m.Lines[1]
 		l.Argv = []string{"sns", "delete-topic", "--topic-arn", "x"}
-		require.ErrorIs(t, checkLine(l, rules, "dev", testNow), errMismatch)
+		require.ErrorIs(t, checkLine(l, rules, "stg", testNow), errMismatch)
+	})
+
+	t.Run("デプロイブランチの merge を承認とする env では、制御ファイルの照合に合う approve の行も errMergeApprove", func(t *testing.T) {
+		t.Parallel()
+
+		require.Equal(t, actionApprove, decide(rules, m.Lines[1].Argv, phaseApply, "dev", testNow).Action)
+		require.ErrorIs(t, checkLine(m.Lines[1], rules, "dev", testNow), errMergeApprove)
 	})
 }
 
@@ -1525,7 +1816,7 @@ func Test_applyLine(t *testing.T) {
 		w, m, lg, fresh := setup(t)
 		require.NoError(t, applyLine(context.Background(), w.deps(), services{kms: w.kms}, lg, m, m.Lines[0], nil, 1, fresh))
 		assert.Equal(t, []string{"ScheduleKeyDeletion k1 7"}, w.kms.sends)
-		assert.Contains(t, w.ledger.keys(), "dev/e-1/attempt-1/line-1/read-1.json")
+		assert.Contains(t, w.ledger.keys(), "stg/e-1/attempt-1/line-1/read-1.json")
 	})
 }
 

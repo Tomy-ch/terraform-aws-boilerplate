@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"terraform-aws-boilerplate/scripts/lib/cientry"
 	"terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -54,10 +55,11 @@ var builtinCanary = canary{
 {"id":"allow-any-key","match":["kms","schedule-key-deletion","--key-id","*","--pending-window-in-days","7"],"action":"allow","phase":"apply","reason":"r"},
 {"id":"approve-one-key","match":["kms","schedule-key-deletion","--key-id","k","--pending-window-in-days","*"],"action":"approve","phase":"apply","reason":"r"},
 {"id":"write-in-plan","match":["sns","delete-topic","--topic-arn","*"],"action":"allow","reason":"r"},
-{"id":"dead","match":["kms","schedule-key-deletion","--key-id","k","--pending-window-in-days","7"],"action":"approve","phase":"apply","reason":"r"}
+{"id":"dead","match":["kms","schedule-key-deletion","--key-id","k","--pending-window-in-days","7"],"action":"approve","phase":"apply","reason":"r"},
+{"id":"approve-merge-env","match":["sns","delete-topic","--topic-arn","t"],"action":"approve","phase":"apply","env":["dev"],"reason":"r"}
 ]}`,
 	empty: `{"version":1,"rules":[]}`,
-	want:  []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule},
+	want:  []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule, errMergeApprove},
 }
 
 func runCheck(workdir, path string, out io.Writer, now time.Time, cn canary) error {
@@ -173,6 +175,9 @@ func checkRule(r rule, now time.Time) []finding {
 		if !envPattern.MatchString(e) {
 			add(xerrors.Wrapf(errShape, "env の名前 %q の形が誤っています", e))
 		}
+	}
+	if r.Action == actionApprove && len(r.Env) > 0 && !slices.ContainsFunc(r.Env, func(e string) bool { return !cientry.OpsMergeApproved(e) }) {
+		add(xerrors.Wrapf(errMergeApprove, "approve の env %q が、デプロイブランチの merge を承認とする env だけです（ADR-0606 決定12）", r.Env))
 	}
 	if r.Expires != "" {
 		t, err := parseExpires(r.Expires)

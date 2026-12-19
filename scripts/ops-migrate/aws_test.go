@@ -179,19 +179,19 @@ func Test_assumeRole(t *testing.T) {
 		w := newWorld(t)
 		got, err := assumeRole(context.Background(), w.deps(), testRegion, applyRole, "e-1")
 		require.NoError(t, err)
-		assert.Equal(t, "arn:aws:sts::"+testAccount+":assumed-role/proj-dev-ci-ops-apply/e-1", got.ARN)
+		assert.Equal(t, "arn:aws:sts::"+testAccount+":assumed-role/proj-stg-ci-ops-apply/e-1", got.ARN)
 		assert.Equal(t, testAccount, got.Account)
 		assert.Equal(t, "aws", got.Partition)
 		assert.Equal(t, "e-1", got.Name)
-		assert.Equal(t, "AROAPROJDEVCIOPSAPPLY:e-1", got.AssumedRoleID)
-		assert.Equal(t, "AK-proj-dev-ci-ops-apply", got.AccessKeyID)
+		assert.Equal(t, "AROAPROJSTGCIOPSAPPLY:e-1", got.AssumedRoleID)
+		assert.Equal(t, "AK-proj-stg-ci-ops-apply", got.AccessKeyID)
 		assert.Equal(t, testNow, got.Started)
 		assert.Equal(t, testNow.Add(time.Hour), got.Expires)
 		require.Len(t, w.sts.calls, 1)
 		c := w.sts.calls[0]
 		assert.Equal(t, "e-1", aws.ToString(c.RoleSessionName))
 		assert.Equal(t, w.token(), aws.ToString(c.WebIdentityToken))
-		assert.Equal(t, oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "dev-ops-apply"}, got.Claims, "STS に渡した token の claim")
+		assert.Equal(t, oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "stg-ops-apply"}, got.Claims, "STS に渡した token の claim")
 		assert.Equal(t, int32(sessionSeconds), aws.ToInt32(c.DurationSeconds))
 	})
 
@@ -223,9 +223,9 @@ func Test_assumeRole(t *testing.T) {
 
 	for name, arn := range map[string]string{
 		"別の role":    "arn:aws:sts::" + testAccount + ":assumed-role/other/e-1",
-		"別の session": "arn:aws:sts::" + testAccount + ":assumed-role/proj-dev-ci-ops-apply/e-2",
-		"別の account": "arn:aws:sts::111111111111:assumed-role/proj-dev-ci-ops-apply/e-1",
-		"形の違う ARN":   "arn:aws:iam::" + testAccount + ":role/proj-dev-ci-ops-apply",
+		"別の session": "arn:aws:sts::" + testAccount + ":assumed-role/proj-stg-ci-ops-apply/e-2",
+		"別の account": "arn:aws:sts::111111111111:assumed-role/proj-stg-ci-ops-apply/e-1",
+		"形の違う ARN":   "arn:aws:iam::" + testAccount + ":role/proj-stg-ci-ops-apply",
 	} {
 		t.Run("返った session が"+name+"なら errAssume", func(t *testing.T) {
 			t.Parallel()
@@ -399,7 +399,7 @@ func Test_tokenClaims(t *testing.T) {
 
 		got, err := tokenClaims(newWorld(t).token())
 		require.NoError(t, err)
-		assert.Equal(t, oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "dev-ops-apply"}, got)
+		assert.Equal(t, oidcClaims{RunID: applyRun, RunAttempt: "1", Repository: testRepo, Environment: "stg-ops-apply"}, got)
 	})
 
 	for name, token := range map[string]string{

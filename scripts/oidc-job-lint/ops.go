@@ -17,7 +17,7 @@ import (
 //
 // 資格情報は ops-migrate が実行 ID を session 名にして引き受けるので、ops の job は ci-aws-credentials を使わず、
 // `make ci-ops<mode>-<env>` の入口をちょうど1回走らせる。environment は入口の種別の role の `<env>-<role>` で、
-// approve の行の再確認は資格情報を持たない `<env>-ops-approve` の job が受ける。
+// 承認者を持つ env では、approve の行の再確認を資格情報を持たない `<env>-ops-approve` の job が受ける。
 const (
 	// opsApproveSuffix は、approve の行の再確認を受ける environment の接尾辞。role を持たないので登録簿の role にない。
 	opsApproveSuffix = "-ops-approve"
@@ -205,9 +205,9 @@ func checkOpsApprove(file string, job workflow.Job, envs environments, w workflo
 
 var opsRoleNames = map[string]string{cientry.OpsPlan: "plan", cientry.OpsApply: "apply", cientry.OpsVerify: "verify", opsApproveSuffix: "approve"}
 
-// checkOpsWorkflow は、ops の job を持つ workflow が、1つの env の ops の入口と再確認だけを持ち、plan・approve・
-// apply・verify の job をちょうど1つずつ持つことを検査します。別の env や別の種別の入口を混ぜると、environment の
-// 承認者と起動の制限が workflow ごとに決まらなくなる。役割の欠けた workflow は、その mode を黙って何もせずに通す。
+// checkOpsWorkflow は、ops の job を持つ workflow が、1つの env の ops の入口と再確認だけを持ち、役割の job の数が
+// その env の承認の形に合う（[checkOpsRoleCounts]）ことを検査します。別の env や別の種別の入口を混ぜると、
+// environment の承認者と起動の制限が workflow ごとに決まらなくなる。
 // ファイルの名前が `ops-migrate-<env>.yaml` の workflow と、ops の job か ops の environment を使う job を1つでも持つ
 // workflow を、ops の workflow とする。前者は役割の job がすべて消えても ops の workflow のままで、入口と再確認の env は
 // ファイルの名前の env に限る。
@@ -242,11 +242,7 @@ func checkOpsWorkflow(file string, jobs []workflow.Job) []lintreport.Finding {
 	if !ops {
 		return nil
 	}
-	for _, key := range []string{cientry.OpsPlan, opsApproveSuffix, cientry.OpsApply, cientry.OpsVerify} {
-		if n := roles[key]; n != 1 {
-			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("ops の workflow は plan・approve・apply・verify の job をちょうど1つずつ持ってください（%s の job が %d 件）", opsRoleNames[key], n)})
-		}
-	}
+	findings = append(findings, checkOpsRoleCounts(file, workflowEnv(fileEnv, envs), roles)...)
 	for _, job := range jobs {
 		for _, l := range job.Lines {
 			if entryLine(l.Text) && !opsEntry.MatchString(l.Text) {
@@ -273,6 +269,44 @@ func checkOpsWorkflow(file string, jobs []workflow.Job) []lintreport.Finding {
 		}
 		slices.Sort(names)
 		findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("ops の job を持つ workflow は1つの env の入口と再確認だけを持ってください（%s）", strings.Join(names, ", "))})
+	}
+	return findings
+}
+
+// workflowEnv は、ops の workflow の env を返します。ファイルの名前の env が在ればそれを、無ければ入口と再確認の env が
+// 1つに決まるときだけそれを返す。
+func workflowEnv(fileEnv string, envs map[string]int) string {
+	if fileEnv != "" {
+		return fileEnv
+	}
+	if len(envs) == 1 {
+		for e := range envs {
+			return e
+		}
+	}
+	return ""
+}
+
+// checkOpsRoleCounts は、ops の workflow が plan・apply・verify の job をちょうど1つずつ持ち、approve の job を、
+// 承認者を持つ env では1つ、デプロイブランチの merge を承認とする env（[cientry.OpsMergeApproved]）では持たないことを
+// 検査します（ADR-0606 決定12）。役割の欠けた workflow は、その mode を黙って何もせずに通す。env が決まらない
+// workflow は、承認者を持つ env の形で数える。
+func checkOpsRoleCounts(file, env string, roles map[string]int) []lintreport.Finding {
+	var findings []lintreport.Finding
+	merge := env != "" && cientry.OpsMergeApproved(env)
+	for _, key := range []string{cientry.OpsPlan, opsApproveSuffix, cientry.OpsApply, cientry.OpsVerify} {
+		want := 1
+		if key == opsApproveSuffix && merge {
+			want = 0
+		}
+		n := roles[key]
+		switch {
+		case n == want:
+		case merge:
+			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("env %s の ops の workflow は plan・apply・verify の job をちょうど1つずつ持ち、approve の job を持たないでください。env %s はデプロイブランチの merge を承認とします（%s の job が %d 件）", env, env, opsRoleNames[key], n)})
+		default:
+			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("ops の workflow は plan・approve・apply・verify の job をちょうど1つずつ持ってください（%s の job が %d 件）", opsRoleNames[key], n)})
+		}
 	}
 	return findings
 }

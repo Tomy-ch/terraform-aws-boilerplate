@@ -76,12 +76,16 @@ var (
 )
 
 // oidcClaims は、STS に渡した GitHub Actions の OIDC token の claim のうち、承認の結び付けに使うものです。署名は STS が
-// 検証したので、ここでは検証しない。
+// 検証したので、ここでは検証しない。Ref は run の完全な ref（ブランチなら `refs/heads/<branch>`）、SHA は run の commit、Actor は
+// run を起動した利用者です。
 type oidcClaims struct {
 	RunID       string `json:"run_id"`
 	RunAttempt  string `json:"run_attempt"`
 	Repository  string `json:"repository"`
 	Environment string `json:"environment"`
+	Ref         string `json:"ref"`
+	SHA         string `json:"sha"`
+	Actor       string `json:"actor"`
 }
 
 // STS の `AssumedRoleId` は `<role の ID>:<実行 ID>` で、IAM の `${aws:userid}` と一致する。

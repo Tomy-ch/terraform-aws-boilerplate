@@ -64,7 +64,7 @@ func Test_run(t *testing.T) {
 		w := newWorld(t)
 		w.write(t, "ops/migration.json", `{"version":1,"basis":{"removed_by":1},"lines":[["sns","delete-topic","--topic-arn","file://AKIASECRETVALUE"]]}`)
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), []string{"plan", "-env", "dev", "-execution-id", "e-1", "-control", "control.json",
+		code := run(context.Background(), []string{"plan", "-env", "stg", "-execution-id", "e-1", "-control", "control.json",
 			"-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", planRole, "-regions", testRegion, "-allowed-regions-file", "regions.tf", "-migration", "ops/migration.json",
 			"-apply-role-arn", applyRole, "-repository", testRepo, "-commit", testCommit}, &out, &errOut, w.dir, w.deps())
 		assert.Equal(t, 2, code)
@@ -89,7 +89,7 @@ func Test_dispatch(t *testing.T) {
 		"知らないサブコマンド":        {"delete"},
 		"plan の共通の値が無い":     {"plan", "-migration", "m.json"},
 		"apply の env の形が違う": {"apply", "-env", "Dev", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", applyRole},
-		"verify の余分な位置の引数":  {"verify", "-env", "dev", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", verifyRole, "x"},
+		"verify の余分な位置の引数":  {"verify", "-env", "stg", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", verifyRole, "x"},
 		"verify の猶予が時間でない":  {"verify", "-lag", "x"},
 		"知らない flag":         {"check", "-no-such-flag"},
 		"-control が無い":      {"check"},
@@ -107,7 +107,7 @@ func Test_dispatch(t *testing.T) {
 		t.Parallel()
 
 		w := newWorld(t)
-		common := []string{"-env", "dev", "-execution-id", "e-1", "-control", "control.json", "-ledger-bucket", testBucket, "-region", testRegion}
+		common := []string{"-env", "stg", "-execution-id", "e-1", "-control", "control.json", "-ledger-bucket", testBucket, "-region", testRegion}
 		var out bytes.Buffer
 		require.NoError(t, dispatch(context.Background(), append(append([]string{"plan"}, common...), "-role-arn", planRole,
 			"-regions", testRegion, "-allowed-regions-file", "regions.tf", "-migration", "ops/migration.json", "-apply-role-arn", applyRole, "-repository", testRepo, "-commit", testCommit), &out, w.dir, w.deps()))
@@ -181,11 +181,13 @@ func Test_publicError(t *testing.T) {
 		err  error
 		want string
 	}{
-		"sentinel の文だけを出し、入力の値を出さない": {xerrors.Wrapf(errBuiltin, "値 %q", "AKIASECRETVALUE"), errBuiltin.Error()},
-		"行の番号を添える":                   {atLine(2, xerrors.Wrap(errPrecondition, "x")), errPrecondition.Error() + "（行 2）"},
-		"具体的な sentinel を選ぶ":          {xerrors.Wrap(xerrors.Wrap(errResultUnknown, "x"), errRecord.Error()), errResultUnknown.Error()},
-		"publicdiag の診断を添える":         {atLine(1, awsError(errAWS, "KMS", "DeleteAlias", apiErr{code: "NotFoundException", status: 400})), errAWS.Error() + "（行 1） 診断: kind=api-error; service=KMS; operation=DeleteAlias; status=400; code=NotFoundException"},
-		"知らない誤りは定型の文":                {xerrors.New("AKIASECRETVALUE"), "失敗しました"},
+		"sentinel の文だけを出し、入力の値を出さない":            {xerrors.Wrapf(errBuiltin, "値 %q", "AKIASECRETVALUE"), errBuiltin.Error()},
+		"行の番号を添える":                              {atLine(2, xerrors.Wrap(errPrecondition, "x")), errPrecondition.Error() + "（行 2）"},
+		"具体的な sentinel を選ぶ":                     {xerrors.Wrap(xerrors.Wrap(errResultUnknown, "x"), errRecord.Error()), errResultUnknown.Error()},
+		"publicdiag の診断を添える":                    {atLine(1, awsError(errAWS, "KMS", "DeleteAlias", apiErr{code: "NotFoundException", status: 400})), errAWS.Error() + "（行 1） 診断: kind=api-error; service=KMS; operation=DeleteAlias; status=400; code=NotFoundException"},
+		"知らない誤りは定型の文":                           {xerrors.New("AKIASECRETVALUE"), "失敗しました"},
+		"dev の approve の行の拒否は理由を出し、ルールの名前を出さない": {atLine(2, xerrors.Wrapf(errMergeApprove, "approve のルール %q に当たります", "AKIASECRETVALUE")), errMergeApprove.Error() + "（行 2）"},
+		"approve の行の拒否を、承認の欠けより先に選ぶ":            {xerrors.Join(errNotApproved, errMergeApprove), errMergeApprove.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -247,8 +249,8 @@ func Test_commonFlagsOn(t *testing.T) {
 		fs := flag.NewFlagSet("x", flag.ContinueOnError)
 		var c commonFlags
 		commonFlagsOn(fs, &c)
-		require.NoError(t, fs.Parse([]string{"-env", "dev", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", "b", "-region", "r", "-role-arn", "a"}))
-		assert.Equal(t, commonFlags{Env: "dev", ExecutionID: "e-1", Control: "c", Bucket: "b", Region: "r", RoleARN: "a"}, c)
+		require.NoError(t, fs.Parse([]string{"-env", "stg", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", "b", "-region", "r", "-role-arn", "a"}))
+		assert.Equal(t, commonFlags{Env: "stg", ExecutionID: "e-1", Control: "c", Bucket: "b", Region: "r", RoleARN: "a"}, c)
 	})
 }
 
@@ -263,7 +265,7 @@ func Test_parseFlags(t *testing.T) {
 
 		return fs, &c
 	}
-	ok := []string{"-env", "dev", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", planRole}
+	ok := []string{"-env", "stg", "-execution-id", "e-1", "-control", "c", "-ledger-bucket", testBucket, "-region", testRegion, "-role-arn", planRole}
 
 	t.Run("形の合う flag は通る", func(t *testing.T) {
 		t.Parallel()

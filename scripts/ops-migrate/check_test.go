@@ -165,7 +165,7 @@ func Test_canary_run(t *testing.T) {
 		fs, _, err := checkControl(c, testNow)
 		require.NoError(t, err)
 		joined := xerrors.Join(errsOf(fs)...)
-		for _, want := range []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule} {
+		for _, want := range []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule, errMergeApprove} {
 			require.ErrorIs(t, joined, want)
 		}
 	})
@@ -181,7 +181,7 @@ func Test_canary_run(t *testing.T) {
 			`{"version":1,"rules":[`,
 		}, builtinCanary.decode)
 		assert.Equal(t, `{"version":1,"rules":[]}`, builtinCanary.empty)
-		assert.Equal(t, []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule}, builtinCanary.want)
+		assert.Equal(t, []error{errShape, errReason, errExpired, errRegexp, errMatchForm, errBuiltin, errPhase, errOverlap, errDeadRule, errMergeApprove}, builtinCanary.want)
 	})
 
 	for name, mutate := range map[string]func(*canary){
@@ -269,6 +269,41 @@ func Test_checkControl(t *testing.T) {
 		requireOnly(t, fs, "narrow", errDeadRule)
 		requireOnly(t, ws, "c", errCountTail)
 	})
+
+	devAllow := rule{ID: "del-dev", Match: []string{"sns", "delete-topic", "--topic-arn", "*"}, Action: actionAllow, Phase: phaseApply, Reason: "r", Env: []string{"dev"}}
+	approveIn := func(env ...string) rule {
+		return rule{ID: "del", Match: []string{"sns", "delete-topic", "--topic-arn", "*"}, Action: actionApprove, Phase: phaseApply, Reason: "r", Env: env}
+	}
+
+	t.Run("dev に限った allow と、承認者を持つ env に限った approve の、env を交差させない組は通る", func(t *testing.T) {
+		t.Parallel()
+
+		fs, ws, err := checkControl(control{Version: 1, Rules: []rule{devAllow, approveIn("stg", "prd")}}, testNow)
+		require.NoError(t, err)
+		assert.Empty(t, fs)
+		assert.Empty(t, ws)
+	})
+
+	for name, b := range map[string]rule{
+		"env を限らない approve":         approveIn(),
+		"env が dev と stg の approve": approveIn("dev", "stg"),
+	} {
+		t.Run("dev に限った allow の下の、"+name+"は、重なりの検査で errOverlap", func(t *testing.T) {
+			t.Parallel()
+
+			fs, _, err := checkControl(control{Version: 1, Rules: []rule{devAllow, b}}, testNow)
+			require.NoError(t, err)
+			requireOnly(t, fs, "del", errOverlap)
+		})
+	}
+
+	t.Run("dev だけに限った approve は、ルールの検査で errMergeApprove", func(t *testing.T) {
+		t.Parallel()
+
+		fs, _, err := checkControl(control{Version: 1, Rules: []rule{approveIn("dev")}}, testNow)
+		require.NoError(t, err)
+		requireOnly(t, fs, "del", errMergeApprove)
+	})
 }
 
 func Test_checkRule(t *testing.T) {
@@ -300,6 +335,12 @@ func Test_checkRule(t *testing.T) {
 		"空の reason":           {func(r *rule) { r.Reason = "" }, errReason},
 		"空白だけの reason":        {func(r *rule) { r.Reason = " \t　" }, errReason},
 		"match の形":            {func(r *rule) { r.Match = []string{"kms"} }, errMatchForm},
+		"env を dev だけに限った approve": {func(r *rule) {
+			r.Match, r.Action, r.Phase, r.Env = []string{"sns", "delete-topic", "--topic-arn", "*"}, actionApprove, phaseApply, []string{"dev"}
+		}, errMergeApprove},
+		"env を dev だけに限った approve（重複）": {func(r *rule) {
+			r.Match, r.Action, r.Phase, r.Env = []string{"sns", "delete-topic", "--topic-arn", "*"}, actionApprove, phaseApply, []string{"dev", "dev"}
+		}, errMergeApprove},
 	} {
 		t.Run(name+"を挙げる", func(t *testing.T) {
 			t.Parallel()
@@ -307,6 +348,19 @@ func Test_checkRule(t *testing.T) {
 			r := okRule("read", "kms", "describe-key", "--key-id", "*")
 			c.mutate(&r)
 			requireOnly(t, checkRule(r, testNow), r.ID, c.want)
+		})
+	}
+
+	for name, r := range map[string]rule{
+		"env を限らない approve":            {ID: "a", Match: []string{"sns", "delete-topic", "--topic-arn", "*"}, Action: actionApprove, Phase: phaseApply, Reason: "r"},
+		"env を承認者を持つ env に限った approve": {ID: "a", Match: []string{"sns", "delete-topic", "--topic-arn", "*"}, Action: actionApprove, Phase: phaseApply, Reason: "r", Env: []string{"stg", "prd"}},
+		"env を dev だけに限った allow":       {ID: "a", Match: []string{"sns", "delete-topic", "--topic-arn", "*"}, Action: actionAllow, Phase: phaseApply, Reason: "r", Env: []string{"dev"}},
+		"env を dev だけに限った deny":        {ID: "a", Match: []string{"sns", "delete-topic", "**"}, Action: actionDeny, Reason: "r", Env: []string{"dev"}},
+	} {
+		t.Run(name+"は、デプロイブランチの merge を承認とする env の検査で挙げない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Empty(t, checkRule(r, testNow))
 		})
 	}
 }

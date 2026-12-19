@@ -303,8 +303,9 @@ apply を起動し、リリース線へ merge した commit はそのままそ�
 ### environment の承認者
 
 46. environment の承認者は、Terraform の外の AWS の書き込み（ADR-0606）の apply の environment `<env>-ops-apply` と、
-    `approve` の行の再確認の environment `<env>-ops-approve` に限って宣言し、ほかの environment には置かない。宣言は
-    個人の ID ではなく、記号 `repository-owner` の1要素で持つ。適用と突合は、その記号をリポジトリの所有者の ID に解き、
+    `approve` の行の再確認の environment `<env>-ops-approve` に限って宣言し、ほかの environment には置かない。ただし、
+    デプロイブランチの merge を承認とする env（ADR-0606 決定12。CI の入口の登録簿が持つ）では、`<env>-ops-apply` に承認者を置かず、
+    `<env>-ops-approve` を宣言しない。宣言は個人の ID ではなく、記号 `repository-owner` の1要素で持つ。適用と突合は、その記号をリポジトリの所有者の ID に解き、
     所有者が個人のアカウントでなければ失敗する。所有者の ID は宣言を使うリポジトリの事実であり、配布する宣言に
     書けないためである。
 
@@ -314,7 +315,8 @@ apply を起動し、リリース線へ merge した commit はそのままそ�
     実態を読めなければ、ずれとする。
 
     承認の environment は role を持たず、その deployment branch policy の種類は、対になる `<env>-ops-apply` と同じに
-    する。承認の environment を宣言するときは、対の apply の environment も宣言する。
+    する。承認の environment を宣言するときは、対の apply の environment も宣言する。承認者を持つ env の apply の
+    environment を宣言するときは、対の承認の environment も宣言する。
 
 ## 検討した代替案
 
@@ -435,7 +437,8 @@ path の skip で報告を埋める形が残る。
 - 突合の検査: 各 ruleset について、宣言と実態の差分が無いこと。宣言に無い ruleset が実在しないこと
 - Static Analysis: 宣言に bypass の列挙が存在しないこと（決定22）
 - Static Analysis: environment の宣言で、管理者による保護の迂回が無効であること（決定4・22）
-- Static Analysis（make repo-settings-check）: 承認者が、`<env>-ops-apply` と `<env>-ops-approve` にだけ記号 `repository-owner` の1要素で在り、
+- Static Analysis（make repo-settings-check）: 承認者が、承認者を持つ env の `<env>-ops-apply` と `<env>-ops-approve` にだけ記号 `repository-owner` の1要素で在り、
+  デプロイブランチの merge を承認とする env の `<env>-ops-apply` に承認者が無く、`<env>-ops-approve` の宣言が無く、
   承認の environment の対の apply の environment が宣言に在って、deployment branch policy の種類が同じであること（決定46）
 - 突合の検査（make repo-settings-drift）: 承認者の ID の集合がちょうど所有者1人で、自己レビューの防止が無効であること。ほかの environment に
   承認者が無いこと。所有者が個人のアカウントでなければ失敗すること（決定46。Unit Test は scripts/repo-settings）

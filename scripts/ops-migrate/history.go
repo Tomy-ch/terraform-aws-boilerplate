@@ -255,8 +255,9 @@ func strictJSON(body []byte, v any) error {
 }
 
 // validateHistory は、試行の記録を、manifest（digest と版 ID）と、記録の必須の値・時刻・状態の遷移に照らします
-// （ADR-0606 決定14）。apply は試行の番号を取る前に、verify は照らし合わせの前に呼ぶ。違えば errRecord か
-// errMismatch か errNotApproved です。
+// （ADR-0606 決定14）。apply は試行の番号を取る前に、verify は照らし合わせの前に呼ぶ。deployRef は、デプロイブランチの
+// merge を承認とする env の、呼び手が宣言から引いたデプロイブランチの完全な ref で、その形の承認の記録の ref はこれに
+// ちょうど一致しなければならない（ほかの env では空）。違えば errRecord か errMismatch か errNotApproved です。
 //
 // 状態の遷移（apply の行の順と同じ）：試行は、前の試行で済んでいない行を行の順に処理し、済まなかった行（AWS のエラー・
 // 送らなかった・結果の無い意図・意図も解決も無い読み取り）か、記録の無い行の後の行の記録を持たない。行は、結果か解決を
@@ -264,11 +265,11 @@ func strictJSON(body []byte, v any) error {
 // 結果の無い意図を名指し、同じ試行の、応答を得た事後の読み取りを持ち、その観測が操作の達成の条件（writeGuard.done）を
 // 意図の送った時刻の窓で満たす。読み取りは1行に1回（番号 1）で、その結果の記録は読み取りの意図を持つ。意図・結果・
 // 解決・読み取りを持つ試行は、開始の記録が digest を名指す承認の記録を持つ。
-func validateHistory(hist []attemptLog, m manifest, digest, version, env string) error {
+func validateHistory(hist []attemptLog, m manifest, digest, version, env, deployRef string) error {
 	done, ended := map[int]bool{}, false
 	for i := range hist {
 		a := &hist[i]
-		if err := validateAttempt(hist[:i], a, m, digest, version, env, done, ended); err != nil {
+		if err := validateAttempt(hist[:i], a, m, digest, version, env, deployRef, done, ended); err != nil {
 			return err
 		}
 		for _, r := range a.Results {
@@ -310,7 +311,7 @@ func attemptWindow(a *attemptLog) (from, to time.Time, ok bool) {
 	return started, to, true
 }
 
-func validateAttempt(prior []attemptLog, a *attemptLog, m manifest, digest, version, env string, done map[int]bool, ended bool) error {
+func validateAttempt(prior []attemptLog, a *attemptLog, m manifest, digest, version, env, deployRef string, done map[int]bool, ended bool) error {
 	k := a.Start.Attempt
 	within, err := checkAttemptHead(a, digest)
 	if err != nil {
@@ -321,7 +322,7 @@ func validateAttempt(prior []attemptLog, a *attemptLog, m manifest, digest, vers
 	}
 	active := len(a.Intents)+len(a.Results)+len(a.Resolutions)+len(a.Reads)+len(a.ReadResults) > 0
 	if a.Approval != nil || active {
-		if err := checkAttemptApproval(a, m, digest, version, env); err != nil {
+		if err := checkAttemptApproval(a, m, digest, version, env, deployRef); err != nil {
 			return err
 		}
 	}
@@ -387,12 +388,17 @@ func checkLineRange(a *attemptLog, lines int) error {
 }
 
 // checkAttemptApproval は、試行が、開始の記録の名指す、この manifest の承認の記録を、試行の run で持つことを確かめます。
-func checkAttemptApproval(a *attemptLog, m manifest, digest, version, env string) error {
+// 記録の根拠の種類は env の形（approvalBasis）に限るが、根拠の種類を持たない旧い形の記録は、承認者と approve の
+// 行の再確認の検査で受ける。
+func checkAttemptApproval(a *attemptLog, m manifest, digest, version, env, deployRef string) error {
 	k := a.Start.Attempt
 	if a.Approval == nil || a.ApprovalDigest != a.Start.ApprovalDigest {
 		return xerrors.Wrapf(errNotApproved, "試行 %d の承認の記録が無いか、開始の記録が名指すものと違います", k)
 	}
-	if err := checkApproval(*a.Approval, m, digest, version, env); err != nil {
+	if b := a.Approval.Basis; b != "" && b != approvalBasis(env) {
+		return xerrors.Wrapf(errNotApproved, "試行 %d の承認の記録の根拠の種類 %q が env %s の形ではありません", k, b, env)
+	}
+	if err := checkApprovalValues(*a.Approval, m, digest, version, env, deployRef); err != nil {
 		return xerrors.Wrapf(err, "試行 %d", k)
 	}
 	if a.Approval.RunID != a.Start.RunID {
