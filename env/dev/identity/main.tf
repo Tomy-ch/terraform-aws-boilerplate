@@ -64,8 +64,6 @@ module "deployment_identity" {
   log_archive_account_id    = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
   ops_ledger_key_lookup     = local.ops_ledger_key_lookup
   ops_ledger_key_account_id = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
-  # ops-migrate の受け入れの移行が消す使い捨ての Topic（docs/setup/ops-migrate.md の 3.4）。
-  ops_topic_deletions = ["${local.project}-${local.env}-ops-accept"]
   service = {
     github = {
       owner         = "Tomy-ch"

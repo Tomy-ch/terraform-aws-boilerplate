@@ -104,7 +104,7 @@ func Test_planLines(t *testing.T) {
 	}
 	delKey := []string{"kms", "schedule-key-deletion", "--key-id", "k1", "--pending-window-in-days", "7"}
 
-	t.Run("写しと正本のずれ: 実物の受け入れの移行は、実物の制御ファイルで dev の approve の1行になり、stg では拒まれる", func(t *testing.T) {
+	t.Run("写しと正本のずれ: 受け入れの後の実物の制御ファイルは、実物の受け入れの移行をどの env でも拒む", func(t *testing.T) {
 		t.Parallel()
 
 		// 移行のファイルと、それを許す制御ファイルのルールの組を確かめるので、実物を読む（ADR-0702 決定17 の但し書き）。
@@ -120,23 +120,12 @@ func Test_planLines(t *testing.T) {
 		topic := "arn:aws:sns:ap-northeast-1:" + testAccount + ":tabp-dev-ops-accept"
 		fake := &fakeSNS{topics: map[string]bool{topic: true}}
 
-		got, err := planLines(context.Background(), services{sns: fake}, ctl.rules, m, "dev", testAccount, clock)
-		require.NoError(t, err)
-		require.Len(t, got, 1)
-		assert.Equal(t, actionApprove, got[0].Action)
-		assert.Equal(t, "sns-delete-ops-accept-topic", got[0].Rule)
-		assert.Equal(t, []string{"sns", "delete-topic", "--topic-arn", topic}, got[0].Argv)
-		require.Len(t, got[0].Preconditions, 1)
-		assert.Equal(t, []string{"sns", "get-topic-attributes", "--topic-arn", topic}, got[0].Preconditions[0].Argv)
-		for _, phase := range []string{phasePlan, phaseApply} {
-			assert.Equal(t, actionAllow, decide(ctl.rules, got[0].Preconditions[0].Argv, phase, "dev", at).Action, phase)
+		for _, env := range []string{"dev", "stg"} {
+			_, err := planLines(context.Background(), services{sns: fake}, ctl.rules, m, env, testAccount, clock)
+			require.ErrorIs(t, err, errDenied, env)
+			assert.Equal(t, actionDeny, decide(ctl.rules, []string{"sns", "delete-topic", "--topic-arn", topic}, phaseApply, env, at).Action, env)
 		}
 		assert.Empty(t, fake.sends, "plan は書き込みを送らない")
-
-		_, err = planLines(context.Background(), services{sns: fake}, ctl.rules, m, "stg", testAccount, clock)
-		require.ErrorIs(t, err, errDenied)
-		// 前提の読み取りの拒否と区別するため、削除の行そのものが stg の apply で拒まれることも見る。
-		assert.Equal(t, actionDeny, decide(ctl.rules, got[0].Argv, phaseApply, "stg", at).Action)
 	})
 
 	t.Run("行ごとに前提を観測で埋め、照合の結果・再開の型・公開の要約を持つ", func(t *testing.T) {
